@@ -42,6 +42,22 @@ DEFAULT_DAILY_MIN_INTERVAL_HOURS = 23.0
 DEFAULT_DAILY_GEMI_MAX_LOOKUPS = 4000
 
 
+def _lookup_budget_env(name: str, default: int) -> int:
+    """Daily lookups for one enrichment provider. 0 switches the provider's
+    lookups off for the day: its jobs are deferred and stay queued for when
+    it is switched on again (used for ΜΕΦ while its API hangs)."""
+    raw = os.environ.get(name)
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise RuntimeError(f"{name} must be an integer") from exc
+    if value < 0:
+        raise RuntimeError(f"{name} must not be negative")
+    return value
+
+
 def _positive_int_env(name: str, default: int) -> int:
     raw = os.environ.get(name)
     if not raw:
@@ -79,15 +95,15 @@ def default_jobs(*, raw_root: str = "./raw") -> tuple[list[ScheduledJob], list[s
     min_interval = timedelta(
         hours=_positive_float_env("DAILY_INGEST_MIN_INTERVAL_HOURS", DEFAULT_DAILY_MIN_INTERVAL_HOURS)
     )
-    diavgeia_budget = _positive_int_env("DAILY_DIAVGEIA_MAX_LOOKUPS", 1000)
-    gemi_budget = _positive_int_env(
+    diavgeia_budget = _lookup_budget_env("DAILY_DIAVGEIA_MAX_LOOKUPS", 1000)
+    gemi_budget = _lookup_budget_env(
         "DAILY_GEMI_MAX_LOOKUPS", DEFAULT_DAILY_GEMI_MAX_LOOKUPS
     )
-    mef_budget = _positive_int_env("DAILY_MEF_MAX_LOOKUPS", 500)
-    anaptyxi_budget = _positive_int_env("DAILY_ANAPTYXI_MAX_LOOKUPS_PER_PERIOD", 500)
+    mef_budget = _lookup_budget_env("DAILY_MEF_MAX_LOOKUPS", 500)
+    anaptyxi_budget = _lookup_budget_env("DAILY_ANAPTYXI_MAX_LOOKUPS_PER_PERIOD", 500)
     vies_budget = _positive_int_env("DAILY_VIES_MAX_LOOKUPS", 500)
-    document_budget = _positive_int_env("DAILY_DOCUMENT_MAX_DOWNLOADS", 10000)
-    adamchain_budget = _positive_int_env("DAILY_ADAMCHAIN_MAX_LOOKUPS", 12000)
+    document_budget = _lookup_budget_env("DAILY_DOCUMENT_MAX_DOWNLOADS", 10000)
+    adamchain_budget = _lookup_budget_env("DAILY_ADAMCHAIN_MAX_LOOKUPS", 12000)
 
     # Optional cross-cutting enrichment, not a job of its own — if
     # OPENSEARCH_URL isn't set, ΚΗΜΔΗΣ ingestion just runs without
