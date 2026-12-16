@@ -17,6 +17,28 @@ Switching the app to that candidate would lose workspaces, users, documents and
 ΓΕΜΗ data. The 1 December measurements ("3% of contracts name a supplier")
 describe `procintel`; the live database has 13–15%.
 
+## Live database upgrade in progress — 16 December
+
+The product owner chose to upgrade `procintel_candidate_20260807` in place
+instead of switching databases.
+
+- Backup: `~/procintel-backups/procintel_candidate_20260807-20261216T120434Z.dump`,
+  checksum verified; a test restore matched every table, index and constraint.
+- Migrations 63-65 applied, marts rebuilt, api/web/job-worker/maintenance
+  redeployed with the code on branch `bid-intelligence-dec-2026`. Old container
+  file systems: `~/procintel-backups/containers-20261216/`.
+- **Trigger switched off for the bulk load; must be switched on again:**
+  `ALTER TABLE procurement_acts ENABLE TRIGGER trg_procurement_act_score_queue;`
+  It queues a re-score of every workspace per inserted act, which serialises
+  parallel crawlers. Re-score all workspaces once after the load.
+- ΚΗΜΔΗΣ catch-up 11 August to 15 December, alerts off: containers
+  `procintel-catchup-a/b/c` (resume keys `catchup-<from>-<to>`; run again with
+  the same key to retry failed days). TED runs after it, not beside it: its
+  backfill is one long transaction that blocks the ΚΗΜΔΗΣ workers.
+- The scheduler stays stopped until the `KHMDHS` and `TED/GR` rows in
+  `source_cursors` are moved to the last day loaded; otherwise it crawls the
+  same four months again with alerts on.
+
 ## Competitor web and media intelligence — 16 December
 
 Finished and validated on `procintel_candidate_20261201`; committed on branch
