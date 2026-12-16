@@ -31,13 +31,34 @@ instead of switching databases.
   `ALTER TABLE procurement_acts ENABLE TRIGGER trg_procurement_act_score_queue;`
   It queues a re-score of every workspace per inserted act, which serialises
   parallel crawlers. Re-score all workspaces once after the load.
-- ΚΗΜΔΗΣ catch-up 11 August to 15 December, alerts off: containers
-  `procintel-catchup-a/b/c` (resume keys `catchup-<from>-<to>`; run again with
-  the same key to retry failed days). TED runs after it, not beside it: its
-  backfill is one long transaction that blocks the ΚΗΜΔΗΣ workers.
-- The scheduler stays stopped until the `KHMDHS` and `TED/GR` rows in
-  `source_cursors` are moved to the last day loaded; otherwise it crawls the
-  same four months again with alerts on.
+- Catch-up 11 August to 15 December, alerts off, started 16 December about
+  15:35 UTC, expected to take 16-23 hours:
+  - `procintel-catchup-a/b/c`: ΚΗΜΔΗΣ, eight passes each, so days refused by
+    ΚΗΜΔΗΣ (HTTP 429, in short bursts) are retried. Resume keys
+    `catchup-2026-08-11-2026-09-22`, `catchup-2026-09-23-2026-11-03`,
+    `catchup-2026-11-04-2026-12-15`; progress is in `connector_runs`.
+  - `procintel-catchup-ted`: Greek TED notices in weekly chunks. One long TED
+    run holds a transaction open and blocks the ΚΗΜΔΗΣ workers.
+  - `procintel-gemi-drain`: the ΓΕΜΗ lookups already queued (1,226 at start).
+  They are plain containers: after a Docker restart, start them again with
+  `docker start <name>`; finished days are skipped.
+- Competitor web data copied from `procintel_candidate_20261201` for the 122
+  companies whose ID and ΑΦΜ match: 64 websites, 652 facts, 2,442 filings,
+  421 articles, 12 mentions.
+
+When the workers have finished, in this order:
+
+1. No `FAILED` or `PARTIAL` day without a later `SUCCEEDED` row in
+   `connector_runs` for the three resume keys; otherwise start that worker again.
+2. Switch the scoring trigger on again (command above).
+3. Queue lifecycle lookups (`scripts/enqueue_adamchain_jobs.py`) and ΓΕΜΗ and
+   Διαύγεια for the new suppliers and acts
+   (`scripts/enrich_existing.py --date-from 2026-08-11 --date-to 2026-12-15`).
+4. Refresh the marts, re-score all workspaces, rebuild the search indexes
+   (`scripts/finalize_data_plane.py`).
+5. Set `last_ingested_date` to 2026-12-15 for `KHMDHS/ALL/GLOBAL` and
+   `TED/ALL/GR` in `source_cursors`.
+6. Start `ingestion-scheduler` (daily at 02:30, ΜΕΦ off).
 
 ## Competitor web and media intelligence — 16 December
 
