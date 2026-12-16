@@ -59,6 +59,22 @@ When the workers have finished, in this order:
 5. Set `last_ingested_date` to 2026-12-15 for `KHMDHS/ALL/GLOBAL` and
    `TED/ALL/GR` in `source_cursors`.
 6. Start `ingestion-scheduler` (daily at 02:30, ΜΕΦ off).
+7. Load older history, approved 16 December: ΚΗΜΔΗΣ from 1 July 2025 to
+   10 August 2026, newest months first, same command and options as the
+   catch-up (alerts off, scoring trigger off while it runs). The "can I win?"
+   verdict needs 12 covered months of awards before a tender; before July 2026
+   the live database has almost none with a named winner.
+8. Run `python -m services.competitors.bidder_scan` once the new award
+   decisions are downloaded and linked to their tenders. Until then "who beats
+   whom" rests on the 7,000 decisions loaded by August.
+
+Found on the way, to fix:
+
+- Entity `00000000-0000-0000-0000-000000000202` is left over from demo data: it
+  holds ΔΕΗ's ΑΦΜ (090000045) but is named "ΑΛΦΑ ΚΑΘΑΡΙΣΜΟΙ ΙΚΕ", so ΔΕΗ's
+  awards show under that name. ΓΕΜΗ has the right name for it.
+- Mistyped ΑΦΜ create companies: 1,151 fail the check digit. They split a
+  company's wins.
 
 ## Competitor web and media intelligence — 16 December
 
