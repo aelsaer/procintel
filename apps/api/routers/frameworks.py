@@ -11,14 +11,16 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
+from services.search_index.lexical import query_concept_pattern, taxonomy_cpv_patterns
 
 from packages.auth.jwt_verifier import AuthenticatedUser
 from packages.domain.tables import (
     act_cpv_codes,
     act_identifiers,
-    act_links,
     act_locations,
     act_parties,
+    alert_rules,
+    alert_delivery_targets,
     entities,
     framework_supplier_memberships,
     framework_watches,
@@ -84,19 +86,59 @@ class FrameworkListResponse(BaseModel):
 
 class FrameworkWatchRequest(BaseModel):
     notify_before_days: int = Field(default=90, ge=7, le=730)
+    email_notifications: bool = False
 
 
 def _csv_values(value: str | None) -> list[str]:
     return list(dict.fromkeys(item.strip() for item in (value or "").split(",") if item.strip()))
 
 
-async def _framework_suppliers(
+async def _framework_details(
     conn: AsyncConnection,
-    framework_act_id: uuid.UUID,
-) -> list[FrameworkSupplierResponse]:
+    rows: list,
+) -> tuple[
+    dict[uuid.UUID, list[str]],
+    dict[uuid.UUID, list[FrameworkSupplierResponse]],
+    dict[uuid.UUID, tuple[int, Decimal, int]],
+    dict[uuid.UUID, tuple[str, str]],
+]:
+    framework_ids = [row.id for row in rows]
+    process_to_frameworks: dict[uuid.UUID, list[uuid.UUID]] = {}
+    for row in rows:
+        if row.process_id is not None:
+            process_to_frameworks.setdefault(row.process_id, []).append(row.id)
+    standalone = {row.id for row in rows if row.process_id is None}
+    cpvs: dict[uuid.UUID, set[str]] = {act_id: set() for act_id in framework_ids}
+    cpv_scope_act = procurement_acts.alias("framework_cpv_act")
+    cpv_rows = (
+        await conn.execute(
+            sa.select(
+                cpv_scope_act.c.id,
+                cpv_scope_act.c.process_id,
+                act_cpv_codes.c.cpv_code,
+            )
+            .join(act_cpv_codes, act_cpv_codes.c.act_id == cpv_scope_act.c.id)
+            .where(
+                cpv_scope_act.c.is_current.is_(True),
+                sa.or_(
+                    cpv_scope_act.c.process_id.in_(list(process_to_frameworks)),
+                    cpv_scope_act.c.id.in_(standalone),
+                ),
+            )
+        )
+    ).all()
+    for cpv_row in cpv_rows:
+        framework_targets = process_to_frameworks.get(
+            cpv_row.process_id, [cpv_row.id]
+        )
+        for framework_id in framework_targets:
+            if framework_id in cpvs:
+                cpvs[framework_id].add(cpv_row.cpv_code)
+
     membership_rows = (
         await conn.execute(
             sa.select(
+                framework_supplier_memberships.c.framework_act_id,
                 framework_supplier_memberships.c.supplier_entity_id,
                 entities.c.canonical_name,
                 framework_supplier_memberships.c.lot_identifier,
@@ -104,22 +146,27 @@ async def _framework_suppliers(
                 framework_supplier_memberships.c.membership_status,
             )
             .join(entities, entities.c.id == framework_supplier_memberships.c.supplier_entity_id)
-            .where(framework_supplier_memberships.c.framework_act_id == framework_act_id)
+            .where(framework_supplier_memberships.c.framework_act_id.in_(framework_ids))
         )
     ).all()
-    suppliers: dict[tuple[uuid.UUID, str | None], FrameworkSupplierResponse] = {
-        (row.supplier_entity_id, row.lot_identifier): FrameworkSupplierResponse(
-            entity_id=str(row.supplier_entity_id),
-            name=row.canonical_name,
-            lot_identifier=row.lot_identifier,
-            awarded_value=row.awarded_value,
-            membership_status=row.membership_status,
+    suppliers: dict[
+        uuid.UUID,
+        dict[tuple[uuid.UUID, str | None], FrameworkSupplierResponse],
+    ] = {act_id: {} for act_id in framework_ids}
+    for supplier_row in membership_rows:
+        suppliers[supplier_row.framework_act_id][
+            (supplier_row.supplier_entity_id, supplier_row.lot_identifier)
+        ] = FrameworkSupplierResponse(
+            entity_id=str(supplier_row.supplier_entity_id),
+            name=supplier_row.canonical_name,
+            lot_identifier=supplier_row.lot_identifier,
+            awarded_value=supplier_row.awarded_value,
+            membership_status=supplier_row.membership_status,
         )
-        for row in membership_rows
-    }
     direct_rows = (
         await conn.execute(
             sa.select(
+                act_parties.c.act_id,
                 act_parties.c.entity_id,
                 entities.c.canonical_name,
                 act_parties.c.lot_id,
@@ -127,14 +174,14 @@ async def _framework_suppliers(
             )
             .join(entities, entities.c.id == act_parties.c.entity_id)
             .where(
-                act_parties.c.act_id == framework_act_id,
+                act_parties.c.act_id.in_(framework_ids),
                 act_parties.c.party_role.in_(("SUPPLIER", "CONTRACTOR", "CONSORTIUM_MEMBER")),
             )
         )
     ).all()
     for row in direct_rows:
         lot = str(row.lot_id) if row.lot_id else None
-        suppliers.setdefault(
+        suppliers[row.act_id].setdefault(
             (row.entity_id, lot),
             FrameworkSupplierResponse(
                 entity_id=str(row.entity_id),
@@ -144,79 +191,109 @@ async def _framework_suppliers(
                 membership_status="PUBLISHED",
             ),
         )
-    return sorted(suppliers.values(), key=lambda item: item.name)
+    supplier_lists = {
+        act_id: sorted(items.values(), key=lambda item: item.name)
+        for act_id, items in suppliers.items()
+    }
 
-
-async def _call_offs(
-    conn: AsyncConnection,
-    *,
-    framework_act_id: uuid.UUID,
-    process_id: uuid.UUID | None,
-) -> tuple[int, Decimal, int]:
-    linked_ids = sa.select(
-        sa.case(
-            (act_links.c.from_act_id == framework_act_id, act_links.c.to_act_id),
-            else_=act_links.c.from_act_id,
-        )
-    ).where(
-        sa.or_(
-            act_links.c.from_act_id == framework_act_id,
-            act_links.c.to_act_id == framework_act_id,
-        ),
-        act_links.c.link_type.in_(("EXECUTES", "RELATED_TO", "AWARDS")),
-    )
-    call_off_condition = procurement_acts.c.id.in_(linked_ids)
-    if process_id is not None:
-        call_off_condition = sa.or_(
-            call_off_condition,
-            sa.and_(
-                procurement_acts.c.process_id == process_id,
-                procurement_acts.c.agreement_type == "CALL_OFF",
+    call_off_rows = (
+        await conn.execute(
+            sa.text(
+                """
+                WITH candidates AS (
+                    SELECT
+                        CASE WHEN link.from_act_id = ANY(CAST(:framework_ids AS UUID[]))
+                             THEN link.from_act_id ELSE link.to_act_id END AS framework_id,
+                        CASE WHEN link.from_act_id = ANY(CAST(:framework_ids AS UUID[]))
+                             THEN link.to_act_id ELSE link.from_act_id END AS call_off_id
+                    FROM act_links link
+                    WHERE (link.from_act_id = ANY(CAST(:framework_ids AS UUID[]))
+                           OR link.to_act_id = ANY(CAST(:framework_ids AS UUID[])))
+                      AND link.link_type IN ('EXECUTES', 'RELATED_TO', 'AWARDS')
+                ), call_offs AS (
+                    SELECT DISTINCT candidates.framework_id, act.id,
+                           COALESCE(act.amount_net, act.amount_gross, 0) AS amount
+                    FROM candidates
+                    JOIN procurement_acts act ON act.id = candidates.call_off_id
+                    WHERE act.is_current = TRUE
+                      AND act.agreement_type = 'CALL_OFF'
+                      AND act.id <> candidates.framework_id
+                ), metrics AS (
+                    SELECT framework_id, COUNT(*) AS call_off_count,
+                           COALESCE(SUM(amount), 0) AS realized_spend
+                    FROM call_offs GROUP BY framework_id
+                ), buyers AS (
+                    SELECT call_offs.framework_id,
+                           COUNT(DISTINCT party.entity_id) AS buyer_count
+                    FROM call_offs
+                    JOIN act_parties party ON party.act_id = call_offs.id
+                    WHERE party.party_role IN ('BUYER', 'CONTRACTING_AUTHORITY')
+                    GROUP BY call_offs.framework_id
+                )
+                SELECT metrics.framework_id, metrics.call_off_count,
+                       metrics.realized_spend, COALESCE(buyers.buyer_count, 0) AS buyer_count
+                FROM metrics LEFT JOIN buyers USING (framework_id)
+                """
             ),
+            {
+                "framework_ids": framework_ids,
+            },
         )
-    call_offs = (
+    ).all()
+    call_offs = {
+        row.framework_id: (
+            int(row.call_off_count),
+            Decimal(row.realized_spend or 0),
+            int(row.buyer_count),
+        )
+        for row in call_off_rows
+    }
+
+    identifier_rows = (
         await conn.execute(
             sa.select(
-                sa.func.count(sa.distinct(procurement_acts.c.id)).label("count"),
-                sa.func.coalesce(
-                    sa.func.sum(
-                        sa.func.coalesce(
-                            procurement_acts.c.amount_gross,
-                            procurement_acts.c.amount_net,
-                            0,
-                        )
-                    ),
-                    0,
-                ).label("spend"),
-            ).where(
-                procurement_acts.c.id != framework_act_id,
-                procurement_acts.c.is_current.is_(True),
-                call_off_condition,
-            )
-        )
-    ).one()
-    buyer_count = (
-        await conn.execute(
-            sa.select(sa.func.count(sa.distinct(act_parties.c.entity_id)))
-            .select_from(
-                act_parties.join(procurement_acts, procurement_acts.c.id == act_parties.c.act_id)
+                act_identifiers.c.act_id,
+                act_identifiers.c.scheme,
+                act_identifiers.c.value_raw,
             )
             .where(
-                procurement_acts.c.id != framework_act_id,
-                call_off_condition,
-                act_parties.c.party_role.in_(("BUYER", "CONTRACTING_AUTHORITY")),
+                act_identifiers.c.act_id.in_(framework_ids),
+                act_identifiers.c.scheme.in_(("ADAM", "ADA", "TED_NOTICE_ID")),
+            )
+            .order_by(
+                act_identifiers.c.act_id,
+                sa.case(
+                    (act_identifiers.c.scheme == "ADAM", 1),
+                    (act_identifiers.c.scheme == "ADA", 2),
+                    else_=3,
+                ),
             )
         )
-    ).scalar_one()
-    return int(call_offs.count), Decimal(call_offs.spend or 0), int(buyer_count)
+    ).all()
+    identifiers: dict[uuid.UUID, tuple[str, str]] = {}
+    for identifier_row in identifier_rows:
+        identifiers.setdefault(
+            identifier_row.act_id,
+            (identifier_row.scheme, identifier_row.value_raw),
+        )
+    return (
+        {act_id: sorted(values) for act_id, values in cpvs.items()},
+        supplier_lists,
+        call_offs,
+        identifiers,
+    )
 
 
 @router.get("", response_model=FrameworkListResponse)
 async def list_frameworks(
     cpv_prefixes: str | None = Query(default=None),
     keywords: str | None = Query(default=None),
+    taxonomy_match: str | None = Query(default=None, max_length=32),
     excluded_cpv_prefixes: str | None = Query(default=None),
+    excluded_keywords: str | None = Query(default=None),
     nuts_code: str | None = Query(default=None),
+    municipality: str | None = Query(default=None),
+    amount_min: Decimal | None = Query(default=None, ge=0),
     date_from: date | None = Query(default=None),
     date_to: date | None = Query(default=None),
     limit: int = Query(default=60, ge=1, le=200),
@@ -226,7 +303,33 @@ async def list_frameworks(
     cpvs = _csv_values(cpv_prefixes)
     excluded_cpvs = _csv_values(excluded_cpv_prefixes)
     terms = _csv_values(keywords)
+    excluded_terms = _csv_values(excluded_keywords)
+    keyword_patterns = [
+        pattern
+        for value in terms
+        if (pattern := query_concept_pattern(value)) is not None
+    ]
+    match_mode = str(taxonomy_match or "ANY").upper()
+    cpv_likes = taxonomy_cpv_patterns(
+        cpvs,
+        match_mode=match_mode,
+        has_keywords=bool(keyword_patterns),
+    )
+    excluded_keyword_patterns = [
+        pattern
+        for value in excluded_terms
+        if (pattern := query_concept_pattern(value)) is not None
+    ]
     buyer = entities.alias("framework_buyer")
+    scope_act = procurement_acts.alias("framework_scope_act")
+    scope_location = act_locations.alias("framework_scope_location")
+    same_process = sa.or_(
+        sa.and_(
+            procurement_acts.c.process_id.is_not(None),
+            scope_act.c.process_id == procurement_acts.c.process_id,
+        ),
+        scope_act.c.id == procurement_acts.c.id,
+    )
     query = (
         sa.select(
             procurement_acts,
@@ -249,101 +352,165 @@ async def list_frameworks(
         .where(
             procurement_acts.c.agreement_type == "FRAMEWORK_AGREEMENT",
             procurement_acts.c.is_current.is_(True),
+            procurement_acts.c.act_type != "PAYMENT",
         )
     )
-    if cpvs:
+    if cpv_likes or keyword_patterns:
         query = query.where(
             sa.exists(
-                sa.select(1).where(
-                    act_cpv_codes.c.act_id == procurement_acts.c.id,
-                    sa.or_(*(act_cpv_codes.c.cpv_code.like(f"{prefix}%") for prefix in cpvs)),
+                sa.select(1).select_from(scope_act).where(
+                    same_process,
+                    scope_act.c.is_current.is_(True),
+                    sa.func.procintel_taxonomy_match(
+                        scope_act.c.id,
+                        sa.func.coalesce(
+                            scope_act.c.title,
+                            procurement_processes.c.title,
+                            "",
+                        ),
+                        sa.cast(cpv_likes, sa.ARRAY(sa.Text)),
+                        sa.cast(keyword_patterns, sa.ARRAY(sa.Text)),
+                        match_mode in {"ALL", "CPV_AND_KEYWORD"},
+                    ),
                 )
             )
         )
     if excluded_cpvs:
         query = query.where(
             ~sa.exists(
-                sa.select(1).where(
-                    act_cpv_codes.c.act_id == procurement_acts.c.id,
+                sa.select(1).select_from(
+                    scope_act.join(act_cpv_codes, act_cpv_codes.c.act_id == scope_act.c.id)
+                ).where(
+                    same_process,
+                    scope_act.c.is_current.is_(True),
                     sa.or_(*(act_cpv_codes.c.cpv_code.like(f"{prefix}%") for prefix in excluded_cpvs)),
                 )
             )
         )
-    if terms:
+    if excluded_keyword_patterns:
         query = query.where(
-            sa.or_(
-                *(
-                    sa.func.unaccent(
-                        sa.func.lower(
-                            sa.func.coalesce(procurement_acts.c.title, procurement_processes.c.title, "")
-                        )
-                    ).like(sa.func.unaccent(f"%{term.casefold()}%"))
-                    for term in terms
+            ~sa.exists(
+                sa.select(1).select_from(scope_act).where(
+                    same_process,
+                    scope_act.c.is_current.is_(True),
+                    sa.func.procintel_taxonomy_match(
+                        scope_act.c.id,
+                        sa.func.coalesce(
+                            scope_act.c.title,
+                            procurement_processes.c.title,
+                            "",
+                        ),
+                        sa.cast([], sa.ARRAY(sa.Text)),
+                        sa.cast(excluded_keyword_patterns, sa.ARRAY(sa.Text)),
+                        False,
+                    ),
                 )
             )
         )
     if nuts_code:
         query = query.where(
             sa.exists(
-                sa.select(1).where(
-                    act_locations.c.act_id == procurement_acts.c.id,
-                    act_locations.c.nuts_code.like(f"{nuts_code}%"),
+                sa.select(1).select_from(
+                    scope_act.join(scope_location, scope_location.c.act_id == scope_act.c.id)
+                ).where(
+                    same_process,
+                    scope_act.c.is_current.is_(True),
+                    sa.func.upper(scope_location.c.nuts_code).like(f"{nuts_code.upper()}%"),
                 )
             )
         )
+    if municipality and municipality.strip():
+        municipality_like = f"%{municipality.strip()}%"
+        query = query.where(
+            sa.exists(
+                sa.select(1).select_from(
+                    scope_act.join(scope_location, scope_location.c.act_id == scope_act.c.id)
+                ).where(
+                    same_process,
+                    scope_act.c.is_current.is_(True),
+                    sa.or_(
+                        scope_location.c.municipality_name.ilike(municipality_like),
+                        scope_location.c.place_text.ilike(municipality_like),
+                        scope_location.c.regional_unit_name.ilike(municipality_like),
+                    ),
+                )
+            )
+        )
+    if amount_min is not None:
+        query = query.where(
+            sa.func.coalesce(
+                procurement_acts.c.framework_ceiling_amount,
+                procurement_acts.c.amount_gross,
+                procurement_acts.c.amount_net,
+                procurement_processes.c.estimated_value,
+                procurement_processes.c.awarded_value,
+                0,
+            ) >= amount_min
+        )
+    # A framework belongs in a selected period when its validity overlaps it;
+    # publication date is only the fallback start when no explicit start exists.
     if date_from:
-        query = query.where(procurement_acts.c.publication_date >= date_from)
+        query = query.where(
+            sa.or_(
+                procurement_acts.c.end_date.is_(None),
+                procurement_acts.c.end_date >= date_from,
+            )
+        )
     if date_to:
-        query = query.where(procurement_acts.c.publication_date <= date_to)
+        effective_start = sa.func.coalesce(
+            procurement_acts.c.start_date,
+            procurement_acts.c.publication_date,
+        )
+        query = query.where(
+            sa.or_(effective_start.is_(None), effective_start <= date_to)
+        )
 
     rows = (
         await conn.execute(
             query.order_by(
+                sa.case(
+                    (procurement_acts.c.end_date < sa.func.current_date(), 4),
+                    (
+                        procurement_acts.c.end_date
+                        <= sa.func.current_date() + sa.text("INTERVAL '180 days'"),
+                        1,
+                    ),
+                    (procurement_acts.c.end_date.is_not(None), 2),
+                    else_=3,
+                ),
                 procurement_acts.c.end_date.asc().nulls_last(),
+                sa.case(
+                    (procurement_acts.c.act_type == "CONTRACT", 1),
+                    (procurement_acts.c.act_type == "AWARD", 2),
+                    (procurement_acts.c.act_type == "NOTICE", 3),
+                    else_=4,
+                ),
                 procurement_acts.c.publication_date.desc().nulls_last(),
             ).limit(limit)
         )
     ).all()
+    selected_rows = rows[:limit]
+
+    if selected_rows:
+        cpv_map, supplier_map, call_off_map, identifier_map = await _framework_details(
+            conn, selected_rows
+        )
+    else:
+        cpv_map, supplier_map, call_off_map, identifier_map = {}, {}, {}, {}
     results: list[FrameworkResponse] = []
     today = datetime.now(timezone.utc).date()
-    for row in rows:
-        cpv_codes = list(
-            (
-                await conn.execute(
-                    sa.select(act_cpv_codes.c.cpv_code).where(
-                        act_cpv_codes.c.act_id == row.id
-                    )
-                )
-            ).scalars()
+    for row in selected_rows:
+        cpv_codes = cpv_map.get(row.id, [])
+        suppliers = supplier_map.get(row.id, [])
+        call_off_count, realized_spend, buyer_count = call_off_map.get(
+            row.id, (0, Decimal(0), 0)
         )
-        suppliers = await _framework_suppliers(conn, row.id)
-        call_off_count, realized_spend, buyer_count = await _call_offs(
-            conn,
-            framework_act_id=row.id,
-            process_id=row.process_id,
-        )
-        identifier = (
-            await conn.execute(
-                sa.select(act_identifiers.c.scheme, act_identifiers.c.value_raw)
-                .where(
-                    act_identifiers.c.act_id == row.id,
-                    act_identifiers.c.scheme.in_(("ADAM", "ADA", "TED_NOTICE_ID")),
-                )
-                .order_by(
-                    sa.case(
-                        (act_identifiers.c.scheme == "ADAM", 1),
-                        (act_identifiers.c.scheme == "ADA", 2),
-                        else_=3,
-                    )
-                )
-                .limit(1)
-            )
-        ).first()
+        identifier = identifier_map.get(row.id)
         official_url = None
         official_identifier = None
         if identifier:
-            official_identifier = identifier.value_raw
-            official_url, _ = links_for_display_identifier(identifier.scheme, identifier.value_raw)
+            scheme, official_identifier = identifier
+            official_url, _ = links_for_display_identifier(scheme, official_identifier)
         status = framework_window_status(row.end_date, today=today)
         ceiling = row.framework_ceiling_amount
         utilization = (
@@ -401,7 +568,7 @@ async def list_frameworks(
         frameworks=results,
         methodology=[
             "Framework ceiling is shown separately and is never counted as realized public spend.",
-            "Realized spend includes explicit CALL_OFF acts and officially linked execution/award acts.",
+            "Realized spend includes only CALL_OFF acts explicitly linked to this framework; same-process proximity alone is excluded.",
             "Reopening indicates an agreement expiring within 180 days; confirm renewal dates in official evidence.",
         ],
     )
@@ -432,6 +599,7 @@ async def watch_framework(
         user_id=workspace_user_id,
         framework_act_id=target,
         notify_before_days=body.notify_before_days,
+        email_notifications=body.email_notifications,
     )
     await conn.execute(
         statement.on_conflict_do_update(
@@ -442,9 +610,26 @@ async def watch_framework(
             set_={
                 "notify_before_days": statement.excluded.notify_before_days,
                 "user_id": workspace_user_id,
+                "email_notifications": body.email_notifications,
             },
         )
     )
+    rule_id = (await conn.execute(sa.select(framework_watches.c.alert_rule_id).where(
+        framework_watches.c.tenant_id == tenant_uuid(user), framework_watches.c.framework_act_id == target,
+    ))).scalar_one_or_none()
+    if rule_id:
+        await conn.execute(alert_rules.update().where(alert_rules.c.id == rule_id).values(
+            user_id=workspace_user_id,
+            delivery_channels=['IN_APP', 'EMAIL'] if body.email_notifications else ['IN_APP'],
+        ))
+        await conn.execute(alert_delivery_targets.delete().where(
+            alert_delivery_targets.c.alert_rule_id == rule_id,
+            alert_delivery_targets.c.channel_type == 'EMAIL',
+        ))
+        if body.email_notifications and user.email:
+            await conn.execute(alert_delivery_targets.insert().values(
+                id=uuid.uuid4(), alert_rule_id=rule_id, channel_type='EMAIL', target=user.email,
+            ))
     return {"framework_act_id": str(target), "notify_before_days": body.notify_before_days}
 
 
@@ -455,6 +640,11 @@ async def unwatch_framework(
     conn: AsyncConnection = Depends(get_tenant_scoped_conn),
 ) -> Response:
     target = parse_uuid_or_422(framework_act_id, label="framework act id")
+    await conn.execute(alert_rules.update().where(alert_rules.c.id.in_(
+        sa.select(framework_watches.c.alert_rule_id).where(
+            framework_watches.c.tenant_id == tenant_uuid(user), framework_watches.c.framework_act_id == target,
+        )
+    )).values(is_active=False))
     result = await conn.execute(
         framework_watches.delete().where(
             framework_watches.c.tenant_id == tenant_uuid(user),

@@ -37,21 +37,25 @@ interface DocumentComparison {
 
 export function DocumentIntelligence({ processId }: { processId: string }) {
   const [question, setQuestion] = useState("");
+  const [retrieval, setRetrieval] = useState("HYBRID");
   const [history, setHistory] = useState<Exchange[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fields, setFields] = useState<ComplianceField[]>([]);
   const [comparisons, setComparisons] = useState<DocumentComparison[]>([]);
+  const [tables, setTables] = useState<Array<{ document_id: string; page: number; rows: string[][]; method: string }>>([]);
 
   useEffect(() => {
     let active = true;
     void Promise.all([
       apiFetch<ComplianceField[]>(`/v1/document-intelligence/${processId}/compliance`),
       apiFetch<DocumentComparison[]>(`/v1/document-intelligence/${processId}/comparisons`),
-    ]).then(([nextFields, nextComparisons]) => {
+      apiFetch<Array<{ document_id: string; page: number; rows: string[][]; method: string }>>(`/v1/document-intelligence/${processId}/tables`),
+    ]).then(([nextFields, nextComparisons, nextTables]) => {
       if (!active) return;
       setFields(nextFields);
       setComparisons(nextComparisons);
+      setTables(nextTables);
     }).catch(() => undefined);
     return () => { active = false; };
   }, [processId]);
@@ -80,6 +84,12 @@ export function DocumentIntelligence({ processId }: { processId: string }) {
 
   return (
     <div className="document-intelligence-stack">
+      {tables.length ? <details><summary>Πίνακες από τα τεύχη · {tables.length} · προς επαλήθευση</summary>
+        {tables.map((table, index) => <div className="table-shell" key={`${table.document_id}-${table.page}-${index}`}>
+          <p>Έγγραφο {table.document_id} · σελ. {table.page} · {table.method}</p>
+          <table className="data-table"><tbody>{table.rows.map((row, rowIndex) => <tr key={rowIndex}>{row.map((cell, column) => <td key={column}>{cell}</td>)}</tr>)}</tbody></table>
+        </div>)}
+      </details> : null}
       <section className="document-structured" aria-labelledby="document-structured-title">
         <div className="document-assistant-heading">
           <div><span>Structured compliance</span><h3 id="document-structured-title">Όροι, απαιτήσεις και μεταβολές</h3></div>
@@ -163,7 +173,7 @@ export function DocumentIntelligence({ processId }: { processId: string }) {
                       ) : (
                         <span>[{index + 1}] {citation.document_title ?? "Έγγραφο"} · σελ. {citation.page}</span>
                       )}
-                      <small>{citation.excerpt}</small>
+                      <small>{citation.retrieval_method ?? "LEXICAL"} · {citation.excerpt}</small>
                     </li>
                   ))}
                 </ol>
@@ -186,7 +196,7 @@ export function DocumentIntelligence({ processId }: { processId: string }) {
           void apiFetch<DocumentAnswer>("/v1/document-intelligence/ask", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ process_id: processId, question: value }),
+            body: JSON.stringify({ process_id: processId, question: value, retrieval }),
           })
             .then((response) => {
               setHistory((current) => [...current, { question: value, response }]);
@@ -197,6 +207,7 @@ export function DocumentIntelligence({ processId }: { processId: string }) {
         }}
       >
         <label className="sr-only" htmlFor="document-question">Ερώτηση στα έγγραφα</label>
+        <select aria-label="Τρόπος αναζήτησης" value={retrieval} onChange={(event) => setRetrieval(event.target.value)}><option value="HYBRID">Hybrid search</option><option value="LEXICAL">Keyword search</option></select>
         <input
           id="document-question"
           value={question}

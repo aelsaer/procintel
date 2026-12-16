@@ -19,6 +19,7 @@ import {
 import type { CompanyContractsResponse, CompanySummaryResponse } from "@/lib/api";
 import { formatAmount } from "@/lib/format";
 import { EvidenceDrawer } from "@/components/evidence-drawer";
+import { CompanyWebIntelSection } from "@/components/company-web-intel";
 
 type SupplierIntelligence = {
   identity: { gemi_number: string | null; legal_form: string | null; company_status: string | null };
@@ -93,6 +94,8 @@ export default function CompanyPage({ params }: { params: Promise<{ id: string }
         </Section>
       </div>
 
+      <CompanyWebIntelSection companyId={id} />
+
       <Section title="Τροποποιήσεις συμβάσεων" eyebrow="Confirmed AMENDS links">
         <div className="compact-list">{intelligence?.amendments.slice(0, 10).map((row) => <div className="compact-row" key={row.contract_act_id}><TrendingUp size={16} /><span>{row.amendment_count} τροποποιήσεις<small>{formatAmount(row.original_value === null ? null : Number(row.original_value))} → {formatAmount(row.current_value === null ? null : Number(row.current_value))}</small></span><strong>{row.value_uplift_ratio !== null ? `${Math.round(Number(row.value_uplift_ratio) * 100)}% uplift` : "—"}</strong></div>)}</div>
         {intelligence && !intelligence.amendments.length ? <EmptyState title="Δεν υπάρχουν επιβεβαιωμένες τροποποιήσεις" /> : null}
@@ -100,7 +103,7 @@ export default function CompanyPage({ params }: { params: Promise<{ id: string }
 
       <div className="two-column intelligence-sections">
         <Section title="KAD και ΓΕΜΗ" eyebrow="Current registry snapshot">
-          <div className="badge-row">{(intelligence?.kad_details ?? []).slice(0, 16).map((kad, index) => <Badge key={String(kad.code ?? kad.kadCode ?? index)} tone="blue">{String(kad.code ?? kad.kadCode ?? "")} {String(kad.description ?? kad.kadDescription ?? "")}</Badge>)}</div>
+          <div className="badge-row">{(intelligence?.kad_details ?? []).slice(0, 16).map((kad, index) => <Badge key={`${String(kad.code ?? kad.kadCode ?? "")}-${index}`} tone="blue">{String(kad.code ?? kad.kadCode ?? "")} {String(kad.description ?? kad.kadDescription ?? "")}</Badge>)}</div>
           {intelligence?.registry_history[0] ? <KeyValueList>
             <KeyValue label="Σκοπός" value={intelligence.registry_history[0].objective} />
             <KeyValue label="Διεύθυνση" value={[intelligence.registry_history[0].address_line, intelligence.registry_history[0].city].filter(Boolean).join(", ")} />

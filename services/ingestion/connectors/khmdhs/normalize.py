@@ -20,11 +20,19 @@ separate and unverified (§19.4).
 
 from __future__ import annotations
 
+import re
+
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from pydantic import BaseModel, Field
+from services.ingestion.line_items import explicit_lots
+
+from services.intelligence.frameworks import (
+    FRAMEWORK_AGREEMENT,
+    classify_agreement_type,
+)
 
 from .afm import valid_greek_afm
 
@@ -126,6 +134,29 @@ def _as_list(value: Any) -> list[str]:
     return [str(value)]
 
 
+# A Διαύγεια decision number: an alphanumeric block, a dash and a 3-character
+# check suffix, in the long (ΨΔΟΞ46904Ζ-ΕΕΡ) or short (ΡΞΛ66-1Δ9) format.
+_ADA_TOKEN_RE = re.compile(r"(?<![0-9A-ZΑ-Ω])([0-9A-ZΑ-Ω]{4,12}-[0-9A-ZΑ-Ω]{3})(?![0-9A-ZΑ-Ω])")
+
+
+def _ada_values(value: Any) -> list[str]:
+    """Every ΑΔΑ in a ΚΗΜΔΗΣ field, whatever its shape.
+
+    Live records carry ΑΔΑs as plain strings (`ada`), as
+    `{"number1", "number2", "number3"}` objects (`contractRelatedADA`), as
+    `{key, value}` objects, as lists, and inside free text such as
+    `paymentCommitmentCode: "688/26 ΑΔΑ:97ΩΦΩΕΩ-1ΓΠ"`. Only well-formed
+    tokens are returned, because the value goes straight into the Διαύγεια
+    decision URL."""
+    if value is None:
+        return []
+    if isinstance(value, dict):
+        return [ada for item in value.values() for ada in _ada_values(item)]
+    if isinstance(value, (list, tuple)):
+        return [ada for item in value for ada in _ada_values(item)]
+    return _ADA_TOKEN_RE.findall(str(value).strip().upper())
+
+
 def _dedupe(values: list[str]) -> list[str]:
     seen: set[str] = set()
     deduped: list[str] = []
@@ -174,6 +205,14 @@ def _object_details_net_total(raw: dict[str, Any]) -> Decimal | None:
     return sum(values, Decimal("0")) if values else None
 
 
+def _bid_count(value: Any) -> int | None:
+    try:
+        count = int(value)
+    except (TypeError, ValueError):
+        return None
+    return count if count >= 0 else None
+
+
 def _source_details(raw: dict[str, Any]) -> dict[str, Any]:
     first_detail = _first_object_detail(raw) or {}
     object_details = []
@@ -184,6 +223,7 @@ def _source_details(raw: dict[str, Any]) -> dict[str, Any]:
             "cost_without_vat": item.get("costWithoutVAT"),
             "quantity": item.get("quantity"),
             "unit": _key_value_str(item.get("type"), prefer="value"),
+            "lot_id": item.get("lotId") or item.get("lotIdentifier"),
         })
     return {
         "notice_type": _key_value_str(raw.get("noticeType"), prefer="value"),
@@ -206,7 +246,31 @@ def _source_details(raw: dict[str, Any]) -> dict[str, Any]:
         "duration_unit": _key_value_str(raw.get("contractDurationUnitOfMeasure"), prefer="value"),
         "city": raw.get("nutsCity") or first_detail.get("city"),
         "postal_code": raw.get("nutsPostalCode") or first_detail.get("postalCode"),
+        "centralized_markets": [
+            _key_value_str(item.get("centralizedMarket"), prefer="value")
+            for item in (raw.get("centralizedMarkets") or [])
+            if isinstance(item, dict)
+            and _key_value_str(item.get("centralizedMarket"), prefer="value")
+        ],
+        "assigned_contract": _key_value_str(raw.get("assignedContract"), prefer="value"),
+        # Competition intensity without bidder names: ΚΗΜΔΗΣ contracts report
+        # the number of bids (per lot maximum in maxBidsSubmitted).
+        "bids_submitted": _bid_count(raw.get("bidsSubmitted")),
+        "max_bids_submitted": _bid_count(raw.get("maxBidsSubmitted")),
+        # Every ΚΗΜΔΗΣ record states whether it was cancelled; keep the flag
+        # only when the source gives a real boolean, so "unknown" stays absent.
+        **(
+            {
+                "cancelled": raw["cancelled"],
+                "cancellation_date": raw.get("cancellationDate"),
+                "cancellation_type": _key_value_str(raw.get("cancellationType"), prefer="value"),
+                "cancellation_reason": raw.get("cancellationReason"),
+            }
+            if isinstance(raw.get("cancelled"), bool)
+            else {}
+        ),
         "object_details": object_details,
+        "lots": explicit_lots(raw),
     }
 
 
@@ -224,6 +288,10 @@ class NormalizedParty(BaseModel):
     source_native_id: str | None = None
     name: str | None = None
     amount: Decimal | None = None
+    # Where the party is established, as declared in this record (award
+    # members carry a NUTS-3 code such as EL303; contracts only a country).
+    nuts_code: str | None = None
+    country_code: str | None = None
 
 
 class NormalizedAct(BaseModel):
@@ -234,8 +302,11 @@ class NormalizedAct(BaseModel):
     submission_date: date | None = None
     publication_date: date | None = None
     submission_deadline: datetime | None = None
+    start_date: date | None = None
     end_date: date | None = None
     procedure_type: str | None = None
+    agreement_type: str = "STANDARD"
+    framework_ceiling_amount: Decimal | None = None
     amount_net: Decimal | None = None
     vat_amount: Decimal | None = None
     amount_gross: Decimal | None = None
@@ -263,6 +334,8 @@ def _normalize_party(
     amount: Any,
     *,
     source_native_id: Any = None,
+    nuts_code: Any = None,
+    country_code: Any = None,
 ) -> NormalizedParty | None:
     if not afm_raw and not source_native_id:
         return None
@@ -275,7 +348,17 @@ def _normalize_party(
         source_native_id=str(source_native_id) if source_native_id else None,
         name=str(name) if name else None,
         amount=_to_decimal(amount),
+        nuts_code=_location_code(nuts_code, max_length=5),
+        country_code=_location_code(country_code, max_length=2),
     )
+
+
+def _location_code(value: Any, *, max_length: int) -> str | None:
+    code = _key_value_str(value)
+    if not code:
+        return None
+    code = code.strip().upper()
+    return code if code.isalnum() and 2 <= len(code) <= max_length else None
 
 
 def _contractor_payloads(raw: dict[str, Any]) -> list[dict[str, Any]]:
@@ -314,17 +397,18 @@ def normalize_khmdhs_record(raw: dict[str, Any], *, resource: str) -> Normalized
     first_object_detail = _first_object_detail(raw)
 
     related_ada = _dedupe([
-        str(v).strip().upper()
+        ada
         for value in (
+            _first(raw, "ada", "ADA"),
             _first(raw, "decisionRelatedAda", "decisionRelatedADA"),
             _first(raw, "contractRelatedAda", "contractRelatedADA"),
             _first(raw, "approvalADA", "approvalAda"),
             _first(raw, "cancellationADA", "cancellationAda"),
             _first(raw, "paymentRelatedAda", "paymentRelatedADA"),
             _first(raw, "diavgeiaADA", "diavgeiaAda"),
+            _first(raw, "paymentCommitmentCode"),
         )
-        for v in _as_list(value)
-        if v
+        for ada in _ada_values(value)
     ])
 
     date_value = _first(
@@ -358,6 +442,8 @@ def normalize_khmdhs_record(raw: dict[str, Any], *, resource: str) -> Normalized
             payload.get("name") or payload.get("companyName"),
             payload.get("amount") or amount_gross_raw or amount_net,
             source_native_id=payload.get("id") or payload.get("gemiNumber"),
+            nuts_code=payload.get("nutsCode"),
+            country_code=payload.get("installationCountry") or payload.get("country"),
         )
         if party is None:
             continue
@@ -367,6 +453,11 @@ def normalize_khmdhs_record(raw: dict[str, Any], *, resource: str) -> Normalized
         seen_contractors.add(identity)
         contractor_parties.append(party)
     primary_contractor = contractor_parties[0] if contractor_parties else None
+    agreement_type = classify_agreement_type(
+        raw,
+        title=raw.get("title"),
+        act_type=act_type,
+    )
 
     return NormalizedAct(
         act_type=act_type,
@@ -380,10 +471,17 @@ def normalize_khmdhs_record(raw: dict[str, Any], *, resource: str) -> Normalized
         submission_deadline=_to_datetime(
             _first(raw, "finalSubmissionDate", "offersSubmissionDeadline", "submissionDeadline")
         ),
+        start_date=_to_date(_first(raw, "contractSignedDate", "signedDate", "startDate")),
         end_date=_to_date(_first(raw, "contractEndDate", "endDate", "contractDurationEndDate")),
         procedure_type=_key_value_str(raw.get("typeOfProcedure"), prefer="value")
         or _key_value_str(raw.get("procedureType"), prefer="value")
         or _key_value_str(raw.get("procedureCategory"), prefer="value"),
+        agreement_type=agreement_type,
+        framework_ceiling_amount=(
+            _to_decimal(raw.get("budget") or raw.get("contractBudget") or amount_net)
+            if agreement_type == FRAMEWORK_AGREEMENT
+            else None
+        ),
         amount_net=amount_net,
         vat_amount=vat_amount,
         amount_gross=amount_gross,

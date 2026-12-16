@@ -1,9 +1,15 @@
-"""Deliver due bid reminders through in-app state or configured webhooks."""
+"""Deliver due bid reminders in-app, by email (SMTP or a relay) or by signed webhook."""
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import hmac
+import json
 import os
+import smtplib
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 import httpx
 import sqlalchemy as sa
@@ -17,11 +23,93 @@ from packages.domain.tables import (
     users,
 )
 from packages.tenancy import all_tenant_ids, tenant_session
+from services.alerts.email_delivery import SmtpConfig, _is_permanent_rejection, _send_sync, is_valid_email_address
 
 MAX_ATTEMPTS = 8
 LEASE_TIMEOUT = timedelta(minutes=15)
 RETRY_BASE_SECONDS = 60
 RETRY_CAP_SECONDS = 6 * 60 * 60
+
+
+def _reminder_payload(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "reminder_id": str(row["id"]),
+        "tenant_id": str(row["tenant_id"]),
+        "process_id": str(row["process_id"]),
+        "recipient": row["recipient_email"],
+        "task": row["task_title"],
+        "requirement": row["requirement_title"],
+        "remind_at": row["remind_at"].isoformat(),
+    }
+
+
+async def _post_webhook(http_client: httpx.AsyncClient, url: str, row: dict[str, Any]) -> tuple[bool, str | None]:
+    body = json.dumps(_reminder_payload(row), sort_keys=True).encode("utf-8")
+    headers = {"Content-Type": "application/json", "X-Procintel-Idempotency-Key": str(row["id"])}
+    secret = os.environ.get("BID_REMINDER_WEBHOOK_SECRET")
+    if secret:
+        # Same scheme as alert webhooks: HMAC-SHA256 of the exact body.
+        signature = hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
+        headers["X-Procintel-Signature"] = f"sha256={signature}"
+    try:
+        async with http_client.stream(
+            "POST", url, content=body, headers=headers, follow_redirects=False
+        ) as response:
+            if 200 <= response.status_code < 300:
+                return True, None
+            return False, f"Reminder endpoint returned {response.status_code}"
+    except httpx.HTTPError as exc:
+        return False, f"{type(exc).__name__}: reminder endpoint unreachable"
+
+
+def _reminder_email(row: dict[str, Any]) -> tuple[str, str]:
+    subject_item = row["task_title"] or row["requirement_title"] or "your bid"
+    lines = [f"Reminder: {subject_item}", "", f"Due for attention: {row['remind_at']:%Y-%m-%d %H:%M} UTC"]
+    if row["task_title"]:
+        lines.append(f"Task: {row['task_title']}")
+    if row["requirement_title"]:
+        lines.append(f"Requirement: {row['requirement_title']}")
+    origin = (os.environ.get("PROCINTEL_WEB_ORIGIN") or "").strip().rstrip("/")
+    if origin.startswith(("https://", "http://")):
+        lines.extend(["", f"Open the bid: {origin}/processes/{row['process_id']}"])
+    return f"[ProcIntel] Bid reminder: {subject_item}", "\n".join(lines)
+
+
+async def _send_email(row: dict[str, Any]) -> tuple[bool, bool, str | None]:
+    recipient = row["recipient_email"]
+    if not recipient or not is_valid_email_address(recipient):
+        return False, True, "Reminder has no valid recipient email address"
+    try:
+        config = SmtpConfig.from_env()
+    except RuntimeError:
+        return False, True, "EMAIL reminder delivery is not configured"
+    subject, body = _reminder_email(row)
+    try:
+        await asyncio.to_thread(_send_sync, config, to_address=recipient, subject=subject, body=body)
+    except (smtplib.SMTPException, OSError) as exc:
+        return False, _is_permanent_rejection(exc), f"{type(exc).__name__}: email delivery failed"
+    return True, False, None
+
+
+async def _deliver_external(
+    http_client: httpx.AsyncClient, channel: str, row: dict[str, Any]
+) -> tuple[bool, bool, str | None]:
+    """Return (delivered, terminal, error message) for an EMAIL or WEBHOOK reminder.
+
+    EMAIL goes to BID_REMINDER_EMAIL_WEBHOOK_URL when an email relay is
+    configured, and otherwise straight to the assignee through the same SMTP
+    settings as alert emails."""
+    if channel == "EMAIL":
+        relay = os.environ.get("BID_REMINDER_EMAIL_WEBHOOK_URL")
+        if not relay:
+            return await _send_email(row)
+        delivered, error = await _post_webhook(http_client, relay, row)
+        return delivered, False, error
+    url = os.environ.get("BID_REMINDER_WEBHOOK_URL")
+    if not url:
+        return False, True, f"{channel} reminder delivery is not configured"
+    delivered, error = await _post_webhook(http_client, url, row)
+    return delivered, False, error
 
 
 def _next_retry_at(now: datetime, attempt_count: int) -> datetime:
@@ -121,35 +209,9 @@ async def deliver_due_reminders(
                 terminal = False
                 error_message: str | None = None
                 if channel != "IN_APP":
-                    url = os.environ.get(
-                        "BID_REMINDER_EMAIL_WEBHOOK_URL"
-                        if channel == "EMAIL"
-                        else "BID_REMINDER_WEBHOOK_URL"
+                    delivered, terminal, error_message = await _deliver_external(
+                        http_client, channel, dict(row)
                     )
-                    if not url:
-                        terminal = True
-                        error_message = f"{channel} reminder delivery is not configured"
-                    else:
-                        try:
-                            async with http_client.stream(
-                                "POST",
-                                url,
-                                json={
-                                    "reminder_id": str(row["id"]),
-                                    "tenant_id": str(row["tenant_id"]),
-                                    "process_id": str(row["process_id"]),
-                                    "recipient": row["recipient_email"],
-                                    "task": row["task_title"],
-                                    "requirement": row["requirement_title"],
-                                    "remind_at": row["remind_at"].isoformat(),
-                                },
-                                follow_redirects=False,
-                            ) as response:
-                                delivered = 200 <= response.status_code < 300
-                                if not delivered:
-                                    error_message = f"Reminder endpoint returned {response.status_code}"
-                        except httpx.HTTPError as exc:
-                            error_message = str(exc)
 
                 if delivered:
                     values = {

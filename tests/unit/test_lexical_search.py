@@ -4,6 +4,7 @@ from services.search_index.lexical import (
     query_concept_pattern,
     query_prefilter,
     query_token_patterns,
+    taxonomy_cpv_patterns,
 )
 
 
@@ -32,3 +33,19 @@ def test_business_concept_requires_every_word():
     assert lexical_query_matches("καθαρισμός οικοπέδων", "Καθαρισμοί δημοτικών οικοπέδων")
     assert not lexical_query_matches("καθαρισμός οικοπέδων", "Καθαρισμός υπολογιστών")
     assert pattern.count("(?=.*") == 2
+
+
+def test_keyword_precise_scope_keeps_exact_cpvs_and_drops_broad_families():
+    assert taxonomy_cpv_patterns(
+        ["72", "38221000-3", "48326000"],
+        match_mode="KEYWORD_REQUIRED",
+        has_keywords=True,
+    ) == ["38221000%", "48326000%"]
+
+
+def test_general_scope_keeps_unrelated_broad_and_exact_cpvs():
+    assert taxonomy_cpv_patterns(
+        ["15", "33100000", "45", "invalid"],
+        match_mode="ANY",
+        has_keywords=True,
+    ) == ["15%", "33100000%", "45%"]

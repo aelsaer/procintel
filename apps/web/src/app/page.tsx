@@ -43,6 +43,7 @@ import {
   ThumbsUp,
   UsersRound,
   X,
+  Trophy,
 } from "lucide-react";
 import { CompetitorsWorkspace } from "@/components/competitors-workspace";
 import { AlertsWorkspace } from "@/components/alerts-workspace";
@@ -65,6 +66,7 @@ import {
 } from "@/components/procurement-ui";
 import {
   type GeocodedLocationAnalyticsResponse,
+  type DataFreshnessResponse,
   type BusinessProfileResponse,
   type ProfileTermResponse,
   type MarketDashboardResponse,
@@ -134,10 +136,23 @@ type MapRegion = {
 };
 
 const SCOPE_PREFERENCES_KEY = "procintel_workspace_scope_preferences";
+const SCOPE_PREFERENCES_VERSION_KEY = "procintel_workspace_scope_version";
+
+function currentMonthRange(reference = new Date()): { dateFrom: string; dateTo: string } {
+  const year = reference.getFullYear();
+  const month = reference.getMonth();
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return {
+    dateFrom: `${year}-${pad(month + 1)}-01`,
+    dateTo: `${year}-${pad(month + 1)}-${pad(new Date(year, month + 1, 0).getDate())}`,
+  };
+}
+
+const CURRENT_MONTH = currentMonthRange();
 
 const DEFAULT_PROFILE: BusinessProfile = {
-  keyword: "προμήθεια",
-  keywords: ["προμήθεια"],
+  keyword: "",
+  keywords: [],
   cpvPrefix: "",
   cpvPrefixes: [],
   excludedCpvPrefixes: [],
@@ -145,16 +160,9 @@ const DEFAULT_PROFILE: BusinessProfile = {
   nutsCode: "",
   municipality: "",
   amountMin: "0",
-  dateFrom: "2026-06-01",
-  dateTo: "2026-06-30",
+  ...CURRENT_MONTH,
   companyAfm: "",
 };
-
-const QUICK_PROFILES: BusinessProfile[] = [
-  DEFAULT_PROFILE,
-  { keyword: "αποψιλ", keywords: ["αποψιλ"], cpvPrefix: "77312000", cpvPrefixes: ["77312000", "77312100"], excludedCpvPrefixes: [], excludedKeywords: [], nutsCode: "EL3", municipality: "", amountMin: "0", dateFrom: "2026-06-01", dateTo: "2026-06-30", companyAfm: "" },
-  { keyword: "λογισμικ", keywords: ["λογισμικ"], cpvPrefix: "72", cpvPrefixes: ["72", "48"], excludedCpvPrefixes: [], excludedKeywords: [], nutsCode: "", municipality: "", amountMin: "0", dateFrom: "2026-05-01", dateTo: "2026-06-30", companyAfm: "" },
-];
 
 const NUTS_REGIONS: MapRegion[] = [
   { code: "EL30", name: "Αττική", shortName: "Αττική" },
@@ -270,7 +278,17 @@ function compactCurrency(value: number | string | null | undefined): string {
 function loadScopePreferences(): Partial<BusinessProfile> {
   if (typeof window === "undefined") return {};
   try {
-    return JSON.parse(window.localStorage.getItem(SCOPE_PREFERENCES_KEY) ?? "{}") as Partial<BusinessProfile>;
+    const preferences = JSON.parse(
+      window.localStorage.getItem(SCOPE_PREFERENCES_KEY) ?? "{}",
+    ) as Partial<BusinessProfile>;
+    const version = window.localStorage.getItem(SCOPE_PREFERENCES_VERSION_KEY);
+    const inheritedFrozenDefault = version !== "2"
+      && preferences.dateTo === "2026-06-30"
+      && (preferences.dateFrom === "2026-06-01" || preferences.dateFrom === "2026-05-01");
+    window.localStorage.setItem(SCOPE_PREFERENCES_VERSION_KEY, "2");
+    return inheritedFrozenDefault
+      ? { ...preferences, ...currentMonthRange() }
+      : preferences;
   } catch {
     return {};
   }
@@ -285,6 +303,7 @@ function saveScopePreferences(profile: BusinessProfile) {
     dateTo: profile.dateTo,
     companyAfm: profile.companyAfm,
   }));
+  window.localStorage.setItem(SCOPE_PREFERENCES_VERSION_KEY, "2");
 }
 
 function marketQuery(profile: BusinessProfile, limit?: number): Record<string, string | number> {
@@ -300,7 +319,6 @@ function marketQuery(profile: BusinessProfile, limit?: number): Record<string, s
 function competitorsQuery(profile: BusinessProfile): Record<string, string | number> {
   return {
     ...businessScopeQuery(profile),
-    taxonomy_match: "ANY",
     limit: 30,
   };
 }
@@ -529,7 +547,10 @@ function OpportunityCard({
   onFeedback: (label: RelevanceFeedbackResponse["label"]) => void;
 }) {
   const href = `/processes/${item.process_id}`;
+  const [renderedAt] = useState(() => Date.now());
   const score = item.score === null ? null : Number(item.score);
+  const deadlinePassed = item.deadline !== null
+    && new Date(item.deadline).getTime() < renderedAt;
   const content = (
     <>
       <div className="opportunity-score" aria-label={score === null ? "Αναμονή βαθμολόγησης" : `Fit score ${Math.round(score)}`}>
@@ -538,7 +559,9 @@ function OpportunityCard({
       </div>
       <div className="opportunity-main">
         <div className="result-badges">
-          <Badge tone="green">Ευκαιρία</Badge>
+          <Badge tone={deadlinePassed ? "red" : item.deadline ? "green" : "amber"}>
+            {deadlinePassed ? "Έληξε" : item.deadline ? "Ανοικτή ευκαιρία" : "Deadline μη διαθέσιμο"}
+          </Badge>
           {item.cpv_codes.slice(0, 2).map((code) => (
             <Badge key={code} tone="blue">
               CPV {code}
@@ -611,6 +634,10 @@ function Sidebar({
             <span>{label}</span>
           </button>
         ))}
+        <Link href="/markets" className="sidebar-link">
+          <Trophy size={18} aria-hidden="true" />
+          <span>Αγορές CPV</span>
+        </Link>
       </nav>
       <div className="sidebar-status">
         <Activity size={16} aria-hidden="true" />
@@ -765,7 +792,7 @@ function ProfileHome({
             <textarea
               value={description}
               onChange={(event) => onDescriptionChange(event.target.value)}
-              placeholder="π.χ. Αναπτύσσουμε λογισμικό GIS, cloud υπηρεσίες και data platforms για δημόσιους φορείς."
+              placeholder="Περιγράψτε τα προϊόντα, τις υπηρεσίες, τα έργα και τις ειδικότητες της επιχείρησης."
             />
           </label>
           <div className="classification-state" role="status" aria-live="polite">
@@ -933,13 +960,6 @@ function ProfileHome({
               placeholder="π.χ. 302, 480"
             />
           </label>
-        </div>
-        <div className="profile-presets" aria-label="Έτοιμα προφίλ">
-          {QUICK_PROFILES.map((preset) => (
-            <button key={`${preset.keyword}-${preset.dateFrom}`} type="button" onClick={() => onProfileChange(preset)}>
-              {preset.cpvPrefix === "77312000" ? "αποψιλώσεις" : preset.keyword}
-            </button>
-          ))}
         </div>
       </details>
 
@@ -1322,7 +1342,7 @@ export default function IntelligencePage() {
   const [archiveInput, setArchiveInput] = useState(initialArchiveQuery);
   const [archiveQuery, setArchiveQuery] = useState(initialArchiveQuery);
   const [hiddenSavedSearchIds, setHiddenSavedSearchIds] = useState<string[]>([]);
-  const [companyDescription, setCompanyDescription] = useState("Αναπτύσσουμε λογισμικό GIS, cloud υπηρεσίες και data platforms για δημόσιους φορείς.");
+  const [companyDescription, setCompanyDescription] = useState("");
   const [appliedDescription, setAppliedDescription] = useState("");
   const [appliedProfileVersion, setAppliedProfileVersion] = useState(1);
   const [profileConfirmationOpen, setProfileConfirmationOpen] = useState(false);
@@ -1379,6 +1399,15 @@ export default function IntelligencePage() {
     queryOptions: {
       retry: 1,
       refetchInterval: 30_000,
+    },
+  });
+
+  const dataFreshness = useCustom<DataFreshnessResponse>({
+    url: "/v1/analytics/freshness",
+    method: "get",
+    queryOptions: {
+      retry: 1,
+      refetchInterval: 60_000,
     },
   });
 
@@ -1600,6 +1629,9 @@ export default function IntelligencePage() {
   const savedSearches = (Array.isArray(savedSearchResults.result.data) ? savedSearchResults.result.data : [])
     .filter((item) => !hiddenSavedSearchIds.includes(item.id));
   const healthStatus = health.query.isSuccess ? "online" : health.query.isLoading ? "checking" : "offline";
+  const latestProcurementDate = dataFreshness.query.isSuccess
+    ? dataFreshness.result.data.latest_procurement_date
+    : null;
   const tenantName = meQuery.query.isSuccess ? meQuery.result.data.tenant_name : "Procintel workspace";
   const scopedDashboard = marketDashboard.query.isSuccess ? marketDashboard.result.data : null;
   const dashboard = scopedDashboard;
@@ -1918,7 +1950,10 @@ export default function IntelligencePage() {
             <span>Αναζήτηση ΑΔΑ, ΑΔΑΜ, ΑΦΜ…</span>
             <kbd>⌘ K</kbd>
           </button>
-          <div className="topbar-status"><span className="live-dot" /><span>Data έως 30 Ιουν 2026</span></div>
+          <div className="topbar-status">
+            <span className="live-dot" />
+            <span>{latestProcurementDate ? `Δεδομένα έως ${formatDate(latestProcurementDate)}` : "Έλεγχος ενημέρωσης…"}</span>
+          </div>
           {meQuery.query.isError ? (
             <a className="button button-secondary" href="/login">Σύνδεση</a>
           ) : (
@@ -2006,7 +2041,7 @@ export default function IntelligencePage() {
                   <input
                     value={opportunitySearchInput}
                     onChange={(event) => setOpportunitySearchInput(event.target.value)}
-                    placeholder="Λεκτικό στον τίτλο, π.χ. GIS"
+                    placeholder="Λεκτικό στον τίτλο, π.χ. catering, οδοποιία, κυβερνοασφάλεια"
                     aria-label="Λεκτική αναζήτηση ευκαιριών"
                   />
                   {opportunitySearchInput && (

@@ -37,3 +37,13 @@ def test_export_scope_requires_lexical_intent_when_profile_has_keywords():
     assert params["keyword_patterns"] == [
         r"(?=.*(^| )((arc|q|web)?gis)( |$)).*"
     ]
+
+
+def test_export_scope_keeps_exact_cpvs_in_mixed_keyword_profile():
+    params = _scope_params({
+        "cpv_prefixes": ["72", "38221000", "48326000"],
+        "keywords": ["GIS"],
+        "taxonomy_match": "KEYWORD_REQUIRED",
+    })
+
+    assert params["cpv_likes"] == ["38221000%", "48326000%"]

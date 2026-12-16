@@ -67,6 +67,9 @@ _MATERIAL_ACT_FIELDS = (
     "status",
     "procedure_type",
     "submission_deadline",
+    "agreement_type",
+    "framework_ceiling_amount",
+    "start_date",
     "end_date",
 )
 
@@ -292,6 +295,7 @@ async def upsert_act(
         publication_date=normalized.publication_date,
         submission_date=normalized.submission_date,
         submission_deadline=normalized.submission_deadline,
+        start_date=normalized.start_date,
         end_date=normalized.end_date,
         amount_net=normalized.amount_net,
         vat_amount=normalized.vat_amount,
@@ -299,6 +303,8 @@ async def upsert_act(
         currency=normalized.currency,
         status=None,
         procedure_type=normalized.procedure_type,
+        agreement_type=normalized.agreement_type,
+        framework_ceiling_amount=normalized.framework_ceiling_amount,
         source_details=normalized.source_details,
         source_record_id=source_record_id,
         is_current=True,
@@ -471,6 +477,8 @@ async def upsert_act(
                 entity_id=contractor_entity_id,
                 party_role="SUPPLIER",
                 amount=contractor.amount,
+                nuts_code=contractor.nuts_code,
+                country_code=contractor.country_code,
                 source_record_id=source_record_id,
             )
         )
@@ -492,6 +500,12 @@ async def upsert_act(
         if value
     ]
 
+    from services.ingestion.line_items import persist_lots_and_lines
+    await persist_lots_and_lines(
+        conn, act_id=act_id, source_record_id=source_record_id,
+        lots=normalized.source_details.get('lots', []),
+        lines=normalized.source_details.get('object_details', []), currency=normalized.currency,
+    )
     return ActUpsertResult(
         act_id=act_id,
         act_type=normalized.act_type,

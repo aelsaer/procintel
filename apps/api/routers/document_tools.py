@@ -34,7 +34,7 @@ from packages.domain.tables import (
     sector_profile_templates,
 )
 from packages.object_storage import configured_object_store
-from packages.network_safety import validate_public_http_url
+from packages.network_safety import pin_public_http_url
 from services.product.document_tools import (
     evaluate_phrase_monitor,
     render_editable_document_docx,
@@ -112,13 +112,19 @@ async def _document_payload(
             pass
     if not row.source_url:
         raise ValueError("no safe retrievable official URL")
-    await validate_public_http_url(
+    destination = await pin_public_http_url(
         row.source_url,
         allow_test_hosts=os.environ.get("PROCINTEL_ENV", "development").casefold() != "production",
     )
     chunks: list[bytes] = []
     total = 0
-    async with http_client.stream("GET", row.source_url, follow_redirects=False) as response:
+    async with http_client.stream(
+        "GET",
+        destination.url,
+        headers=destination.headers,
+        extensions=destination.extensions,
+        follow_redirects=False,
+    ) as response:
         response.raise_for_status()
         declared_size = int(response.headers.get("content-length") or 0)
         if declared_size > _MAX_DOCUMENT_BYTES:

@@ -31,9 +31,57 @@ def test_gis_only_maps_to_precise_cpv_instead_of_all_it_services():
     cpv_values = {term.value for term in terms if term.term_type == "CPV_PREFIX"}
     keywords = {term.value for term in terms if term.term_type == "KEYWORD"}
 
-    assert "38221000" in cpv_values
+    assert {
+        "38221000",
+        "48326000",
+        "48326100",
+        "71222100",
+        "71354000",
+        "71354100",
+        "72212326",
+        "72319000",
+    }.issubset(cpv_values)
     assert "72" not in cpv_values
     assert "gis" in keywords
+
+
+def test_short_acronym_does_not_match_inside_logistics():
+    terms = classify_business_description("Αποθήκευση, logistics και υποστήριξη μεταφορών")
+    cpv_values = {term.value for term in terms if term.term_type == "CPV_PREFIX"}
+
+    assert "63" in cpv_values
+    assert "38221000" not in cpv_values
+    assert "71354000" not in cpv_values
+
+
+def test_inflected_greek_sector_language_maps_to_expected_divisions():
+    samples = {
+        "τρόφιμα": "15",
+        "τρόφιμα, ποτά και είδη παντοπωλείου": "15",
+        "ιατρικός εξοπλισμός και αναλώσιμα": "33",
+        "κατασκευές": "45",
+        "μεταφορές επιβατών": "60",
+        "συμβουλευτικές υπηρεσίες": "79",
+        "υπηρεσίες δημόσιας διοίκησης": "75",
+        "γεωργικές υπηρεσίες": "77",
+        "γεωργικές, δασοκομικές και κηποτεχνικές υπηρεσίες": "77",
+        "λειτουργία δικτύων κοινής ωφέλειας": "65",
+    }
+
+    for description, expected_prefix in samples.items():
+        terms = classify_business_description(description)
+        cpv_values = {term.value for term in terms if term.term_type == "CPV_PREFIX"}
+        assert expected_prefix in cpv_values, (description, cpv_values)
+
+
+def test_sector_family_is_ranked_before_incidental_catalog_matches():
+    cpv_values = [
+        term.value
+        for term in classify_business_description("τρόφιμα")
+        if term.term_type == "CPV_PREFIX"
+    ]
+
+    assert cpv_values[0] == "15"
 
 
 def test_profile_classifier_keeps_unknown_technical_acronyms_searchable():

@@ -114,3 +114,41 @@ def test_circuit_breaker_recovers_after_cooldown(monkeypatch):
 
     now[0] = 130.0
     breaker.raise_if_open()
+
+
+def test_retry_after_accepts_seconds_and_http_dates():
+    from datetime import datetime, timezone
+
+    import httpx
+    import pytest
+
+    from packages.source_clients.retry import RateLimitedError, parse_retry_after, raise_for_retryable_status
+
+    now = datetime(2026, 12, 1, 7, 28, 0, tzinfo=timezone.utc)
+    assert parse_retry_after("120", now=now) == 120
+    assert parse_retry_after("Tue, 01 Dec 2026 07:29:30 GMT", now=now) == 90
+    assert parse_retry_after("Tue, 01 Dec 2026 07:00:00 GMT", now=now) == 0
+    assert parse_retry_after("soon", now=now) is None
+    assert parse_retry_after("nan", now=now) is None
+    with pytest.raises(RateLimitedError) as caught:
+        raise_for_retryable_status(httpx.Response(429, headers={"Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT"}))
+    assert caught.value.retry_after == 0
+
+
+def test_circuit_breaker_half_open_reopens_on_one_failure(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr("packages.source_clients.retry.time.monotonic", lambda: now[0])
+    breaker = CircuitBreaker(failure_threshold=3, recovery_timeout=30.0)
+    for _ in range(3):
+        breaker.record_failure()
+    now[0] = 131.0
+    breaker.raise_if_open()  # pause over: one trial request may go
+    breaker.record_failure()  # the trial failed
+    with pytest.raises(CircuitOpenError):
+        breaker.raise_if_open()
+
+    now[0] = 162.0
+    breaker.raise_if_open()
+    breaker.record_success()  # the trial worked: fully closed again
+    breaker.record_failure()
+    breaker.raise_if_open()

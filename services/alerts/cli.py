@@ -22,6 +22,8 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from .digests import process_due_digests
 from .factory import build_delivery_channel
+from .frameworks import evaluate_framework_watches
+from packages.tenancy import all_tenant_ids, tenant_session
 from .webhook_delivery import retry_pending_deliveries
 
 
@@ -35,7 +37,12 @@ async def _retry(database_url: str) -> None:
     engine = create_async_engine(_to_asyncpg_url(database_url))
     try:
         async with engine.connect() as conn, httpx.AsyncClient(timeout=10.0) as client:
-            retried = await retry_pending_deliveries(conn, client)
+            # webhook_deliveries is protected by row-level security, so each
+            # tenant's rows are only visible inside that tenant's session.
+            retried = 0
+            for tenant_id in await all_tenant_ids(conn):
+                async with tenant_session(conn, tenant_id):
+                    retried += await retry_pending_deliveries(conn, client)
             print(f"retried {retried} pending webhook deliveries")
     finally:
         await engine.dispose()
@@ -46,15 +53,13 @@ async def _send_digests(database_url: str) -> None:
     async with httpx.AsyncClient(timeout=10.0) as client:
         try:
             async with engine.connect() as conn:
-                result = await process_due_digests(
-                    conn,
-                    delivery_channel=build_delivery_channel(client),
-                )
-                print(
-                    f"checked {result.rules_checked} rules; "
-                    f"created {result.digests_created} digests with "
-                    f"{result.events_included} events"
-                )
+                print(f"framework alerts: {await evaluate_framework_watches(conn)}")
+                for tenant_id in await all_tenant_ids(conn):
+                    async with tenant_session(conn, tenant_id):
+                        result = await process_due_digests(
+                            conn, delivery_channel=build_delivery_channel(client),
+                        )
+                        print(f"tenant={tenant_id} digests={result.digests_created}")
         finally:
             await engine.dispose()
 

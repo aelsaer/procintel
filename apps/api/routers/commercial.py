@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from packages.auth.jwt_verifier import AuthenticatedUser
@@ -26,6 +26,7 @@ from packages.domain.tables import (
     tenant_subscriptions,
 )
 from services.product.entitlements import effective_entitlements, verify_stripe_signature
+from services.product.billing import reconcile_event, portal_session, stripe_request
 
 from ..auth import get_current_user, require_role
 from ..db import get_conn, get_tenant_scoped_conn
@@ -70,7 +71,7 @@ class SubscriptionResponse(BaseModel):
 
 class CheckoutRequest(BaseModel):
     plan_code: str
-    billing_cycle: str = "MONTHLY"
+    billing_cycle: Literal['MONTHLY', 'ANNUAL'] = "MONTHLY"
 
 
 class CheckoutResponse(BaseModel):
@@ -83,7 +84,7 @@ class SupportTicketRequest(BaseModel):
     subject: str = Field(min_length=3, max_length=300)
     description: str = Field(min_length=5, max_length=20_000)
     category: str = Field(default="PRODUCT", max_length=60)
-    priority: str = Field(default="NORMAL", max_length=30)
+    priority: Literal['LOW', 'NORMAL', 'HIGH', 'URGENT'] = 'NORMAL'
 
 
 class SupportTicketResponse(BaseModel):
@@ -294,6 +295,30 @@ async def create_checkout(
     ).first()
     if plan is None:
         raise HTTPException(status_code=404, detail="Plan not found")
+    tenant_id = tenant_uuid(user)
+    await conn.execute(sa.text('SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))'),
+                       {'key': f'billing:{tenant_id}'})
+    current = await _ensure_subscription(conn, tenant_id=tenant_id)
+    if current.provider_subscription_id and current.status not in {'CANCELED', 'INCOMPLETE_EXPIRED'}:
+        if not current.provider_customer_id:
+            raise HTTPException(409, 'Subscription has no billing customer; contact support')
+        return CheckoutResponse(mode='PORTAL', checkout_url=await portal_session(
+            http_client, current.provider_customer_id), message='Manage your existing subscription.')
+    pending = current.checkout_session or {}
+    if pending.get('expires_at', 0) > datetime.now(timezone.utc).timestamp():
+        if pending.get('plan_code') == plan_code and pending.get('cycle') == body.billing_cycle:
+            return CheckoutResponse(mode='STRIPE', checkout_url=pending['url'], message='Continue checkout.')
+        # The admin left a checkout for another plan or cycle. Close it at
+        # Stripe so it cannot be paid later, then start the one they chose.
+        # Expiry fails only when that checkout was already completed.
+        if not re.fullmatch(r'cs_[A-Za-z0-9_]+', str(pending.get('id') or '')):
+            raise HTTPException(409, 'A checkout is already open; complete it or wait for it to expire')
+        try:
+            await stripe_request(http_client, 'POST', f"checkout/sessions/{pending['id']}/expire")
+        except HTTPException as exc:
+            raise HTTPException(
+                409, 'The previous checkout was just completed or is still processing. Refresh in a minute.',
+            ) from exc
     if plan.monthly_price_cents is None:
         user_id = await ensure_workspace_user(conn, user)
         await conn.execute(
@@ -322,9 +347,11 @@ async def create_checkout(
             detail=f"Stripe billing is not configured ({price_key})",
         )
     web_origin = os.environ.get("PROCINTEL_WEB_ORIGIN", "http://localhost:3000").rstrip("/")
-    stripe_response = await http_client.post(
-        "https://api.stripe.com/v1/checkout/sessions",
-        headers={"Authorization": f"Bearer {stripe_secret}"},
+    payload = await stripe_request(
+        http_client, 'POST', 'checkout/sessions',
+        # The replaced session's ID keeps the key unique after switching back
+        # to a plan whose earlier checkout was just expired.
+        headers={'Idempotency-Key': f"checkout:{tenant_id}:{plan_code}:{body.billing_cycle}:{pending.get('id') or 'none'}:{int(datetime.now(timezone.utc).timestamp()) // 1800}"},
         data={
             "mode": "subscription",
             "line_items[0][price]": price_id,
@@ -336,13 +363,16 @@ async def create_checkout(
             "metadata[plan_code]": plan_code,
             "subscription_data[metadata][tenant_id]": str(tenant_uuid(user)),
             "subscription_data[metadata][plan_code]": plan_code,
+            **({'customer': current.provider_customer_id} if current.provider_customer_id else {}),
         },
     )
-    stripe_response.raise_for_status()
-    payload = stripe_response.json()
     checkout_url = payload.get("url")
     if not checkout_url:
         raise HTTPException(status_code=502, detail="Stripe did not return a checkout URL")
+    await conn.execute(tenant_subscriptions.update().where(tenant_subscriptions.c.tenant_id == tenant_id).values(
+        checkout_session={'id': payload['id'], 'url': checkout_url, 'expires_at': payload['expires_at'],
+                          'plan_code': plan_code, 'cycle': body.billing_cycle},
+    ))
     return CheckoutResponse(
         mode="STRIPE",
         checkout_url=checkout_url,
@@ -350,53 +380,37 @@ async def create_checkout(
     )
 
 
+@router.post('/v1/commercial/portal')
+async def create_billing_portal(
+    user: AuthenticatedUser = Depends(require_role(*_ADMIN_ROLES)),
+    conn: AsyncConnection = Depends(get_tenant_scoped_conn),
+    http_client: httpx.AsyncClient = Depends(get_http_client),
+) -> dict[str, str]:
+    row = await _ensure_subscription(conn, tenant_id=tenant_uuid(user))
+    if not row.provider_customer_id:
+        raise HTTPException(409, 'No Stripe billing account exists for this workspace')
+    return {'url': await portal_session(http_client, row.provider_customer_id)}
+
+
 @router.post("/v1/commercial/webhooks/stripe", include_in_schema=False)
 async def stripe_webhook(
     request: Request,
     conn: AsyncConnection = Depends(get_conn),
+    http_client: httpx.AsyncClient = Depends(get_http_client),
 ) -> dict[str, bool]:
     payload = await request.body()
     secret = os.environ.get("STRIPE_WEBHOOK_SECRET")
     signature = request.headers.get("stripe-signature", "")
     if not secret or not verify_stripe_signature(payload, signature, secret):
         raise HTTPException(status_code=400, detail="Invalid Stripe signature")
-    event = json.loads(payload)
-    event_type = event.get("type")
-    obj = event.get("data", {}).get("object", {})
-    metadata = obj.get("metadata", {}) if isinstance(obj, dict) else {}
-    if event_type == "checkout.session.completed":
-        try:
-            target_tenant = uuid.UUID(metadata["tenant_id"])
-            plan_code = metadata["plan_code"]
-        except (KeyError, ValueError) as exc:
-            raise HTTPException(status_code=422, detail="Stripe metadata is incomplete") from exc
-        now = datetime.now(timezone.utc)
-        await conn.execute(
-            pg_insert(tenant_subscriptions)
-            .values(
-                id=uuid.uuid4(),
-                tenant_id=target_tenant,
-                plan_code=plan_code,
-                status="ACTIVE",
-                billing_provider="STRIPE",
-                provider_customer_id=obj.get("customer"),
-                provider_subscription_id=obj.get("subscription"),
-                current_period_start=now,
-            )
-            .on_conflict_do_update(
-                index_elements=[tenant_subscriptions.c.tenant_id],
-                set_={
-                    "plan_code": plan_code,
-                    "status": "ACTIVE",
-                    "billing_provider": "STRIPE",
-                    "provider_customer_id": obj.get("customer"),
-                    "provider_subscription_id": obj.get("subscription"),
-                    "current_period_start": now,
-                    "updated_at": now,
-                },
-            )
-        )
-        await conn.commit()
+    try:
+        event = json.loads(payload)
+        if not isinstance(event, dict) or not isinstance(event.get('data', {}).get('object'), dict):
+            raise ValueError('Invalid event')
+    except (ValueError, AttributeError) as exc:
+        raise HTTPException(400, 'Invalid Stripe event') from exc
+    async with conn.begin():
+        await reconcile_event(conn, http_client, event)
     return {"received": True}
 
 

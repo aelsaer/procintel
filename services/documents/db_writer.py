@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from packages.domain.tables import (
     document_act_links,
     document_pages,
+    document_chunks,
     documents,
     field_provenance,
 )
@@ -156,6 +157,7 @@ class PageWrite:
     text: str
     extraction_method: str  # TEXT_LAYER | OCR
     ocr_mean_confidence: float | None = None
+    tables: list[dict] = field(default_factory=list)
 
 
 async def write_document_pages(conn: AsyncConnection, *, document_id: uuid.UUID, pages: list[PageWrite]) -> None:
@@ -165,16 +167,28 @@ async def write_document_pages(conn: AsyncConnection, *, document_id: uuid.UUID,
     out to matter."""
     await conn.execute(document_pages.delete().where(document_pages.c.document_id == document_id))
     for page in pages:
+        from .tables import delimited_tables, table_passages
+        from .retrieval import chunk_text
+        page_id = uuid.uuid4()
+        tables = page.tables or delimited_tables(page.text)
         await conn.execute(
             document_pages.insert().values(
-                id=uuid.uuid4(),
+                id=page_id,
                 document_id=document_id,
                 page_number=page.page_number,
                 text=page.text,
                 extraction_method=page.extraction_method,
                 ocr_mean_confidence=page.ocr_mean_confidence,
+                tables=tables,
             )
         )
+        passages = chunk_text(page.text) + table_passages(tables)
+        for index, passage in enumerate(passages):
+            await conn.execute(document_chunks.insert().values(
+                id=uuid.uuid4(), document_id=document_id, page_id=page_id,
+                page_number=page.page_number, chunk_index=index, text=passage,
+                text_sha256=hashlib.sha256(passage.encode()).hexdigest(),
+            ))
 
 
 async def write_field_provenance(

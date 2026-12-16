@@ -15,6 +15,7 @@ import httpx
 
 from packages.source_clients.shared_rate_limit import configured_rate_limiter
 from packages.source_clients.retry import CircuitBreaker, raise_for_retryable_status, retrying
+from packages.source_clients.tls import source_ssl_context
 
 from .config import AnaptyxiConnectorConfig
 
@@ -89,7 +90,10 @@ class AnaptyxiClient:
         self._config = config
         self.program_period = config.program_period
         self._http = http_client or httpx.AsyncClient(
-            base_url=config.base_url, timeout=config.request_timeout_seconds
+            base_url=config.base_url,
+            timeout=config.request_timeout_seconds,
+            # anaptyxi.gov.gr omits its Let's Encrypt intermediate (December 2026)
+            verify=source_ssl_context(),
         )
         self._owns_http_client = http_client is None
         self._rate_limiter = configured_rate_limiter(

@@ -10,6 +10,8 @@ from __future__ import annotations
 import random
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 import httpx
 from tenacity import RetryCallState, retry, retry_if_exception_type, stop_after_attempt
@@ -60,9 +62,13 @@ class CircuitBreaker:
         elapsed = time.monotonic() - (self._opened_at or 0.0)
         retry_after = max(0.0, self.recovery_timeout - elapsed)
         if retry_after <= 0:
+            # Half-open: let one trial request through. A single further failure
+            # reopens the circuit; resetting the count instead let a hung source
+            # (ΜΕΦ, ~150 s per failed call on 15 December 2026) be tried five more
+            # times after every pause.
             self._open = False
             self._opened_at = None
-            self._consecutive_failures = 0
+            self._consecutive_failures = self.failure_threshold - 1
             return
         raise CircuitOpenError(
             f"circuit open after {self._consecutive_failures} consecutive failures",
@@ -100,11 +106,34 @@ def retrying(max_attempts: int = 5):
     )
 
 
+def parse_retry_after(value: str | None, *, now: datetime | None = None) -> float | None:
+    """Seconds to wait from a Retry-After header.
+
+    RFC 9110 allows either a number of seconds or an HTTP date. An unreadable
+    value counts as no hint, so the 429 backoff applies instead of the
+    request failing outright."""
+    if not value or not value.strip():
+        return None
+    text = value.strip()
+    try:
+        seconds = float(text)
+    except ValueError:
+        try:
+            when = parsedate_to_datetime(text)
+        except (TypeError, ValueError, IndexError):
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        seconds = (when - (now or datetime.now(timezone.utc))).total_seconds()
+    if seconds != seconds or seconds in (float("inf"), float("-inf")):
+        return None
+    return max(0.0, seconds)
+
+
 def raise_for_retryable_status(response: httpx.Response) -> None:
     """Translate a response's status code into the retry exceptions above.
     No-op for 2xx and non-429 4xx responses."""
     if response.status_code == 429:
-        retry_after = response.headers.get("Retry-After")
-        raise RateLimitedError(float(retry_after) if retry_after else None)
+        raise RateLimitedError(parse_retry_after(response.headers.get("Retry-After")))
     if response.status_code >= 500:
         raise TransientServerError(f"HTTP {response.status_code}")

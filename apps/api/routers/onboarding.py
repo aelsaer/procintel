@@ -8,7 +8,7 @@ from decimal import Decimal
 from typing import Any
 
 import sqlalchemy as sa
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -411,6 +411,7 @@ async def complete_onboarding(
             amount_max=body.amount_max,
             classify=False,
         ),
+        background_tasks=BackgroundTasks(),
         conn=conn,
         user=user,
     )

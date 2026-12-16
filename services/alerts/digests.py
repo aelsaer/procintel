@@ -192,7 +192,8 @@ async def process_due_digests(
                 sa.select(alert_events)
                 .where(
                     alert_events.c.alert_rule_id == rule.id,
-                    alert_events.c.triggered_at > period_start,
+                    (alert_events.c.triggered_at > period_start if last_period_end
+                     else alert_events.c.triggered_at >= period_start),
                     alert_events.c.triggered_at <= now,
                 )
                 .order_by(alert_events.c.triggered_at)

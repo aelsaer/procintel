@@ -651,7 +651,18 @@
 }
 
 @media (max-width: 620px) {
-  .view-heading-actions { align-items: flex-end; flex-direction: column-reverse; }
+  .view-heading {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 0.6rem;
+  }
+  .view-heading-actions {
+    width: 100%;
+    align-items: center;
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
   .alert-rule-row { grid-template-columns: 1fr auto; }
   .alert-rule-row .rule-channels { display: none; }
   .market-method-strip { grid-template-columns: 1fr; }
@@ -2541,9 +2552,20 @@ input:focus-visible {
 
 .framework-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
+}
+
+.scope-fallback-note {
+  margin: 0;
+  padding: 0.75rem 0.9rem;
+  border-left: 3px solid var(--amber);
+  background: color-mix(in srgb, var(--amber) 8%, var(--surface));
+  color: var(--muted);
+  font-size: 0.82rem;
+  line-height: 1.5;
 }
 
 .framework-toolbar p {
@@ -3892,7 +3914,7 @@ a.compact-row:hover {
 
 .opportunity-card {
   display: grid;
-  grid-template-columns: 4.2rem minmax(0, 1fr) 2.2rem;
+  grid-template-columns: 4.2rem minmax(0, 1fr) auto;
   align-items: center;
   gap: 0.9rem;
   min-height: 7.2rem;
@@ -3900,6 +3922,13 @@ a.compact-row:hover {
   border: 1px solid #d5dee7;
   border-radius: 8px;
   background: var(--surface);
+}
+
+.opportunity-card .opportunity-actions {
+  display: grid;
+  grid-template-columns: repeat(3, 2.25rem);
+  justify-content: end;
+  margin-left: 0;
 }
 
 .opportunity-card-link {
@@ -4228,7 +4257,9 @@ a.compact-row:hover {
   gap: 0.35rem;
 }
 
-.sidebar-nav button {
+.sidebar-nav button,
+
+.sidebar-nav .sidebar-link {
   display: flex;
   align-items: center;
   gap: 0.58rem;
@@ -4243,7 +4274,9 @@ a.compact-row:hover {
   text-align: left;
 }
 
-.sidebar-nav button:hover {
+.sidebar-nav button:hover,
+
+.sidebar-nav .sidebar-link:hover {
   background: var(--surface-soft);
 }
 
@@ -5231,7 +5264,9 @@ a.compact-row:hover {
     grid-template-columns: repeat(5, minmax(0, 1fr));
   }
 
-  .sidebar-nav button {
+  .sidebar-nav button,
+
+  .sidebar-nav .sidebar-link {
     justify-content: center;
     min-height: 2.5rem;
     padding: 0 0.45rem;
@@ -5257,7 +5292,9 @@ a.compact-row:hover {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .sidebar-nav button {
+  .sidebar-nav button,
+
+  .sidebar-nav .sidebar-link {
     justify-content: flex-start;
   }
 
@@ -5363,7 +5400,9 @@ body {
   margin-top: 0.25rem;
 }
 
-.sidebar-nav button {
+.sidebar-nav button,
+
+.sidebar-nav .sidebar-link {
   position: relative;
   min-height: 2.85rem;
   padding: 0 0.75rem;
@@ -5372,7 +5411,9 @@ body {
   font-weight: 760;
 }
 
-.sidebar-nav button:hover {
+.sidebar-nav button:hover,
+
+.sidebar-nav .sidebar-link:hover {
   border-color: #e5ebf2;
   background: #f8fafc;
   color: #17202b;
@@ -5788,7 +5829,9 @@ body {
     overflow-x: auto;
   }
 
-  .sidebar-nav button {
+  .sidebar-nav button,
+
+  .sidebar-nav .sidebar-link {
     justify-content: center;
     white-space: nowrap;
   }
@@ -5832,7 +5875,9 @@ body {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .sidebar-nav button {
+  .sidebar-nav button,
+
+  .sidebar-nav .sidebar-link {
     justify-content: flex-start;
   }
 
@@ -5913,7 +5958,9 @@ body {
   margin-top: 0.15rem;
 }
 
-.sidebar-nav button {
+.sidebar-nav button,
+
+.sidebar-nav .sidebar-link {
   min-height: 2.7rem;
   padding: 0 0.7rem;
   border: 1px solid transparent;
@@ -5922,7 +5969,9 @@ body {
   font-weight: 700;
 }
 
-.sidebar-nav button:hover {
+.sidebar-nav button:hover,
+
+.sidebar-nav .sidebar-link:hover {
   border-color: #365047;
   background: #20372f;
   color: #ffffff;
@@ -6870,7 +6919,9 @@ a.home-opportunity-row:hover {
     overflow-x: auto;
   }
 
-  .sidebar-nav button {
+  .sidebar-nav button,
+
+  .sidebar-nav .sidebar-link {
     justify-content: center;
   }
 
@@ -9241,6 +9292,135 @@ a.competition-person:hover {
   background: #4a8a74;
 }
 
+.bid-report-signals {
+  min-width: 0;
+  margin-bottom: 10px;
+  padding: 12px;
+  border: 1px solid #dbe2e5;
+  border-radius: 6px;
+  background: #ffffff;
+}
+
+.bid-report-signals > header {
+  display: grid;
+  grid-template-columns: 17px minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: center;
+  padding-bottom: 9px;
+  border-bottom: 1px solid #e5eaec;
+  color: #49616c;
+}
+
+.bid-report-signals h3 {
+  margin: 0;
+  color: #34464f;
+  font-size: 11px;
+  letter-spacing: 0;
+}
+
+.bid-report-signals-scope {
+  margin: 8px 0 4px;
+  color: #879298;
+  font-size: 9px;
+  line-height: 1.4;
+}
+
+.bid-report-signals ul {
+  display: grid;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bid-report-signals li {
+  display: grid;
+  grid-template-columns: minmax(110px, 0.3fr) minmax(0, 1fr);
+  gap: 10px;
+  padding: 6px 2px;
+  border-bottom: 1px solid #edf0f1;
+}
+
+.bid-report-signals li:last-child {
+  border-bottom: 0;
+}
+
+.bid-report-signals li span {
+  color: #43545d;
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.bid-report-signals li p {
+  margin: 0;
+  color: #4f5f67;
+  font-size: 9px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.bid-report-signals .bid-report-rivals {
+  display: grid;
+  gap: 4px;
+  margin: 5px 0 0;
+  padding-left: 16px;
+}
+
+.bid-report-signals .bid-report-rivals li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: center;
+  padding: 0;
+  border: 0;
+  color: #4f5f67;
+  font-size: 9px;
+}
+
+.bid-report-signals .bid-report-rivals strong {
+  color: #34464f;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.bid-report-signals .bid-report-rivals strong a {
+  color: inherit;
+  font-size: inherit;
+  text-decoration: underline;
+  text-decoration-color: #c4cdd1;
+  text-underline-offset: 2px;
+}
+
+.bid-report-signals .bid-report-rivals small {
+  color: #879298;
+  font-size: 8px;
+}
+
+.bid-report-signals .bid-report-rivals a {
+  color: #2f6f8f;
+  font-size: 8px;
+}
+
+.bid-report-signals .bid-report-rival-why {
+  flex-basis: 100%;
+  color: #879298;
+  font-size: 8px;
+  line-height: 1.4;
+}
+
+.bid-report-signals li.is-insufficient span,
+.bid-report-signals li.is-insufficient p {
+  color: #98a3a8;
+  font-style: italic;
+}
+
+@media (max-width: 640px) {
+  .bid-report-signals li {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+}
+
 .bid-report-columns {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -9645,5 +9825,239 @@ a.competition-person:hover {
     grid-column: 2;
     grid-auto-flow: column;
     justify-content: start;
+  }
+}
+
+/* Sidebar link to standalone pages (CPV markets) shares the button rules above. */
+.sidebar-nav .sidebar-link {
+  text-decoration: none;
+}
+
+/* Per-CPV market page. */
+.market-insights {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-left: 18px;
+  color: #34464f;
+  line-height: 1.5;
+}
+
+.market-insights .is-note {
+  color: #8a6a1f;
+}
+
+.market-note {
+  margin: 6px 0;
+  color: #6d7b82;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.market-page .market-site {
+  display: block;
+  margin-top: 2px;
+  color: #2f6f8f;
+  font-size: 11px;
+}
+
+.market-page .compact-row span {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  align-items: center;
+  min-width: 0;
+}
+
+.market-facts {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+
+.market-facts div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid #edf0f1;
+}
+
+.market-facts dt {
+  color: #6d7b82;
+}
+
+.market-facts dd {
+  margin: 0;
+  color: #34464f;
+  font-weight: 600;
+  text-align: right;
+}
+
+.market-search {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-end;
+}
+
+.market-search label {
+  display: grid;
+  gap: 4px;
+  color: #49616c;
+  font-size: 13px;
+}
+
+.market-search input {
+  min-width: 0;
+  width: min(260px, 100%);
+}
+
+@media (max-width: 640px) {
+  .market-facts div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .market-facts dd {
+    text-align: left;
+  }
+}
+
+/* Company page: web presence (own website, media, ΓΕΜΗ filings) */
+.web-intel-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem 1.25rem;
+}
+
+.web-intel-block {
+  display: grid;
+  align-content: start;
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+.web-intel-wide {
+  grid-column: 1 / -1;
+}
+
+.web-intel-block h3,
+.web-intel-fact-group h4 {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.web-intel-fact-group h4 {
+  font-size: 0.86rem;
+}
+
+.web-intel-site {
+  display: grid;
+  gap: 0.45rem;
+  padding: 0.8rem 0.9rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+
+.web-intel-site small,
+.web-intel-years,
+.web-intel-more {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.web-intel-grid .compact-row {
+  grid-template-columns: 1.25rem minmax(0, 1fr) auto auto;
+}
+
+.web-intel-grid .compact-row small {
+  display: block;
+  margin-top: 0.15rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.web-intel-grid .compact-row a {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.web-intel-grid .icon-button {
+  width: 2rem;
+  height: 2rem;
+}
+
+.web-intel-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 0.9rem;
+}
+
+.web-intel-fact-group {
+  display: grid;
+  align-content: start;
+  gap: 0.45rem;
+  padding: 0.8rem 0.9rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  min-width: 0;
+}
+
+.web-intel-fact-group ul {
+  display: grid;
+  gap: 0.45rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.web-intel-fact-group li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 0.1rem 0.5rem;
+  font-size: 0.88rem;
+  overflow-wrap: anywhere;
+}
+
+.web-intel-fact-group li > small {
+  grid-column: 1;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.web-intel-fact-group li > .icon-button {
+  grid-column: 2;
+  grid-row: 1 / span 3;
+}
+
+.web-intel-fact-group li a {
+  color: var(--blue);
+  font-weight: 600;
+}
+
+.web-intel-quote {
+  font-style: italic;
+}
+
+@media (max-width: 760px) {
+  .web-intel-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .web-intel-grid .compact-row {
+    grid-template-columns: 1.25rem minmax(0, 1fr) auto;
+  }
+
+  .web-intel-grid .compact-row > strong {
+    grid-column: 2;
+    text-align: left;
   }
 }

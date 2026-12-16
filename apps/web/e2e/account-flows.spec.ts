@@ -2,6 +2,35 @@ import { expect, test } from "@playwright/test";
 import { apiDelete, apiGet, openSidebarView } from "./test-helpers";
 
 test("opportunity relevance feedback is persisted and can be removed", async ({ page, request }) => {
+  const market = await apiGet<Array<{ process_id: string | null; title: string | null }>>(
+    request,
+    "/v1/analytics/opportunities?date_from=2026-01-01&limit=1",
+  );
+  const target = market.find((item) => item.process_id !== null);
+  expect(target?.process_id).toBeTruthy();
+  await page.route("**/api/v1/intelligence/opportunities**", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify([{
+        process_id: target!.process_id,
+        title: target!.title ?? "Deterministic relevance test",
+        buyer_id: null,
+        buyer_name: "Δοκιμαστικός φορέας",
+        amount: 100_000,
+        deadline: "2099-12-31T12:00:00Z",
+        adam: null,
+        official_url: null,
+        document_url: null,
+        cpv_codes: ["33140000"],
+        locations: ["Ελλάδα"],
+        score: 90,
+        score_breakdown: { cpv: 1 },
+        evidence: [],
+        pipeline_stage: null,
+      }]),
+    });
+  });
   await page.goto("/");
   await openSidebarView(page, "Ευκαιρίες");
   const firstRow = page.locator(".opportunity-card").first();
@@ -9,15 +38,14 @@ test("opportunity relevance feedback is persisted and can be removed", async ({ 
   const href = await firstRow.locator('a[href^="/processes/"]').getAttribute("href");
   const processId = href?.split("/").pop();
   expect(processId).toBeTruthy();
-  const target = { process_id: processId! };
   const row = page.locator(".opportunity-card").filter({
-    has: page.locator(`a[href="/processes/${target.process_id}"]`),
+    has: page.locator(`a[href="/processes/${processId}"]`),
   });
   const existing = await apiGet<Array<{ process_id: string; label: string }>>(
     request,
     "/v1/business-profile/relevance-feedback",
   );
-  const previous = existing.find((item) => item.process_id === target.process_id);
+  const previous = existing.find((item) => item.process_id === processId);
 
   try {
     await row.getByRole("button", { name: "Σήμανση ως άσχετη" }).click();
@@ -26,14 +54,14 @@ test("opportunity relevance feedback is persisted and can be removed", async ({ 
       request,
       "/v1/business-profile/relevance-feedback",
     );
-    expect(feedback).toContainEqual(expect.objectContaining({ process_id: target.process_id, label: "IRRELEVANT" }));
+    expect(feedback).toContainEqual(expect.objectContaining({ process_id: processId, label: "IRRELEVANT" }));
   } finally {
     if (previous) {
       await request.put("/api/v1/business-profile/relevance-feedback", {
         data: { process_id: previous.process_id, label: previous.label },
       });
     } else {
-      await apiDelete(request, `/v1/business-profile/relevance-feedback/${target.process_id}`);
+      await apiDelete(request, `/v1/business-profile/relevance-feedback/${processId}`);
     }
   }
 });

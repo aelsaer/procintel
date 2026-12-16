@@ -61,6 +61,7 @@ export function BidWorkspacePanel({ processId }: { processId: string }) {
   const [certificateType, setCertificateType] = useState("ISO");
   const [certificateRequirementId, setCertificateRequirementId] = useState("");
   const [crmProvider, setCrmProvider] = useState("HUBSPOT");
+  const [crmCloseDate, setCrmCloseDate] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -580,7 +581,7 @@ export function BidWorkspacePanel({ processId }: { processId: string }) {
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
                       provider: crmProvider,
-                      payload: { title: workspace.process_title, stage: workspace.status, decision: workspace.decision },
+                      payload: { title: workspace.process_title, stage: workspace.status, decision: workspace.decision, close_date: crmCloseDate || undefined },
                     }),
                   });
                   return reloadWorkspace();
@@ -595,6 +596,7 @@ export function BidWorkspacePanel({ processId }: { processId: string }) {
               <option value="PIPEDRIVE">Pipedrive</option>
               <option value="CUSTOM">Custom webhook</option>
             </select>
+            {crmProvider === "SALESFORCE" ? <label>CRM close date (optional)<input type="date" value={crmCloseDate} onChange={(event) => setCrmCloseDate(event.target.value)} /></label> : null}
             <button className="button button-secondary" type="submit" disabled={busy}><Send size={15} />Αποστολή</button>
           </form>
           <div className="bid-scroll-list">
@@ -603,6 +605,10 @@ export function BidWorkspacePanel({ processId }: { processId: string }) {
                 <Send size={16} />
                 <span><strong>{handoff.provider}</strong><small>{handoff.external_reference ?? handoff.error_message ?? handoff.created_at}</small></span>
                 <Badge tone={handoff.status === "SYNCED" ? "green" : handoff.status === "FAILED" ? "red" : "amber"}>{handoff.status}</Badge>
+                {handoff.status === "CONFLICT" ? <span>{([['PUSH', 'Κράτηση ProcIntel'], ['PULL', 'Κράτηση CRM']] as const).map(([direction, label]) => <button key={direction} disabled={busy} onClick={() => void mutate(async () => {
+                  await apiFetch(`/v1/crm/sync/${handoff.id}/resolve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ direction }) });
+                  return reloadWorkspace();
+                }, setWorkspace)}>{label}</button>)}</span> : null}
               </div>
             ))}
             {!workspace.crm_handoffs.length && <EmptyState title="Δεν έχει γίνει CRM handoff" />}

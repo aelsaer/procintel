@@ -10,17 +10,29 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import smtplib
 import ssl
 import uuid
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from email.message import EmailMessage
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from packages.domain.tables import alert_delivery_targets
+from packages.domain.tables import alert_delivery_targets, email_deliveries
+
+from .formatting import format_alert
+
+MAX_EMAIL_ATTEMPTS = 8
+_EMAIL_PATTERN = re.compile(r"[^@\s<>(),;:\"\[\]]+@[^@\s<>(),;:\"\[\]]+\.[^@\s<>(),;:\"\[\]]+")
+
+
+def is_valid_email_address(value: str) -> bool:
+    return len(value) <= 254 and _EMAIL_PATTERN.fullmatch(value.strip()) is not None and value == value.strip()
 
 
 @dataclass(frozen=True)
@@ -48,10 +60,8 @@ class SmtpConfig:
 
 
 def _format_email(*, event_type: str, payload: dict[str, Any]) -> tuple[str, str]:
-    subject = f"[procintel] {event_type}"
-    lines = [f"{key}: {value}" for key, value in sorted(payload.items())]
-    body = "\n".join(lines)
-    return subject, body
+    message = format_alert(event_type=event_type, payload=payload)
+    return message.subject, message.as_text()
 
 
 def _send_sync(config: SmtpConfig, *, to_address: str, subject: str, body: str) -> None:
@@ -69,14 +79,34 @@ def _send_sync(config: SmtpConfig, *, to_address: str, subject: str, body: str) 
         smtp.send_message(message)
 
 
-class EmailDeliveryChannel:
-    """Sends one email per active EMAIL `alert_delivery_targets` row for
-    the firing rule. A missing/misconfigured SMTP server raises rather
-    than silently dropping the alert — callers decide whether to catch it
-    (e.g. the multiplexer logs and continues with other channels)."""
+class EmailDeliveryError(RuntimeError):
+    """At least one recipient hit a temporary failure and should be retried."""
 
-    def __init__(self, config: SmtpConfig | None = None) -> None:
+
+def _is_permanent_rejection(exc: Exception) -> bool:
+    # Only a 5xx answer to RCPT TO says the address itself is bad. Sender,
+    # authentication and connection failures are configuration or transient
+    # problems and must not mark the recipient as rejected.
+    if isinstance(exc, smtplib.SMTPRecipientsRefused):
+        codes = [code for code, _ in exc.recipients.values()]
+        return bool(codes) and all(int(code) >= 500 for code in codes)
+    return False
+
+
+class EmailDeliveryChannel:
+    """Sends one email per active EMAIL `alert_delivery_targets` row for the
+    firing rule, recording a receipt per recipient in `email_deliveries`.
+
+    A retry of the same event (a digest run that failed earlier) only emails
+    recipients without a SENT receipt. A permanent rejection is recorded as
+    REJECTED and not retried. Temporary failures are attempted for every
+    recipient first and then raised together, so one bad address can neither
+    block nor duplicate mail for the others. A missing SMTP configuration still
+    raises before anything is sent."""
+
+    def __init__(self, config: SmtpConfig | None = None, *, max_attempts: int = MAX_EMAIL_ATTEMPTS) -> None:
         self._config = config
+        self._max_attempts = max_attempts
 
     def _resolve_config(self) -> SmtpConfig:
         return self._config or SmtpConfig.from_env()
@@ -105,5 +135,66 @@ class EmailDeliveryChannel:
 
         config = self._resolve_config()
         subject, body = _format_email(event_type=event_type, payload=payload)
+        temporary_failures: list[str] = []
         for target in targets:
-            await asyncio.to_thread(_send_sync, config, to_address=target.target, subject=subject, body=body)
+            idempotency_key = f"{event_type}:{alert_event_id}:{target.id}"
+            await conn.execute(
+                pg_insert(email_deliveries)
+                .values(
+                    id=uuid.uuid4(),
+                    tenant_id=tenant_id,
+                    alert_event_id=alert_event_id,
+                    target_id=target.id,
+                    recipient=target.target,
+                    idempotency_key=idempotency_key,
+                )
+                .on_conflict_do_nothing(index_elements=["tenant_id", "idempotency_key"])
+            )
+            receipt = (
+                await conn.execute(
+                    select(email_deliveries)
+                    .where(
+                        email_deliveries.c.tenant_id == tenant_id,
+                        email_deliveries.c.idempotency_key == idempotency_key,
+                    )
+                    .with_for_update()
+                )
+            ).one()
+            if receipt.status in {"SENT", "REJECTED", "FAILED"}:
+                await conn.commit()
+                continue
+
+            now = datetime.now(timezone.utc)
+            attempts = receipt.attempt_count + 1
+            values: dict[str, Any] = {"attempt_count": attempts, "last_attempt_at": now}
+            if not is_valid_email_address(target.target):
+                values.update(status="REJECTED", last_error="Invalid email address")
+            else:
+                try:
+                    await asyncio.to_thread(
+                        _send_sync, config, to_address=target.target, subject=subject, body=body
+                    )
+                except (smtplib.SMTPException, OSError) as exc:
+                    if _is_permanent_rejection(exc):
+                        values.update(status="REJECTED", last_error=f"Rejected by the mail server: {exc}"[:500])
+                    else:
+                        exhausted = attempts >= self._max_attempts
+                        values.update(
+                            status="FAILED" if exhausted else "PENDING",
+                            last_error=f"{type(exc).__name__}: {exc}"[:500],
+                        )
+                        if not exhausted:
+                            temporary_failures.append(target.target)
+                else:
+                    values.update(status="SENT", sent_at=now, last_error=None)
+            await conn.execute(
+                email_deliveries.update().where(email_deliveries.c.id == receipt.id).values(**values)
+            )
+            # Persist each receipt at once: a later failure rolls back the
+            # caller's transaction, and that must not erase "already sent".
+            await conn.commit()
+
+        if temporary_failures:
+            raise EmailDeliveryError(
+                f"email delivery failed temporarily for {len(temporary_failures)} recipient(s)"
+            )

@@ -52,6 +52,13 @@ _POSTAL_LOCALITY_STOP = re.compile(
     r"\s{2,}|[;,|]|\b(?:ΤΗΛ(?:ΕΦΩΝΟ)?|FAX|EMAIL|E-MAIL|Δ/?ΝΣΗ|ΟΔΟΣ|ΑΡ(?:ΙΘΜΟΣ)?\.?)\b.*$",
     re.IGNORECASE,
 )
+_POSTAL_CONTEXT_RE = re.compile(
+    r"(?:Τ\s+Κ|ΤΑΧ\s+ΚΩΔ(?:ΙΚΑΣ|ΙΚΟΣ)?|ΤΑΧΥΔΡΟΜΙΚ(?:ΟΣ|Η)\s+ΚΩΔΙΚ(?:ΑΣ|Α)|POSTAL\s+CODE|ZIP)$"
+)
+_NON_LOCALITY_TERMS = re.compile(
+    r"\b(?:ΦΕΚ|ΚΥΑ|ΑΠΟΦΑΣ|ΥΠΟΥΡΓ|ΝΟΜΟΣ|ΑΡΘΡ|ΤΕΥΧ|ΚΟΙΝ)\w*\b",
+    re.IGNORECASE,
+)
 
 
 def normalize_place(value: str) -> str:
@@ -76,6 +83,23 @@ def _clean_place(value: Any) -> str | None:
     ):
         return None
     return cleaned
+
+
+def _has_postal_context(prefix: str) -> bool:
+    """Accept document postcodes only when the text explicitly labels them."""
+    return bool(_POSTAL_CONTEXT_RE.search(normalize_place(prefix[-64:])))
+
+
+def _credible_postal_locality(value: str) -> bool:
+    words = value.split()
+    return (
+        2 <= len(value) <= 55
+        and len(words) <= 6
+        and any(character.isalpha() for character in value)
+        and not any(character.isdigit() for character in value)
+        and "/" not in value
+        and not _NON_LOCALITY_TERMS.search(value)
+    )
 
 
 def _scalar(value: Any) -> str | None:
@@ -240,9 +264,11 @@ def _text_candidates(
     for line in text.splitlines() or (text,):
         for postal_match in _POSTAL_RE.finditer(line):
             postal_code = postal_match.group(1)
+            if not _has_postal_context(line[: postal_match.start()]):
+                continue
             tail = line[postal_match.end() :].lstrip(" \t-–—,:.")
             locality = _POSTAL_LOCALITY_STOP.sub("", tail).strip(" ,.;:()[]-")[:60]
-            if locality and any(character.isalpha() for character in locality):
+            if locality and _credible_postal_locality(locality):
                 candidate = _candidate(
                     locality,
                     path=f"{path}:postal-locality",

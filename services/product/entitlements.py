@@ -91,6 +91,8 @@ async def consume_entitlement(
             .where(
                 tenant_subscriptions.c.tenant_id == tenant_id,
                 tenant_subscriptions.c.status.in_(("TRIALING", "ACTIVE")),
+                sa.or_(tenant_subscriptions.c.status != 'TRIALING',
+                       tenant_subscriptions.c.trial_ends_at > sa.func.now()),
             )
         )
     ).first()

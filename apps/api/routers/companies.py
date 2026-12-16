@@ -10,6 +10,7 @@ import os
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.encoders import jsonable_encoder
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -27,6 +28,7 @@ from packages.source_clients.retry import (
     TransientServerError,
 )
 from packages.source_clients.raw_store import LocalFilesystemRawStore
+from services.analytics.web_presence import company_web_intel
 from services.ingestion.connectors.gemi.client import (
     GemiAuthenticationError,
     GemiClient,
@@ -223,3 +225,28 @@ async def get_company_contracts(
 
     contracts = [await build_contract_response(conn, act_row) for act_row in act_rows]
     return CompanyContractsResponse(company_id=str(cid), contracts=contracts)
+
+
+@router.get("/{company_id}/web-intel")
+async def get_company_web_intel(
+    company_id: str,
+    conn: AsyncConnection = Depends(get_conn),
+    _: AuthenticatedUser = Depends(get_current_user),
+) -> dict:
+    """Own website (with facts and their evidence), media mentions and ΓΕΜΗ
+    filings collected by `services/web_intel`. Empty sections mean not
+    crawled yet or nothing found, never a guess."""
+    cid = parse_uuid_or_422(company_id, label="company id")
+    exists = (await conn.execute(select(entities.c.id).where(entities.c.id == cid))).first()
+    if exists is None:
+        raise HTTPException(status_code=404, detail=f"No entity found for id {company_id}")
+    intel = await company_web_intel(conn, cid)
+    return jsonable_encoder({
+        "company_id": str(cid),
+        "website": intel.website,
+        "facts": intel.facts,
+        "media": intel.media,
+        "media_total": intel.media_total,
+        "filings": intel.filings,
+        "financial_years": intel.financial_years,
+    })

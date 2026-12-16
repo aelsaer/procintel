@@ -9,6 +9,8 @@ import sqlalchemy as sa
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncConnection
+from services.analytics.opportunity_scoring import profile_taxonomy_match_mode
+from services.search_index.lexical import query_concept_pattern, taxonomy_cpv_patterns
 
 from packages.auth.jwt_verifier import AuthenticatedUser
 from packages.domain.tables import business_profiles
@@ -55,13 +57,26 @@ async def list_procurement_signals(
             sa.select(business_profiles).where(business_profiles.c.tenant_id == tenant_uuid(user))
         )
     ).first()
-    cpv_likes = [f"{value.strip()}%" for value in (profile.cpv_prefixes if profile else []) if value.strip()]
-    keyword_likes = [f"%{value.strip()}%" for value in (profile.keywords if profile else []) if value.strip()]
+    cpv_values = [value.strip() for value in (profile.cpv_prefixes if profile else []) if value.strip()]
+    keyword_values = [value.strip() for value in (profile.keywords if profile else []) if value.strip()]
+    match_mode = profile_taxonomy_match_mode(cpv_values, keyword_values)
+    keyword_patterns = [
+        pattern
+        for value in keyword_values
+        if (pattern := query_concept_pattern(value)) is not None
+    ]
+    cpv_likes = taxonomy_cpv_patterns(
+        cpv_values,
+        match_mode=match_mode,
+        has_keywords=bool(keyword_patterns),
+    )
     excluded_cpv_likes = [
         f"{value.strip()}%" for value in (profile.excluded_cpv_prefixes if profile else []) if value.strip()
     ]
-    excluded_keyword_likes = [
-        f"%{value.strip()}%" for value in (profile.excluded_keywords if profile else []) if value.strip()
+    excluded_keyword_patterns = [
+        pattern
+        for value in (profile.excluded_keywords if profile else [])
+        if value.strip() and (pattern := query_concept_pattern(value)) is not None
     ]
     requested_nuts = [nuts_code] if nuts_code and nuts_code.strip() else (profile.nuts_codes if profile else [])
     nuts_likes = [f"{value.strip().upper()}%" for value in requested_nuts if value.strip()]
@@ -84,13 +99,14 @@ async def list_procurement_signals(
                   )
                   AND (
                       CARDINALITY(CAST(:cpv_likes AS text[])) = 0
-                      AND CARDINALITY(CAST(:keyword_likes AS text[])) = 0
+                      AND CARDINALITY(CAST(:keyword_patterns AS text[])) = 0
                       OR EXISTS (
                           SELECT 1 FROM unnest(s.cpv_codes) code
                           WHERE code LIKE ANY(CAST(:cpv_likes AS text[]))
                       )
-                      OR s.title ILIKE ANY(CAST(:keyword_likes AS text[]))
-                      OR COALESCE(s.description, '') ILIKE ANY(CAST(:keyword_likes AS text[]))
+                      OR procintel_normalize_lexical(
+                          CONCAT_WS(' ', s.title, s.description)
+                      ) ~* ANY(CAST(:keyword_patterns AS text[]))
                   )
                   AND (
                       CARDINALITY(CAST(:nuts_likes AS text[])) = 0
@@ -118,8 +134,9 @@ async def list_procurement_signals(
                       WHERE code LIKE ANY(CAST(:excluded_cpv_likes AS text[]))
                   )
                   AND NOT (
-                      s.title ILIKE ANY(CAST(:excluded_keyword_likes AS text[]))
-                      OR COALESCE(s.description, '') ILIKE ANY(CAST(:excluded_keyword_likes AS text[]))
+                      procintel_normalize_lexical(
+                          CONCAT_WS(' ', s.title, s.description)
+                      ) ~* ANY(CAST(:excluded_keyword_patterns AS text[]))
                   )
                 ORDER BY s.expected_notice_date ASC NULLS LAST,
                          s.publication_date DESC NULLS LAST
@@ -131,9 +148,9 @@ async def list_procurement_signals(
                 "date_from": date_from,
                 "date_to": date_to,
                 "cpv_likes": cpv_likes,
-                "keyword_likes": keyword_likes,
+                "keyword_patterns": keyword_patterns,
                 "excluded_cpv_likes": excluded_cpv_likes,
-                "excluded_keyword_likes": excluded_keyword_likes,
+                "excluded_keyword_patterns": excluded_keyword_patterns,
                 "nuts_likes": nuts_likes,
                 "municipality_like": f"%{municipality.strip()}%" if municipality and municipality.strip() else None,
                 "limit": limit,

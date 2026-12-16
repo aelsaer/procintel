@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from packages.source_clients.raw_store import configured_raw_store
 from services.ingestion.connectors.vies.client import ViesClient
 from services.ingestion.connectors.vies.config import ViesConnectorConfig
-from services.ingestion.connectors.vies.resolve import check_and_record_vies
+from services.ingestion.connectors.vies.resolve import check_and_record_vies, vies_checkable
 from services.search_index.config import OpenSearchConfig
 from services.search_index.indexer import index_single_act
 
@@ -104,8 +104,7 @@ async def run_scheduled_window(
         if (
             vies_client is not None
             and notice.supplier_entity_id is not None
-            and notice.supplier_country_code
-            and notice.supplier_country_code != "GR"
+            and vies_checkable(notice.supplier_country_code)
             and notice.supplier_vat
             and (notice.supplier_country_code, notice.supplier_vat) not in attempted_vies_vats
         ):

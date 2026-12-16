@@ -20,6 +20,7 @@ dependencies = [
     "pypdfium2>=4.30",
     "pillow>=10",
     "pyjwt[crypto]>=2.8",
+    "cryptography>=42.0",
     "fpdf2>=2.8",
     "boto3>=1.35",
     "defusedxml>=0.7",

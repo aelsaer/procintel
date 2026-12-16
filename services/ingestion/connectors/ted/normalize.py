@@ -10,7 +10,10 @@ from defusedxml import ElementTree
 
 from pydantic import BaseModel
 
-PARSER_VERSION = "ted-normalize-v2"
+from services.intelligence.frameworks import classify_agreement_type
+from services.ingestion.line_items import explicit_lots
+
+PARSER_VERSION = "ted-normalize-v4"
 
 _ISO3_TO_ISO2 = {
     "AUT": "AT",
@@ -231,12 +234,14 @@ class NormalizedTedNotice(BaseModel):
     nuts_codes: list[str] = []
     publication_date: date | None = None
     submission_deadline: datetime | None = None
+    agreement_type: str = "STANDARD"
     related_notice_ids: list[str] = []
     procedure_identifier: str | None = None
     notice_version: str | None = None
     sdk_customization_id: str | None = None
     previous_notice_ids: list[str] = []
     change_notice_version_identifier: str | None = None
+    lots: list[dict[str, Any]] = []
 
 
 def _normalize_party(raw: dict[str, Any] | None) -> NormalizedTedParty | None:
@@ -280,6 +285,7 @@ def normalize_ted_notice(raw: dict[str, Any], *, ted_notice_id: str) -> Normaliz
     )
 
     return NormalizedTedNotice(
+        lots=explicit_lots(raw),
         ted_notice_id=ted_notice_id,
         publication_number=_first_text(raw.get("publication-number")) or raw.get("publicationNumber"),
         notice_type=_first_text(raw.get("notice-type") or raw.get("form-type")) or raw.get("noticeType") or raw.get("formType"),
@@ -303,6 +309,11 @@ def normalize_ted_notice(raw: dict[str, Any], *, ted_notice_id: str) -> Normaliz
         ),
         publication_date=_to_date(raw.get("publication-date") or raw.get("publicationDate")),
         submission_deadline=_submission_deadline(raw),
+        agreement_type=classify_agreement_type(
+            raw,
+            title=_first_text(raw.get("notice-title")) or raw.get("title"),
+            act_type="TED_NOTICE",
+        ),
         related_notice_ids=previous_notice_ids,
         procedure_identifier=_first_text(raw.get("procedure-identifier"))
         or raw.get("procedureIdentifier"),
@@ -387,6 +398,7 @@ def _notice_element_to_raw_dict(notice_el: ElementTree.Element) -> dict[str, Any
         else None
     )
     return {
+        "lots": _xml_lots(notice_el),
         "noticeId": notice_id,
         "notice-identifier": notice_id,
         "publicationNumber": _element_text(_direct(notice_el, "PublicationNumber"))
@@ -451,6 +463,88 @@ def _notice_element_to_raw_dict(notice_el: ElementTree.Element) -> dict[str, Any
             "ChangeNoticeVersionIdentifier",
         ),
     }
+
+
+def _company_identifiers(company: ElementTree.Element) -> list[str]:
+    """eForms puts an organisation's ID (ORG-0001) in
+    cac:PartyIdentification/cbc:ID, not directly under efac:Company. A direct
+    ID is still accepted for compact operator packages."""
+    candidates = [_element_text(_direct(company, 'ID'))]
+    candidates.extend(
+        _element_text(_direct(child, 'ID'))
+        for child in company
+        if _local_name(child) == 'PartyIdentification'
+    )
+    return list(dict.fromkeys(value for value in candidates if value))
+
+
+def _xml_lots(notice: ElementTree.Element) -> list[dict[str, Any]]:
+    lots = []
+    companies = {}
+    parties = {}
+    tenders = {}
+    signed_tenders = set()
+    for element in notice.iter():
+        name = _local_name(element)
+        identifier = _element_text(_direct(element, 'ID'))
+        if name == 'Company':
+            company = _party_element_to_dict(element)
+            for company_id in _company_identifiers(element):
+                companies[company_id] = company
+        elif name == 'TenderingParty' and identifier and _direct(element, 'Tenderer') is not None:
+            parties[identifier] = [_element_text(_direct(child, 'ID')) for child in element
+                                   if _local_name(child) == 'Tenderer']
+        elif name == 'LotTender' and identifier and _direct(element, 'TenderLot') is not None:
+            tenders[identifier] = element
+        elif name == 'SettledContract':
+            signed_tenders.update(_element_text(_direct(child, 'ID')) for child in element
+                                  if _local_name(child) == 'LotTender')
+    for element in notice.iter():
+        if _local_name(element) not in {'ProcurementProjectLot', 'Lot'}:
+            continue
+        identifier = _element_text(_direct(element, 'ID', 'LotId'))
+        if not identifier:
+            continue
+        estimate = _descendant(element, 'EstimatedOverallContractAmount', 'EstimatedValue')
+        award = _descendant(element, 'AwardedValue', 'TaxExclusiveAmount')
+        suppliers = [_party_element_to_dict(child) for child in element.iter()
+                     if _local_name(child) in {'Supplier', 'WinningParty'}]
+        lots.append({
+            'id': identifier, 'title': _descendant_text(element, 'Name', 'Title'),
+            'estimatedValue': _element_text(estimate), 'awardedValue': _element_text(award),
+            'currency': estimate.get('currencyID') if estimate is not None else
+                        award.get('currencyID') if award is not None else None,
+            'cpvCodes': _descendant_texts(element, 'ItemClassificationCode', 'CpvCode'),
+            'suppliers': [s for s in suppliers if s],
+        })
+    for lot in lots:
+        amounts = []
+        seen_suppliers = set()
+        lot['winningTenders'] = []
+        for tender_id, tender in tenders.items():
+            tender_lot = _direct(tender, 'TenderLot')
+            if tender_id not in signed_tenders or _element_text(_direct(tender_lot, 'ID')) != lot['id']:
+                continue
+            # Group-level values cannot be allocated across individual lots.
+            party_ref = _direct(tender, 'TenderingParty')
+            party_id = _element_text(_direct(party_ref, 'ID')) if party_ref is not None else None
+            for company_id in parties.get(party_id, []):
+                if company_id in companies and company_id not in seen_suppliers:
+                    lot['suppliers'].append({**companies[company_id], 'organizationId': company_id})
+                    seen_suppliers.add(company_id)
+            amount = _descendant(tender, 'PayableAmount')
+            value = _to_decimal(_element_text(amount))
+            currency = amount.get('currencyID') if amount is not None else None
+            lot['winningTenders'].append({'id': tender_id, 'value': str(value) if value is not None else None,
+                                          'currency': currency, 'tenderingPartyId': party_id})
+            if value is not None and currency:
+                amounts.append((value, currency))
+        if amounts and len(amounts) == len(lot['winningTenders']) and len({c for _, c in amounts}) == 1:
+            currency = amounts[0][1]
+            if not lot['currency'] or lot['currency'] == currency:
+                lot['awardedValue'] = str(sum((value for value, _ in amounts), Decimal(0)))
+                lot['currency'] = currency
+    return lots
 
 
 def parse_bulk_xml_package(xml_bytes: bytes) -> list[dict[str, Any]]:

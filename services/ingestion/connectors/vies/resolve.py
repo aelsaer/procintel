@@ -18,6 +18,18 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from .client import ViesClient
 from .db_writer import record_vies_check
 
+# VIES answers only for the other EU member states and Northern Ireland (XI).
+# A supplier from anywhere else (TED listed a Japanese one on 15 December
+# 2026) gets no answer, so it is not sent; Greek suppliers go to ΓΕΜΗ instead.
+VIES_COUNTRY_CODES = frozenset({
+    "AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE", "ES", "FI", "FR", "HR", "HU", "IE",
+    "IT", "LT", "LU", "LV", "MT", "NL", "PL", "PT", "RO", "SE", "SI", "SK", "XI",
+})
+
+
+def vies_checkable(country_code: str | None) -> bool:
+    return bool(country_code) and country_code.strip().upper() in VIES_COUNTRY_CODES
+
 
 async def check_and_record_vies(
     conn: AsyncConnection,

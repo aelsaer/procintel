@@ -1419,6 +1419,11 @@ async def create_crm_handoff(
         conn, process_id=process_id, tenant_id=tenant_id
     )
     provider = body.provider.upper()
+    from services.bids.crm import enqueue_native
+    native = await enqueue_native(conn, tenant_id=tenant_id, workspace_id=workspace_id,
+                                  user_id=user_id, provider=provider, payload=body.payload)
+    if native:
+        return native
     env_provider = "".join(character if character.isalnum() else "_" for character in provider)
     webhook_url = os.environ.get(f"CRM_{env_provider}_WEBHOOK_URL")
     payload = {

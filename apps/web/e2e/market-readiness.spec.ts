@@ -131,6 +131,7 @@ test("first session turns a company description into a confirmed scope and ten o
 
 test("framework route-to-market workspace exposes economics, suppliers, and watch controls", async ({ page }) => {
   let watched = false;
+  const requestedUrls: URL[] = [];
   await page.route("**/api/v1/frameworks**", async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname.endsWith("/watch") && route.request().method() === "POST") {
@@ -138,6 +139,7 @@ test("framework route-to-market workspace exposes economics, suppliers, and watc
       await route.fulfill({ json: { id: "watch-1", watched: true } });
       return;
     }
+    requestedUrls.push(url);
     await route.fulfill({
       json: {
         generated_at: "2026-07-31T10:00:00Z",
@@ -191,10 +193,53 @@ test("framework route-to-market workspace exposes economics, suppliers, and watc
   await expect(page.getByText("Συμφωνία-πλαίσιο υπηρεσιών GIS")).toBeVisible();
   await expect(page.getByText("Geo Supplier AE")).toBeVisible();
   await expect(page.getByText("Call-offs")).toBeVisible();
+  await page.getByRole("button", { name: "Ενεργές", exact: true }).click();
+  await expect(page.getByText("Συμφωνία-πλαίσιο υπηρεσιών GIS")).toHaveCount(0);
+  await page.getByRole("button", { name: "Λήγουν", exact: true }).click();
+  await expect(page.getByText("Συμφωνία-πλαίσιο υπηρεσιών GIS")).toBeVisible();
+  await page.getByRole("button", { name: "Όλη η αγορά", exact: true }).click();
+  await expect.poll(() => requestedUrls.some((url) => (
+    !url.searchParams.has("cpv_prefixes")
+    && !url.searchParams.has("excluded_cpv_prefixes")
+    && !url.searchParams.has("excluded_keywords")
+  ))).toBe(true);
+  await page.getByRole("button", { name: "Για το προφίλ", exact: true }).click();
   await page.getByRole("button", { name: "Παρακολούθηση Συμφωνία-πλαίσιο υπηρεσιών GIS" }).click();
   await expect.poll(() => watched).toBe(true);
   await expect(page.getByRole("button", { name: "Αφαίρεση Συμφωνία-πλαίσιο υπηρεσιών GIS από watchlist" })).toBeVisible();
+  await page.getByRole("button", { name: "Watchlist", exact: true }).click();
+  await expect(page.getByText("Συμφωνία-πλαίσιο υπηρεσιών GIS")).toBeVisible();
+  const beforeRefresh = requestedUrls.length;
+  await page.getByRole("button", { name: "Ανανέωση συμφωνιών-πλαίσιο" }).click();
+  await expect.poll(() => requestedUrls.length).toBeGreaterThan(beforeRefresh);
   await expectNoHorizontalOverflow(page);
+});
+
+test("radar never presents an expired deadline as an open opportunity", async ({ page }) => {
+  await page.route("**/api/v1/intelligence/opportunities**", async (route) => {
+    await route.fulfill({ json: [
+      { ...opportunity(0), deadline: "2020-01-01T12:00:00Z" },
+      { ...opportunity(1), deadline: null },
+      { ...opportunity(2), deadline: "2099-01-01T12:00:00Z" },
+    ] });
+  });
+
+  await page.goto("/");
+  await openSidebarView(page, "Ευκαιρίες");
+  await expect(page.getByText("Έληξε", { exact: true })).toBeVisible();
+  await expect(page.getByText("Deadline μη διαθέσιμο", { exact: true })).toBeVisible();
+  await expect(page.getByText("Ανοικτή ευκαιρία", { exact: true })).toBeVisible();
+  await expect(page.getByText("Ευκαιρία", { exact: true })).toHaveCount(0);
+
+  const firstCard = page.locator(".opportunity-card").first();
+  const cardBox = await firstCard.boundingBox();
+  expect(cardBox).not.toBeNull();
+  for (const control of await firstCard.locator(".opportunity-actions > *").all()) {
+    await expect(control).toBeVisible();
+    const controlBox = await control.boundingBox();
+    expect(controlBox).not.toBeNull();
+    expect(controlBox!.x + controlBox!.width).toBeLessThanOrEqual(cardBox!.x + cardBox!.width + 1);
+  }
 });
 
 test("European analytics consumes the shared date and CPV scope", async ({ page }) => {

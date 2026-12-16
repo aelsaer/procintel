@@ -143,9 +143,9 @@ def test_profile_taxonomy_can_require_cpv_and_lexical_intent():
     assert rule_matches(filters, {**base, "cpv_codes": ["72000000"], "title": "Υπηρεσίες LOGISTICS"}) is False
 
 
-def test_profile_keywords_are_required_while_cpv_remains_supporting_evidence():
+def test_keyword_precise_profile_accepts_keyword_or_confirmed_exact_cpv():
     filters = {
-        "cpv_prefixes": ["38221000"],
+        "cpv_prefixes": ["72", "38221000"],
         "keywords": ["GIS"],
         "taxonomy_match_mode": "KEYWORD_REQUIRED",
     }
@@ -157,7 +157,26 @@ def test_profile_keywords_are_required_while_cpv_remains_supporting_evidence():
     }
 
     assert rule_matches(filters, {**base, "cpv_codes": ["72000000"], "title": "Υπηρεσίες GIS"}) is True
-    assert rule_matches(filters, {**base, "cpv_codes": ["38221000"], "title": "Υπηρεσίες LOGISTICS"}) is False
+    assert rule_matches(filters, {**base, "cpv_codes": ["38221000"], "title": "Γεωγραφικά δεδομένα"}) is True
+    assert rule_matches(filters, {**base, "cpv_codes": ["72000000"], "title": "Υπηρεσίες LOGISTICS"}) is False
+
+
+def test_explicit_any_mode_accepts_exact_cpv_without_literal_keyword():
+    filters = {
+        "cpv_prefixes": ["38221000"],
+        "keywords": ["GIS"],
+        "taxonomy_match_mode": "ANY",
+    }
+    context = {
+        "cpv_codes": ["38221000-0"],
+        "nuts_codes": [],
+        "buyer_id": None,
+        "supplier_id": None,
+        "amount_gross": Decimal("10000"),
+        "title": "Γεωγραφικά συστήματα πληροφοριών",
+    }
+
+    assert rule_matches(filters, context) is True
 
 
 def test_rule_matches_buyer_and_supplier_id():

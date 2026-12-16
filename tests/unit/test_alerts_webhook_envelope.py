@@ -40,17 +40,22 @@ def test_webhook_envelope_has_every_required_30_5_field():
     assert envelope["retry_policy"]["max_attempts"] == MAX_ATTEMPTS
 
 
-def test_teams_card_is_messagecard_shaped():
-    card = build_teams_card(event_type="contract.modified", payload={"status": "ACTIVE"})
-    assert card["@type"] == "MessageCard"
-    assert "contract.modified" in card["title"]
-    assert card["sections"][0]["facts"] == [{"name": "status", "value": "ACTIVE"}]
+def test_teams_card_is_an_adaptive_card_for_workflows():
+    card = build_teams_card(event_type="contract.modified", payload={"status": ["ACTIVE", "TERMINATED"], "title": "Road works"})
+    assert card["type"] == "message"
+    attachment = card["attachments"][0]
+    assert attachment["contentType"] == "application/vnd.microsoft.card.adaptive"
+    content = attachment["content"]
+    assert content["type"] == "AdaptiveCard"
+    assert content["body"][0]["text"] == "Road works"
+    facts = next(block for block in content["body"] if block["type"] == "FactSet")["facts"]
+    assert facts == [{"title": "Status", "value": "ACTIVE → TERMINATED"}]
 
 
-def test_slack_message_has_text_field():
+def test_slack_message_is_readable_text():
     message = build_slack_message(event_type="payment.detected", payload={"amount": "500"})
-    assert "payment.detected" in message["text"]
-    assert "amount" in message["text"]
+    assert message["text"].startswith("Payment detected")
+    assert "Amount: 500" in message["text"]
 
 
 def test_sign_is_deterministic_hmac_sha256():

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 import sqlalchemy as sa
@@ -30,6 +30,8 @@ from services.documents.intelligence import (
     extract_compliance_fields,
 )
 from services.intelligence.llm import generate_text
+from services.documents.retrieval import semantic_hits
+from services.documents.tables import table_passages
 from services.product.entitlements import EntitlementLimitExceeded, consume_entitlement
 
 from ..auth import get_current_user, require_role
@@ -54,6 +56,7 @@ class DocumentCitation(BaseModel):
     page: int
     excerpt: str
     rank: float
+    retrieval_method: str = 'LEXICAL'
 
 
 class DocumentSearchResponse(BaseModel):
@@ -64,6 +67,7 @@ class DocumentSearchResponse(BaseModel):
 class DocumentQuestion(BaseModel):
     process_id: uuid.UUID
     question: str = Field(min_length=3, max_length=2000)
+    retrieval: Literal['HYBRID', 'LEXICAL'] = 'HYBRID'
 
 
 class DocumentAnswer(BaseModel):
@@ -111,6 +115,8 @@ async def _retrieve(
     process_id: uuid.UUID,
     query: str,
     limit: int,
+    http_client: httpx.AsyncClient | None = None,
+    retrieval: str = 'HYBRID',
 ) -> list[DocumentCitation]:
     rows = (
         await conn.execute(
@@ -150,7 +156,7 @@ async def _retrieve(
             },
         )
     ).mappings().all()
-    return [
+    lexical = [
         DocumentCitation(
             document_id=str(row["document_id"]),
             document_title=row["title"],
@@ -161,6 +167,34 @@ async def _retrieve(
         )
         for row in rows
     ]
+    if http_client is None or retrieval == 'LEXICAL':
+        return lexical
+    try:
+        semantic = await semantic_hits(conn, http_client, process_id=process_id, query=query, limit=limit * 2)
+    except (httpx.HTTPError, ValueError, KeyError):
+        return lexical  # Provider outage keeps cited lexical search available.
+    if not semantic:
+        return lexical
+    scores: dict[tuple[str, int], float] = {}
+    combined = {}
+    for index, citation in enumerate(lexical):
+        key = (citation.document_id, citation.page)
+        scores[key] = 1 / (60 + index + 1)
+        combined[key] = citation
+    seen = set()
+    for index, row in enumerate(semantic):
+        key = (str(row['document_id']), row['page_number'])
+        if key in seen:
+            continue
+        seen.add(key)
+        scores[key] = scores.get(key, 0) + 1 / (60 + index + 1)
+        # Use the matching chunk, so semantic evidence is not truncated to page start.
+        combined[key] = DocumentCitation(document_id=key[0], document_title=row['title'],
+            source_url=row['source_url'], page=key[1], excerpt=row['text'][:1600],
+            rank=scores[key], retrieval_method='HYBRID' if key in scores and any(
+                c.document_id == key[0] and c.page == key[1] for c in lexical) else 'SEMANTIC')
+    return [combined[key].model_copy(update={'rank': scores[key]})
+            for key in sorted(scores, key=lambda k: scores[k], reverse=True)[:limit]]
 
 
 @router.get("/search", response_model=DocumentSearchResponse)
@@ -168,10 +202,13 @@ async def search_document_pages(
     process_id: uuid.UUID,
     q: str = Query(min_length=2, max_length=500),
     limit: int = Query(default=12, ge=1, le=50),
+    retrieval: Literal['HYBRID', 'LEXICAL'] = 'HYBRID',
+    http_client: httpx.AsyncClient = Depends(get_http_client),
     conn: AsyncConnection = Depends(get_conn),
     _: AuthenticatedUser = Depends(get_current_user),
 ) -> DocumentSearchResponse:
-    hits = await _retrieve(conn, process_id=process_id, query=q, limit=limit)
+    hits = await _retrieve(conn, process_id=process_id, query=q, limit=limit,
+                           http_client=http_client, retrieval=retrieval)
     return DocumentSearchResponse(query=q, hits=hits)
 
 
@@ -198,7 +235,8 @@ async def ask_documents(
                 "usage": exc.usage,
             },
         ) from exc
-    citations = await _retrieve(conn, process_id=body.process_id, query=body.question, limit=8)
+    citations = await _retrieve(conn, process_id=body.process_id, query=body.question, limit=8,
+                                http_client=http_client, retrieval=body.retrieval)
     if not citations:
         return DocumentAnswer(
             answer="Δεν βρέθηκε σχετικό απόσπασμα στα επεξεργασμένα έγγραφα αυτής της διαδικασίας.",
@@ -259,8 +297,9 @@ def extract_requirement_candidates(pages: list[dict[str, Any]], *, limit: int = 
     candidates: list[dict[str, Any]] = []
     seen: set[str] = set()
     for page in pages:
-        text = re.sub(r"\s+", " ", str(page["text"])).strip()
-        for sentence in re.split(r"(?<=[.;:])\s+|\n+", text):
+        text = str(page['text']).strip()
+        sentences = re.split(r"(?<=[.;:])\s+|\n+", text)
+        for sentence in [*table_passages(page.get('tables') or []), *sentences]:
             sentence = sentence.strip(" -•\t")
             if not 30 <= len(sentence) <= 900 or not _REQUIREMENT_PATTERN.search(sentence):
                 continue
@@ -293,6 +332,7 @@ async def _process_pages(
             document_pages.c.document_id,
             document_pages.c.page_number,
             document_pages.c.text,
+            document_pages.c.tables,
         )
         .join(documents, documents.c.id == document_pages.c.document_id)
         .where(
@@ -315,6 +355,13 @@ async def _process_pages(
     if document_ids:
         statement = statement.where(document_pages.c.document_id.in_(document_ids))
     return [dict(row) for row in (await conn.execute(statement)).mappings().all()]
+
+
+@router.get('/{process_id}/tables')
+async def document_tables(process_id: uuid.UUID, conn: AsyncConnection = Depends(get_conn),
+                          _: AuthenticatedUser = Depends(get_current_user)) -> list[dict]:
+    return [{'document_id': str(page['document_id']), 'page': page['page_number'], **table}
+            for page in await _process_pages(conn, process_id) for table in (page.get('tables') or [])]
 
 
 @router.get("/{process_id}/compliance", response_model=list[dict[str, Any]])

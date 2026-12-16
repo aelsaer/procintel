@@ -23,7 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from packages.source_clients.raw_store import configured_raw_store
 from services.ingestion.connectors.vies.client import ViesClient
 from services.ingestion.connectors.vies.config import ViesConnectorConfig
-from services.ingestion.connectors.vies.resolve import check_and_record_vies
+from services.ingestion.connectors.vies.resolve import check_and_record_vies, vies_checkable
 
 from .client import TedClient
 from .config import TedConnectorConfig
@@ -61,8 +61,7 @@ def _make_on_notice_upserted(vies_client: ViesClient | None):
         if (
             vies_client is not None
             and notice.supplier_entity_id is not None
-            and notice.supplier_country_code
-            and notice.supplier_country_code != "GR"
+            and vies_checkable(notice.supplier_country_code)
             and notice.supplier_vat
         ):
             valid = await check_and_record_vies(
@@ -94,7 +93,11 @@ async def _run_backfill(
         vies_client = ViesClient(ViesConnectorConfig.from_env())
 
     try:
-        async with engine.begin() as conn:
+        # A plain connection, not engine.begin(): the pipeline commits after
+        # every page and VIES checks commit their own rows. Inside a
+        # transaction block the first commit closed it and every later
+        # notice failed with "Can't operate on closed transaction".
+        async with engine.connect() as conn:
             result = await ingest_ted_partition(
                 client=client,
                 raw_store=raw_store,

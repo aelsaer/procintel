@@ -20,6 +20,7 @@ import { Badge, EmptyState, ErrorState, LoadingState, MetricCard } from "@/compo
 import {
   activeCpvPrefixes,
   activeKeywords,
+  taxonomyMatchMode,
   workspaceFilterQuery,
   type BusinessScope,
 } from "@/lib/business-scope";
@@ -27,6 +28,7 @@ import { api, type FrameworkListResponse, type FrameworkResponse } from "@/lib/a
 import { formatAmount } from "@/lib/format";
 
 type FrameworkMode = "all" | "active" | "reopening" | "watched";
+type FrameworkScopeMode = "profile" | "market";
 
 const statusLabels: Record<FrameworkResponse["status"], string> = {
   ACTIVE: "Ενεργή",
@@ -37,6 +39,9 @@ const statusLabels: Record<FrameworkResponse["status"], string> = {
 
 export function FrameworksWorkspace({ profile }: { profile: BusinessScope }) {
   const [mode, setMode] = useState<FrameworkMode>("all");
+  const [noticeDays, setNoticeDays] = useState(90);
+  const [emailAlerts, setEmailAlerts] = useState(false);
+  const [scopeMode, setScopeMode] = useState<FrameworkScopeMode>("profile");
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const query = useCustom<FrameworkListResponse>({
@@ -46,14 +51,38 @@ export function FrameworksWorkspace({ profile }: { profile: BusinessScope }) {
       query: {
         cpv_prefixes: activeCpvPrefixes(profile).join(","),
         keywords: activeKeywords(profile).join(","),
+        taxonomy_match: taxonomyMatchMode(profile),
         excluded_cpv_prefixes: profile.excludedCpvPrefixes.join(","),
+        excluded_keywords: profile.excludedKeywords.join(","),
         ...workspaceFilterQuery(profile),
         limit: 80,
       },
     },
     queryOptions: { retry: 1 },
   });
-  const response = query.query.isSuccess ? query.result.data : null;
+  const marketQuery = useCustom<FrameworkListResponse>({
+    url: "/v1/frameworks",
+    method: "get",
+    config: {
+      query: {
+        ...workspaceFilterQuery(profile),
+        limit: 80,
+      },
+    },
+    queryOptions: {
+      retry: 1,
+      enabled: scopeMode === "market"
+        || (query.query.isSuccess && query.result.data.frameworks.length === 0),
+    },
+  });
+  const scopedResponse = query.query.isSuccess ? query.result.data : null;
+  const marketResponse = marketQuery.query.isSuccess ? marketQuery.result.data : null;
+  const showingMarketFallback = scopeMode === "profile"
+    && scopedResponse !== null
+    && scopedResponse.frameworks.length === 0;
+  const response = scopeMode === "market" || showingMarketFallback
+    ? marketResponse
+    : scopedResponse;
   const frameworks = useMemo(() => {
     const rows = response?.frameworks ?? [];
     if (mode === "active") return rows.filter((item) => item.status === "ACTIVE");
@@ -67,12 +96,22 @@ export function FrameworksWorkspace({ profile }: { profile: BusinessScope }) {
     setActionError(null);
     try {
       if (item.watched) await api.unwatchFramework(item.act_id);
-      else await api.watchFramework(item.act_id, 90);
+      else await api.watchFramework(item.act_id, noticeDays, emailAlerts);
       await query.query.refetch();
+      if (scopeMode === "market" || showingMarketFallback) {
+        await marketQuery.query.refetch();
+      }
     } catch (error) {
       setActionError(error instanceof Error ? error.message : "Η watchlist δεν ενημερώθηκε.");
     } finally {
       setPendingId(null);
+    }
+  }
+
+  async function refreshFrameworks() {
+    await query.query.refetch();
+    if (scopeMode === "market" || showingMarketFallback) {
+      await marketQuery.query.refetch();
     }
   }
 
@@ -83,7 +122,7 @@ export function FrameworksWorkspace({ profile }: { profile: BusinessScope }) {
           <span className="eyebrow">Route to market</span>
           <h1>Συμφωνίες-πλαίσιο</h1>
         </div>
-        <button className="icon-button" type="button" onClick={() => void query.query.refetch()} title="Ανανέωση">
+        <button className="icon-button" type="button" onClick={() => void refreshFrameworks()} title="Ανανέωση" aria-label="Ανανέωση συμφωνιών-πλαίσιο">
           <RefreshCw size={17} aria-hidden="true" />
         </button>
       </div>
@@ -96,6 +135,14 @@ export function FrameworksWorkspace({ profile }: { profile: BusinessScope }) {
       </section>
 
       <div className="framework-toolbar">
+        <label>Ειδοποίηση πριν τη λήξη <select value={noticeDays} onChange={(event) => setNoticeDays(Number(event.target.value))}>
+          {[30, 60, 90, 180, 365].map((days) => <option key={days} value={days}>{days} ημέρες</option>)}
+        </select></label>
+        <label><input type="checkbox" checked={emailAlerts} onChange={(event) => setEmailAlerts(event.target.checked)} /> Email για νέες παρακολουθήσεις</label>
+        <div className="segmented-control" aria-label="Scope συμφωνιών">
+          <button type="button" className={scopeMode === "profile" ? "is-active" : ""} onClick={() => setScopeMode("profile")}>Για το προφίλ</button>
+          <button type="button" className={scopeMode === "market" ? "is-active" : ""} onClick={() => setScopeMode("market")}>Όλη η αγορά</button>
+        </div>
         <div className="segmented-control" aria-label="Κατάσταση συμφωνιών">
           {([
             ["all", "Όλες"],
@@ -112,10 +159,12 @@ export function FrameworksWorkspace({ profile }: { profile: BusinessScope }) {
       </div>
 
       {actionError ? <p className="form-error" role="alert">{actionError}</p> : null}
-      {query.query.isLoading ? <LoadingState label="Ανάλυση συμφωνιών-πλαίσιο" /> : null}
-      {query.query.isError ? <ErrorState error={query.query.error} title="Δεν είναι διαθέσιμες οι συμφωνίες-πλαίσιο" /> : null}
-      {!query.query.isLoading && response && !frameworks.length ? (
-        <EmptyState title="Δεν βρέθηκαν συμφωνίες για το ενεργό προφίλ" detail="Η προβολή ακολουθεί τα κοινά CPV, λεκτικά, γεωγραφία και ημερομηνίες." />
+      {showingMarketFallback && response?.frameworks.length ? <p className="scope-fallback-note" role="status">Δεν βρέθηκε ακριβής συμφωνία για τα CPV/λεκτικά του προφίλ. Προβάλλονται οι συμφωνίες της επιλεγμένης περιόδου και περιοχής για διερεύνηση.</p> : null}
+      {(query.query.isLoading || marketQuery.query.isLoading) && !response ? <LoadingState label="Ανάλυση συμφωνιών-πλαίσιο" /> : null}
+      {scopeMode === "profile" && query.query.isError ? <ErrorState error={query.query.error} title="Δεν είναι διαθέσιμες οι συμφωνίες-πλαίσιο" /> : null}
+      {(scopeMode === "market" || showingMarketFallback) && marketQuery.query.isError ? <ErrorState error={marketQuery.query.error} title="Δεν είναι διαθέσιμες οι συμφωνίες-πλαίσιο" /> : null}
+      {response && !frameworks.length ? (
+        <EmptyState title="Δεν βρέθηκαν συμφωνίες στο επιλεγμένο scope" detail="Άλλαξε περίοδο ή περιοχή. Η ισχύς της συμφωνίας πρέπει να τέμνει το κοινό χρονικό διάστημα." />
       ) : null}
 
       {frameworks.length ? (

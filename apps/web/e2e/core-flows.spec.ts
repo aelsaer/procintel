@@ -84,6 +84,31 @@ test("sidebar, global search, and keyboard shortcut reach every primary workspac
   await expectNoHorizontalOverflow(page);
 });
 
+test("profile UI classifies unrelated business sectors without persisting changes", async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.goto("/");
+  const descriptionInput = page.getByLabel("Περιγραφή δραστηριότητας");
+  const sectors = [
+    ["τρόφιμα", /Τρόφιμα, ποτά και συναφή προϊόντα/],
+    ["ιατρικός εξοπλισμός", /Ιατρικός εξοπλισμός/],
+    ["κατασκευές", /Κατασκευαστικές εργασίες/],
+    ["μεταφορές επιβατών", /^Μεταφορές/],
+    ["γεωργικές υπηρεσίες", /Γεωργικές, δασοκομικές και φυτοκομικές υπηρεσίες/],
+    ["συμβουλευτικές υπηρεσίες", /Επιχειρηματικές και συμβουλευτικές υπηρεσίες/],
+  ] as const;
+
+  for (const [description, expectedCategory] of sectors) {
+    const classified = page.waitForResponse((response) =>
+      response.url().includes("/api/v1/business-profile/classify")
+      && response.request().method() === "POST"
+      && response.request().postDataJSON()?.description === description,
+    );
+    await descriptionInput.fill(description);
+    expect((await classified).ok()).toBeTruthy();
+    await expect(page.getByRole("button", { name: expectedCategory }).first()).toBeVisible();
+  }
+});
+
 test("date and geography scope propagates across workspaces", async ({ page }) => {
   const profileLoaded = page.waitForResponse((response) =>
     response.url().includes("/api/v1/business-profile") && response.request().method() === "GET",
@@ -251,16 +276,36 @@ test("business profile classification persists meaningful targeting", async ({ p
 });
 
 test("opportunity can be saved, staged, persisted, and restored", async ({ page, request }) => {
-  const originalProfile = await apiGet<BusinessProfile>(request, "/v1/business-profile");
-  await restoreProfile(request, {
-    ...originalProfile,
-    description: "GIS",
-    cpv_prefixes: ["38221000"],
-    keywords: ["gis"],
-    nuts_codes: [],
-    municipality: null,
-    amount_min: 0,
-    amount_max: null,
+  const pipelineBefore = await apiGet<PipelineItem[]>(request, "/v1/workspace/pipeline");
+  const savedProcessIds = new Set(pipelineBefore.map((item) => item.process_id));
+  const market = await apiGet<Array<{ process_id: string | null; title: string | null }>>(
+    request,
+    "/v1/analytics/opportunities?date_from=2026-01-01&limit=20",
+  );
+  const target = market.find((item) => item.process_id !== null && !savedProcessIds.has(item.process_id));
+  expect(target?.process_id).toBeTruthy();
+  await page.route("**/api/v1/intelligence/opportunities**", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify([{
+        process_id: target!.process_id,
+        title: target!.title ?? "Deterministic pipeline test",
+        buyer_id: null,
+        buyer_name: "Δοκιμαστικός φορέας",
+        amount: 100_000,
+        deadline: "2099-12-31T12:00:00Z",
+        adam: null,
+        official_url: null,
+        document_url: null,
+        cpv_codes: ["33140000"],
+        locations: ["Ελλάδα"],
+        score: 90,
+        score_breakdown: { cpv: 1 },
+        evidence: [],
+        pipeline_stage: null,
+      }]),
+    });
   });
   let createdId: string | null = null;
 
@@ -300,7 +345,6 @@ test("opportunity can be saved, staged, persisted, and restored", async ({ page,
     expect(after.find((item) => item.id === createdId)?.stage).toBe("BIDDING");
   } finally {
     if (createdId) await apiDelete(request, `/v1/workspace/pipeline/${createdId}`);
-    await restoreProfile(request, originalProfile);
   }
 });
 

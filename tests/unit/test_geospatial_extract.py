@@ -130,6 +130,33 @@ def test_object_details_and_postal_locality_are_supported():
     )
 
 
+def test_gazette_and_decision_numbers_are_not_treated_as_postcodes():
+    candidates = extract_location_candidates(
+        {},
+        document_texts=[
+            "33852/2010 «Νέα αρχιτεκτονική της Αυτοδιοίκησης»",
+            "64233/08.06.2021 (Β' 2453) Κοινή Απόφαση Υπουργών",
+            "ΦΕΚ Β 5645/22.10.2025 και ΚΥΑ 78072",
+        ],
+    )
+
+    assert not any(
+        candidate.extraction_method in {"POSTAL_CODE_PATTERN", "POSTAL_LOCALITY_PATTERN"}
+        for candidate in candidates
+    )
+
+
+def test_explicit_postcode_without_locality_remains_a_postcode_candidate():
+    candidates = extract_location_candidates(
+        {},
+        document_texts=["Ταχυδρομικός κώδικας: 84100"],
+    )
+
+    assert [(candidate.place_text, candidate.postal_code) for candidate in candidates] == [
+        ("84100", "84100")
+    ]
+
+
 def test_foreign_ted_place_is_classified_without_greek_geocoding():
     raw = {"place-of-performance": ["HR031", "HRV"]}
 

@@ -11,7 +11,11 @@ keypair/signature in tests — see `tests/contract/test_jwt_verifier.py`.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -20,6 +24,14 @@ import jwt
 from jwt.algorithms import RSAAlgorithm
 
 from .config import DEFAULT_ROLE, VALID_ROLES, OidcConfig
+
+
+# A token with an unknown key ID triggers at most one JWKS download per
+# interval, and cached keys are reloaded hourly so removed keys expire.
+JWKS_MIN_REFRESH_SECONDS = 30.0
+JWKS_MAX_AGE_SECONDS = 3600.0
+
+_logger = logging.getLogger(__name__)
 
 
 class JwtVerificationError(Exception):
@@ -40,12 +52,22 @@ class AuthenticatedUser:
 
 
 class JwtVerifier:
-    def __init__(self, config: OidcConfig, http_client: httpx.AsyncClient | None = None) -> None:
+    def __init__(
+        self,
+        config: OidcConfig,
+        http_client: httpx.AsyncClient | None = None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self._config = config
         self._http = http_client or httpx.AsyncClient(timeout=10.0)
         self._owns_client = http_client is None
         self._keys_by_kid: dict[str, Any] = {}
         self._discovered_jwks_url: str | None = None
+        self._clock = clock
+        self._keys_loaded_at: float | None = None
+        self._last_refresh_attempt: float | None = None
+        self._refresh_lock = asyncio.Lock()
 
     async def aclose(self) -> None:
         if self._owns_client:
@@ -60,10 +82,24 @@ class JwtVerifier:
         except (httpx.HTTPError, ValueError) as exc:
             raise JwtVerificationError(f"failed to fetch JWKS: {exc}") from exc
 
-        for jwk in payload.get("keys", []):
-            kid = jwk.get("kid")
-            if kid:
-                self._keys_by_kid[kid] = RSAAlgorithm.from_jwk(json.dumps(jwk))
+        keys: dict[str, Any] = {}
+        for jwk in payload.get("keys", []) if isinstance(payload, dict) else []:
+            # Only RSA signing keys can verify RS256 tokens. Encryption keys
+            # (use=enc) and EC/OKP keys are skipped, not treated as errors, so
+            # adding such a key at the identity provider cannot break login.
+            if not isinstance(jwk, dict) or not jwk.get("kid") or jwk.get("kty") != "RSA":
+                continue
+            if jwk.get("use") not in (None, "sig") or jwk.get("alg") not in (None, "RS256"):
+                continue
+            try:
+                keys[str(jwk["kid"])] = RSAAlgorithm.from_jwk(json.dumps(jwk))
+            except (jwt.PyJWTError, ValueError, TypeError, KeyError):
+                _logger.warning("skipping unreadable JWKS key %r", jwk.get("kid"))
+        if not keys:
+            raise JwtVerificationError("JWKS contains no usable RS256 signing keys")
+        # Replace rather than merge, so keys the provider removed stop working.
+        self._keys_by_kid = keys
+        self._keys_loaded_at = self._clock()
 
     async def _get_jwks_url(self) -> str:
         if self._config.jwks_url:
@@ -87,9 +123,27 @@ class JwtVerifier:
         self._discovered_jwks_url = jwks_uri
         return jwks_uri
 
+    def _needs_refresh(self, kid: str) -> bool:
+        now = self._clock()
+        if self._last_refresh_attempt is not None and now - self._last_refresh_attempt < JWKS_MIN_REFRESH_SECONDS:
+            # Tokens with made-up key IDs must not make every request call
+            # the identity provider.
+            return False
+        stale = self._keys_loaded_at is None or now - self._keys_loaded_at >= JWKS_MAX_AGE_SECONDS
+        return stale or kid not in self._keys_by_kid
+
     async def _get_signing_key(self, kid: str) -> Any:
-        if kid not in self._keys_by_kid:
-            await self._refresh_jwks()
+        if self._needs_refresh(kid):
+            async with self._refresh_lock:
+                if self._needs_refresh(kid):
+                    self._last_refresh_attempt = self._clock()
+                    try:
+                        await self._refresh_jwks()
+                    except JwtVerificationError:
+                        # During an outage keep verifying with the keys we
+                        # have; fail only when there is nothing to use.
+                        if kid not in self._keys_by_kid:
+                            raise
         if kid not in self._keys_by_kid:
             raise JwtVerificationError(f"unknown key id: {kid!r}")
         return self._keys_by_kid[kid]

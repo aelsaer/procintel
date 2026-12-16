@@ -6,8 +6,8 @@ policy, signature) plus retry/idempotency-key handling against the
 All three channel types share one delivery+retry mechanism
 (`_deliver_and_record`/`retry_pending_deliveries`) and differ only in how
 the outbound body is shaped: a generic signed JSON envelope for WEBHOOK,
-Microsoft's legacy MessageCard format for TEAMS, Slack's `text`/`blocks`
-shape for SLACK. Teams/Slack incoming webhooks don't verify signatures
+an Adaptive Card for TEAMS (Workflows webhooks), Slack's `text` shape for
+SLACK. Teams/Slack incoming webhooks don't verify signatures
 themselves, but the `webhook_deliveries.signature` column is still
 populated the same way for all three — useful for audit, and for any
 webhook receiver Teams/Slack-shaped payloads later get proxied through.
@@ -35,7 +35,9 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from packages.domain.tables import alert_delivery_targets, webhook_deliveries
-from packages.network_safety import validate_public_http_url
+from packages.network_safety import pin_public_http_url
+
+from .formatting import format_alert
 
 MAX_ATTEMPTS = 8
 BACKOFF_BASE_SECONDS = 60
@@ -80,20 +82,48 @@ def build_webhook_envelope(
 
 
 def build_teams_card(*, event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
-    facts = [{"name": key, "value": str(value)} for key, value in sorted(payload.items())]
+    """Adaptive Card in the `message`/`attachments` envelope.
+
+    Microsoft is retiring Office 365 connectors (which took the legacy
+    MessageCard format) in favour of Teams Workflows webhooks, which only
+    render Adaptive Cards. Both accept this envelope."""
+    message = format_alert(event_type=event_type, payload=payload)
+    body: list[dict[str, Any]] = [
+        {"type": "TextBlock", "text": message.heading, "weight": "Bolder", "size": "Medium", "wrap": True},
+    ]
+    if message.summary:
+        body.append({"type": "TextBlock", "text": message.summary, "isSubtle": True, "spacing": "None", "wrap": True})
+    if message.facts:
+        body.append({
+            "type": "FactSet",
+            "facts": [{"title": label, "value": value} for label, value in message.facts],
+        })
+    for title, detail in message.items:
+        body.append({"type": "TextBlock", "text": title, "weight": "Bolder", "wrap": True, "spacing": "Medium"})
+        if detail:
+            body.append({"type": "TextBlock", "text": detail, "isSubtle": True, "spacing": "None", "wrap": True})
+    if message.footnote:
+        body.append({"type": "TextBlock", "text": message.footnote, "isSubtle": True, "wrap": True})
+    card: dict[str, Any] = {
+        "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+        "type": "AdaptiveCard",
+        "version": "1.4",
+        "body": body,
+    }
+    if message.link:
+        card["actions"] = [{"type": "Action.OpenUrl", "title": "Open ProcIntel", "url": message.link}]
     return {
-        "@type": "MessageCard",
-        "@context": "http://schema.org/extensions",
-        "summary": f"procintel alert: {event_type}",
-        "themeColor": "0076D7",
-        "title": f"procintel alert: {event_type}",
-        "sections": [{"facts": facts}],
+        "type": "message",
+        "summary": message.subject,
+        "attachments": [
+            {"contentType": "application/vnd.microsoft.card.adaptive", "contentUrl": None, "content": card}
+        ],
     }
 
 
 def build_slack_message(*, event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
-    lines = [f"*procintel alert:* {event_type}"] + [f"• {key}: {value}" for key, value in sorted(payload.items())]
-    return {"text": "\n".join(lines)}
+    message = format_alert(event_type=event_type, payload=payload)
+    return {"text": message.as_text()}
 
 
 def _build_body(
@@ -128,17 +158,18 @@ async def _attempt_delivery(
     secret: str | None,
     allow_test_hosts: bool = False,
 ) -> int:
-    await validate_public_http_url(url, allow_test_hosts=allow_test_hosts)
+    destination = await pin_public_http_url(url, allow_test_hosts=allow_test_hosts)
     body_bytes = json.dumps(body, sort_keys=True).encode("utf-8")
-    headers = {"Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json", **destination.headers}
     signature = _sign(secret, body_bytes)
     if signature:
         headers["X-Procintel-Signature"] = f"sha256={signature}"
     async with http_client.stream(
         "POST",
-        url,
+        destination.url,
         content=body_bytes,
         headers=headers,
+        extensions=destination.extensions,
         follow_redirects=False,
     ) as response:
         return response.status_code
@@ -327,15 +358,16 @@ async def retry_pending_deliveries(
         if row.signature:
             headers["X-Procintel-Signature"] = f"sha256={row.signature}"
         try:
-            await validate_public_http_url(
+            destination = await pin_public_http_url(
                 row.endpoint_url,
                 allow_test_hosts=allow_test_hosts,
             )
             async with http_client.stream(
                 "POST",
-                row.endpoint_url,
+                destination.url,
                 content=body_bytes,
-                headers=headers,
+                headers={**headers, **destination.headers},
+                extensions=destination.extensions,
                 follow_redirects=False,
             ) as response:
                 succeeded = 200 <= response.status_code < 300

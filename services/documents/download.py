@@ -14,7 +14,7 @@ from urllib.parse import urljoin
 
 import httpx
 
-from packages.network_safety import validate_public_http_url
+from packages.network_safety import PinnedDestination, pin_public_http_url
 from packages.source_clients.rate_limit import RateLimiter
 from packages.source_clients.retry import raise_for_retryable_status, retrying
 
@@ -50,18 +50,23 @@ async def download_document(
     async def _download() -> DownloadedDocument:
         current_url = url
         for redirect_count in range(config.max_redirects + 1):
-            if config.validate_remote_destinations:
-                await validate_public_http_url(
+            destination = (
+                await pin_public_http_url(
                     current_url,
                     allow_test_hosts=config.allow_test_hosts,
                 )
+                if config.validate_remote_destinations
+                else PinnedDestination(url=current_url)
+            )
             if rate_limiter is not None:
                 await rate_limiter.acquire()
             chunks: list[bytes] = []
             total = 0
             async with client.stream(
                 "GET",
-                current_url,
+                destination.url,
+                headers=destination.headers,
+                extensions=destination.extensions,
                 timeout=config.download_timeout_seconds,
                 follow_redirects=False,
             ) as response:

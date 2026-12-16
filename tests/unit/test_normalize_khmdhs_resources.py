@@ -52,6 +52,30 @@ def test_unknown_resource_is_rejected():
         normalize_khmdhs_record({"referenceNumber": "X"}, resource="not-a-resource")
 
 
+def test_framework_fields_are_preserved_from_khmdhs_contract():
+    normalized = normalize_khmdhs_record(
+        {
+            "referenceNumber": "26SYMV019620005",
+            "title": "Συμφωνία Πλαίσιο προμήθειας εξοπλισμού",
+            "submissionDate": "2026-08-12T11:59:56.796",
+            "contractSignedDate": "2026-08-12",
+            "endDate": "2028-12-31",
+            "contractBudget": 4_430_017.96,
+            "centralizedMarkets": [
+                {"centralizedMarket": {"key": "1", "value": "Συμφωνία-πλαίσιο"}}
+            ],
+            "assignedContract": {"key": "2", "value": "Όχι"},
+        },
+        resource="contract",
+    )
+
+    assert normalized.agreement_type == "FRAMEWORK_AGREEMENT"
+    assert normalized.start_date.isoformat() == "2026-08-12"
+    assert normalized.framework_ceiling_amount == Decimal("4430017.96")
+    assert normalized.source_details["centralized_markets"] == ["Συμφωνία-πλαίσιο"]
+    assert normalized.source_details["assigned_contract"] == "Όχι"
+
+
 def test_duplicate_cpv_codes_are_collapsed_before_canonical_insert():
     normalized = normalize_khmdhs_record(
         {
@@ -119,8 +143,8 @@ def test_live_contract_shape_preserves_all_consortium_members_and_dates():
                     "costWithoutVAT": 3000,
                 }
             ],
-            "decisionRelatedAda": ["ΑΔΑ-1", "ΑΔΑ-2"],
-            "diavgeiaADA": "ΑΔΑ-3",
+            "decisionRelatedAda": ["ΨΔΟΞ46904Ζ-ΕΕΡ", "621Φ4690ΒΚ-ΞΓΓ"],
+            "diavgeiaADA": "ΡΞΛ66-1Δ9",
         },
         resource="contract",
     )
@@ -133,7 +157,7 @@ def test_live_contract_shape_preserves_all_consortium_members_and_dates():
         "094019245",
     ]
     assert normalized.contractor == normalized.contractors[0]
-    assert normalized.related_ada == ["ΑΔΑ-1", "ΑΔΑ-2", "ΑΔΑ-3"]
+    assert normalized.related_ada == ["ΨΔΟΞ46904Ζ-ΕΕΡ", "621Φ4690ΒΚ-ΞΓΓ", "ΡΞΛ66-1Δ9"]
     assert normalized.source_details["city"] == "ΧΑΙΔΑΡΙ"
     assert normalized.source_details["postal_code"] == "12461"
 
@@ -165,3 +189,43 @@ def test_live_payment_shape_maps_payee_location_and_official_reference():
     assert normalized.related_ada == ["Ψ123-ABC"]
     assert normalized.source_details["city"] == "ΔΡΑΜΑ"
     assert normalized.source_details["postal_code"] == "66100"
+
+
+def test_related_ada_reads_every_shape_seen_in_live_records():
+    # Shapes taken from live ΚΗΜΔΗΣ payloads (30 November 2026).
+    payment = {**_first_record("payment_sample.json"), "ada": "ΨΗΣΘ4690ΩΝ-8ΔΓ",
+               "paymentCommitmentCode": "688/26 ΑΔΑ:97ΩΦΩΕΩ-1ΓΠ"}
+    contract = {**{k: v for k, v in _first_record("contract_sample.json").items() if k != "contractRelatedAda"},
+                "contractRelatedADA": {"number1": None, "number2": None, "number3": "ΡΞΛ66-1Δ9"},
+                "decisionRelatedAda": None, "diavgeiaADA": None}
+    payment_adas = normalize_khmdhs_record(payment, resource="payment").related_ada
+    assert {"ΨΗΣΘ4690ΩΝ-8ΔΓ", "97ΩΦΩΕΩ-1ΓΠ"} <= set(payment_adas)
+    assert all("/" not in ada and " " not in ada for ada in payment_adas)
+    assert "ΡΞΛ66-1Δ9" in normalize_khmdhs_record(contract, resource="contract").related_ada
+
+
+def test_contract_keeps_the_number_of_bids():
+    record = {**_first_record("contract_sample.json"), "maxBidsSubmitted": 5, "bidsSubmitted": "2"}
+    details = normalize_khmdhs_record(record, resource="contract").source_details
+    assert (details["max_bids_submitted"], details["bids_submitted"]) == (5, 2)
+    blank = normalize_khmdhs_record({**record, "maxBidsSubmitted": None, "bidsSubmitted": "n/a"}, resource="contract")
+    assert (blank.source_details["max_bids_submitted"], blank.source_details["bids_submitted"]) == (None, None)
+
+
+def test_cancellation_flag_is_kept_only_when_the_source_states_it():
+    record = {**_first_record("notice_sample.json"), "cancelled": True, "cancellationDate": "2026-09-01",
+              "cancellationType": {"key": "1", "value": "Ματαίωση"}, "cancellationReason": "Άγονος"}
+    details = normalize_khmdhs_record(record, resource="notice").source_details
+    assert (details["cancelled"], details["cancellation_type"]) == (True, "Ματαίωση")
+    unknown = normalize_khmdhs_record({**record, "cancelled": None}, resource="notice").source_details
+    assert "cancelled" not in unknown
+
+
+def test_award_members_keep_their_declared_location():
+    record = {**_first_record("auction_sample.json"), "contractingDataDetails": {"contractingMembersDataList": [{
+        "vatNumber": "094014201", "name": "ACME ΑΕ",
+        "nutsCode": {"key": "EL303", "value": "Κεντρικός Τομέας Αθηνών"},
+        "installationCountry": {"key": "GR", "value": "Ελλάδα"}}]}}
+    contractors = normalize_khmdhs_record(record, resource="auction").contractors
+    member = next(c for c in contractors if c.afm_normalized == "094014201")
+    assert (member.nuts_code, member.country_code) == ("EL303", "GR")

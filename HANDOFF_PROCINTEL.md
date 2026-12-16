@@ -1,0 +1,421 @@
+# ProcIntel handoff — 1 December 2026
+
+## Correction — which database is live (16 December, read first)
+
+The sections below from 1 December say the app runs on `procintel`
+(migration 44). It does not. The api, job-worker and platform-maintenance
+containers (created 1 December) use `procintel_candidate_20260807`
+(`POSTGRES_DB` in `infra/docker/.env`), at migration 62, measured 16 December:
+
+- 529,564 acts and 296,164 source records, crawled to 23 August;
+- 118 tenants, 119 users and 47,092 documents;
+- ΓΕΜΗ records for 6,138 of 7,698 winners.
+
+The 1 December backup and the candidate `procintel_candidate_20261201` were made
+from the older `procintel`: 104 tenants, 2,015 documents, 260 ΓΕΜΗ records.
+Switching the app to that candidate would lose workspaces, users, documents and
+ΓΕΜΗ data. The 1 December measurements ("3% of contracts name a supplier")
+describe `procintel`; the live database has 13–15%.
+
+## Competitor web and media intelligence — 16 December
+
+Finished and validated on `procintel_candidate_20261201`; committed on branch
+`bid-intelligence-dec-2026` (not pushed). Design and
+rules: [web-intelligence.md](docs/architecture/web-intelligence.md).
+
+- Company page: new section "Παρουσία στο διαδίκτυο" with:
+  - the website and how it was verified;
+  - certifications, offices, named public clients, services and social pages,
+    each linked to its source page;
+  - ΓΕΜΗ filings and fiscal years;
+  - media mentions, with category and snippet.
+
+  Bid report: each likely competitor links to its company page and shows a
+  verified-site badge, its certifications, press mentions and disputes.
+- Daily cycle: web intel runs last in `run-daily`/`run-once` (`--no-web-intel`
+  to skip). Budgets are `DAILY_WEB_INTEL_{FEEDS,WEBSITES,MEDIA_SEARCH,FILINGS}`
+  (true/40/15/40), in `docker-compose.yml` and `.env.production.example`.
+  Nothing runs until the scheduler is restarted (data freeze).
+- Fixed after viewing real data:
+  - ΓΕΜΗ filing years were application-type labels: 432 filings said "2019"
+    and 224 said "2016";
+  - auditor elections counted as financial statements;
+  - accessibility-toolbar headings were stored as services;
+  - the daily website and media-search parts kept picking the same top
+    companies, those with only a gmail address or already searched, and would
+    never have moved down the list;
+  - two false press matches: a lower-case phrase and a foreign company of the
+    same name ("Delta Medical Est"). The matcher now rejects both, and the two
+    stored mentions were deleted.
+
+  `python -m services.web_intel.cli reclassify-filings` corrected the
+  candidate's 2,324 filings. deltamedical.gr was re-crawled.
+- Tests:
+  - `tests/unit/test_web_intel_{daily,filings}.py` and a widget-heading test
+    added;
+  - `tests/integration/test_web_intel_db.py` (repeatable on one database);
+  - `apps/web/e2e/web-intel.spec.ts` (API mocked).
+- Open, before release: retention, a correction workflow, a review of the
+  publishers' terms (DPIA). Retry e-thessalia/kozan; cretalive blocks bots.
+
+## Data rebuild in progress — 1 December (read first)
+
+Following [data-plane-rebuild.md](docs/runbooks/data-plane-rebuild.md). The app
+still runs on `procintel` (migration 44, data to 4 August); all work below goes
+into the candidate database `procintel_candidate_20261201` (migration 63).
+
+- Backup: `~/procintel-backups/procintel-20261201T145741Z.dump` plus globals and
+  `.sha256`; restore verified (identical counts).
+- Data frozen on 1 December at the product owner's request: all crawl and
+  enrichment containers are stopped; development continues on the candidate.
+  Award history in it is essentially June–August 2026 (5,284 / 1,408 / 1,164
+  awards a month), so the winnability verdict reports "insufficient history"
+  (needs 12 covered months). 17,532 recently crawled acts have no lifecycle
+  grouping yet. To resume: the fast crawl (`khmdhs.cli backfill --no-adam-chain
+  --no-alerts`, one-day windows, resume keys `fast-<from>-<to>`), then
+  `scripts/enqueue_adamchain_jobs.py` + `drain_enrichments.py --provider
+  KHMDHS_ADAMCHAIN`; re-processing resumes with `--start-after
+  4252048d-c076-4b95-becd-c6724cad6260`.
+- Lessons: inline adamChain resolution keeps a transaction open across HTTP
+  calls (about 12 records a minute, workers block each other); the fast crawl
+  runs at about 790 a minute. ΚΗΜΔΗΣ publishes roughly 6,000–8,000 records a
+  day. Container DNS fails intermittently on this WSL host.
+- When the crawl is done: rebuild the scheduler image, run one more
+  `reprocess_khmdhs_raw.py --all` over container-crawled records (bid counts),
+  refresh marts, run `finalize_data_plane.py` and the search build, check the
+  runbook's acceptance list, then switch `DATABASE_URL` for api, scheduler,
+  job-worker and platform-maintenance to the candidate, rebuild job-worker and
+  platform-maintenance images, and start the scheduler.
+- Backtest: `scripts/backtest_bid_signals.py` compares verdicts with actual
+  outcomes. On the frozen data every verdict is UNKNOWN by design (history
+  check); rerun it once two or more years of awards are loaded.
+- New code (uncommitted): `process_rollups` mart, `services/analytics/bid_signals.py`
+  wired into the bid report, `scripts/reprocess_khmdhs_raw.py`, bid counts in the
+  ΚΗΜΔΗΣ normaliser, ΑΝΑΠΤΥΞΗ timeout 90 s. Tests: 713 unit/contract and 108
+  integration passed on a fresh database.
+
+## Bid intelligence backlog — 1 December
+
+The product owner set the goal: help an SME owner decide whether a tender is
+worth bidding on and how to win it. ProcIntel is not a political tool. The
+earlier "network intelligence" draft (ownership, decision roles, events) was
+rewritten around that goal; the file keeps its name:
+[network-intelligence-functional-backlog.md](docs/roadmap/network-intelligence-functional-backlog.md).
+Its centre is a one-page Bid Decision Brief with a verdict (Go, Go with partner,
+Consider, Skip) built from base rates: incumbents, newcomer win rates, bids per
+tender, price to win, buyer payment speed, contract changes, regional strength,
+partner finder, an upcoming-tender pipeline, signers in their public role, and
+event analysis. The boundary is political attribution (never), not people or
+events. Documentation only; nothing is implemented.
+
+Measured on 1 December: the local data is too thin for the brief (3% of
+contracts name a supplier; 1 of 49,213 processes has a CPV), but fresh ΚΗΜΔΗΣ
+records carry supplier ΑΦΜ, CPV, amounts and bid counts for every award and
+contract. Stage 0 (re-process raw records, fill lifecycle placeholders, rollups)
+comes first. The ΓΕΜΗ API key is in `infra/docker/.env` (git-ignored) and was
+verified live. Resume with section 12 of the backlog.
+
+## Municipal direct-award research — 1 December
+
+Reviewed the user's Aftodioikisi article and related coverage against official
+statements and the current analytics implementation. This was research only;
+no analytics rules or application behavior were changed.
+
+- The original article returned HTTP 403. Indexed republication of the
+  27 November report describes consideration of restrictions on repeated direct
+  awards to the same supplier, without specifying a final cap or commencement
+  date. Do not treat the reported proposals as enacted rules.
+- The Prime Minister's official 24 November statement specifically proposes AI
+  support for spotting repeated awards to the same company for an object larger
+  than the direct-award scope. KEDE's 19 November response emphasizes lawful
+  recurring needs and disputes treating multi-year totals as proof of wrongdoing.
+  These statements need to remain attributed; neither replaces the applicable
+  legislation for a particular procurement.
+- Existing `services/analytics/risk_indicators.py` implements supplier
+  concentration, repeated contractor awards, near-threshold awards and possible
+  fragmentation. It deliberately presents screening indicators, with definitions,
+  confidence, sources and limitations, rather than legal findings.
+- Concrete gap: `procurement_thresholds()` uses a flat configurable benchmark
+  list (`30000,60000,140000,221000,443000,5382000`), with no effective dates,
+  authority type or contract category. Several benchmarks differ from the
+  Commission's 2026–27 EU thresholds (ordinary sub-central supplies/services:
+  EUR 216,000; utilities supplies/services: EUR 432,000; works: EUR 5,404,000).
+  EU applicability thresholds and Greek direct-award limits serve different
+  purposes. Historical records must retain the rules applicable to their dates.
+
+Recommended next scope, if implementation is requested:
+
+1. Add a sourced, effective-dated threshold registry with buyer/contract/procedure
+   context and explicit handling of missing classification, currency and tax basis.
+2. Refine direct-award monitoring by municipality, supplier, period and CPV;
+   distinguish low-value direct awards from emergency negotiated procedures and
+   deduplicate linked publications before counting contracts or summing values.
+3. Make alerts reviewable through source decisions, contract timelines and the
+   matched rule; retain human review and distinguish related purchases from
+   independent recurring needs. Ownership-link analysis can follow later when
+   verified public data is available.
+
+Sources:
+- User article: https://www.aftodioikisi.gr/ota/dimoi/apeytheias-anatheseis-dimon-to-skeptiko-tis-kyvernisis-gia-koftes/
+- Indexed republication: https://xiromeronews.blogspot.com/2026/11/blog-post_838.html?m=0
+- Official PM statement: https://www.primeminister.gr/2026/11/24/39805
+- KEDE response: https://kede.gr/8-alitheies-gia-tis-apeftheias-anatheseis-stous-dimous-os-edo-me-to-laikismo/
+- Commission thresholds: https://single-market-economy.ec.europa.eu/single-market/public-procurement/legal-rules-and-implementation/thresholds_en
+
+## Running locally — 1 December
+
+ProcIntel has been started at **http://localhost:3000** using the existing
+Docker volumes and database `procintel_candidate_20260807` (529,564 procurement
+act records). Docker Desktop must remain running. This is a local deployment;
+no staging/production deployment or paid-provider activation was performed.
+
+- Rebuilt the web, API, job-worker and platform-maintenance images from the
+  current worktree. Applied migrations 58–62 successfully using the tracked
+  runner; the existing database now records all 62 migrations.
+- Running: PostgreSQL/PostGIS, OpenSearch, Keycloak and its database, Mailpit,
+  API, web, job-worker and platform-maintenance. The daily ingestion scheduler
+  remains stopped; starting the app did not refresh historical source coverage.
+- Web login page, API readiness/database connection and the web-proxied workspace
+  endpoint respond HTTP 200. OpenSearch responds HTTP 200. Browser sign-in using
+  the documented local demo account reaches the dashboard successfully. Authenticated
+  procurement search returned a record with HTTP 200; no browser JavaScript errors
+  occurred during the sign-in/dashboard/search check.
+- Keycloak uses **http://localhost:8081** in this installation, as configured in
+  `infra/docker/.env`; port 8080 in example commands/tests is not this instance.
+- Local demo account: `demo@procintel.local` / `ProcintelDemo!2026`.
+- Docker/WSL stopped during the first startup attempt. Restarting Docker Desktop
+  restored the stack; PostgreSQL took about 90 seconds to recover before accepting
+  connections. The Compose dependency wait had to be rerun after recovery.
+
+Restart the already-built local stack after starting Docker Desktop:
+
+```bash
+cd /home/projects/llmdi/procintel
+docker compose --env-file infra/docker/.env -f infra/docker/docker-compose.yml \
+  up -d --no-build postgres keycloak-postgres opensearch mailpit keycloak \
+  api web job-worker platform-maintenance
+```
+
+If the database is recovering after an interrupted shutdown, let recovery finish
+and rerun the command if its dependency wait times out. All worktree changes
+remain uncommitted. The next local validation is a complete workflow walkthrough
+beyond the startup/sign-in checks.
+
+## Where work stopped
+
+The seven prioritized feature areas have been implemented locally. Work resumed
+on 30 November with a readiness review and regression fixes. The user explicitly
+chose **local testing for now**; do not assume staging or production activation is
+requested. Production deployment and provider activation have **not** been
+performed. No live Stripe charges, CRM writes or emails were sent during testing;
+external providers were mocked.
+
+Repository: `/home/projects/llmdi/procintel` (a separate Git repository inside
+`/home/projects/llmdi`). Branch: `main`. HEAD at handoff:
+`800f9fc fix(ci): validate production compose`.
+
+Changes are unstaged and uncommitted. The worktree also contains existing changes
+from before this feature task, including migrations 56–57 and the previous audit
+fixes. Preserve those changes when reviewing or preparing commits.
+
+## Completed on 30 November
+
+- Added the missing production `platform-maintenance` service. It waits for
+  migrations, runs with `procintel_app`, and shares the API's `.env.production`
+  provider settings. Added missing CRM/support/embedding settings and worker
+  interval/batch controls to the example environment file.
+- Fixed production billing redirect origin to use the public HTTPS hostname.
+  Fixed the API host allowlist to accept the internal `api` hostname and local
+  readiness probes, while continuing to reject unexpected hostnames.
+- Hardened historical backfill: handles JSON null/scalar fields, includes
+  records containing only lots, repairs partial unversioned line imports, and
+  skips whitespace-only PDF pages so batches terminate. Locks acts/pages with
+  `SKIP LOCKED` to cooperate with concurrent writers.
+- Added an integration regression covering these cases under the production
+  database role, including locked-row skipping, later recovery and repeat runs.
+- Corrected the public Stripe webhook URL in the runbook to
+  `/api/v1/commercial/webhooks/stripe` (the direct API path remains `/v1/...`).
+  Documented production worker startup/backfill and corrected stale local
+  instructions that discouraged rerunning the tracked migration runner.
+
+At the end of 30 November, the next step was a local app walkthrough once the
+local service stack became available. Docker was then unavailable; the 1 December
+startup above resolved that blocker. Provider sandbox checks, production deployment and historical production
+backfill remain separate later work; no production credentials are needed for
+the existing mocked local regression suite.
+
+## External-integration fixes, 1 December
+
+A review of every external integration found and fixed:
+
+- TED eForms lots: winners were never resolved because organisation IDs sit in
+  `cac:PartyIdentification/cbc:ID`; the old test used a simplified shape.
+- Alert email: per-recipient receipts (`email_deliveries`, migration 63) stop
+  duplicate digests on retry; 5xx-rejected addresses are not retried; email,
+  Slack and Teams use readable text (`services/alerts/formatting.py`).
+- Teams: Adaptive Card payload for Workflows webhooks instead of MessageCard.
+- CRM sync: jobs are leased and committed one at a time; no row locks are held
+  during HubSpot/Salesforce calls; a pulled stage is applied only if the
+  workspace did not change meanwhile; rotated tokens are kept per job.
+- Web proxy: one shared token refresh per refresh token; an identity-provider
+  outage returns 503 and keeps the session instead of logging the user out.
+- Webhooks and document downloads connect to the validated IP (DNS rebinding).
+- Stripe: choosing another plan expires the abandoned checkout session.
+- JWKS: refresh cooldown, hourly reload, and non-RSA/encryption keys skipped.
+- Bid reminders: EMAIL uses SMTP unless a relay URL is set; webhook bodies are
+  signed with `BID_REMINDER_WEBHOOK_SECRET`.
+- `services.alerts.cli retry-webhooks` now runs per tenant (RLS); date-form
+  `Retry-After` is parsed; VIES permanent faults are not retried and SOAP
+  values are escaped.
+
+Unit/contract suite: 702 passed. New DB tests (email receipts, checkout
+switching) are written but were not run: no PostgreSQL was available.
+
+## Implemented, in priority order
+
+| Priority | Feature | Implementation and practical scope |
+| --- | --- | --- |
+| 1 | Framework notifications | A tenant-scoped sweep creates deduplicated expiry inbox alerts; optional email uses retryable daily digests. Lead time and email controls are in the framework UI. Unwatching deactivates the generated rule. |
+| 2 | Billing lifecycle | Transactional Stripe event receipts, current-state reconciliation, renewals/payment failures/cancellation/plan changes, checkout reuse and hosted billing portal. Price IDs determine the plan. Expired trials cannot consume entitlements. Legacy canceled accounts can resubscribe. |
+| 3 | Lot ingestion | Source-linked lots with CPVs, suppliers, values, currencies and evidence; KHMDHS explicit lot links and TED XML parsing. Real eForms signed-tender/party/company references are resolved. Lot process links follow later assignment/merges. An official XML import CLI is included. |
+| 4 | Unit-price comparisons | Canonical line items, safe unit conversion, net unit-price calculation and a process-page comparison view. Comparison requires exact description/CPV/unit/currency/tax basis, at least three other processes, and one latest eligible contract per process. |
+| 5 | Native CRM | Tenant-specific HubSpot/Salesforce connections with encrypted credentials, optional OAuth refresh, unique external-ID upserts, retries and stage synchronization in both directions. Concurrent stage edits become explicit conflicts. Title/budget/due date flow outward. Settings and bid-workspace controls are included. |
+| 6 | Document retrieval/extraction | Page-cited chunks, optional embedding batches, hybrid ranking with lexical fallback, PDF-coordinate and delimited-text table candidates, and table-header-aware requirements. Re-extraction invalidates embeddings. Tables and retrieval methods are visible in the UI. |
+| 7 | Support workflow | Ticket conversations, agent assignment, private staff notes, status changes, escalation, resolve/reopen, stale-update protection and overdue-SLA escalation. Cross-tenant support requires a separate configured subject allowlist. |
+
+## Validation completed
+
+- Full Python unit/contract suite: **687 passed**, rerun on 30 November.
+- Selected PostgreSQL integration suite: **9 passed**, rerun on 30 November,
+  including seven feature scenarios plus the existing framework and opportunity
+  lifecycle regressions.
+  Coverage includes duplicate expiry alerts, billing redelivery and older-account
+  resubscription, lot process assignment, currency-isolated unit comparisons,
+  CRM round-trip/conflict/RLS behavior, semantic search scope and invalidation,
+  support private notes/stale updates, backfill and idempotent bulk XML import.
+- Desktop/mobile Playwright feature tests: **4 passed on 27 November**. These use mocked HTTP
+  responses and cover billing-portal navigation, support replies/resolution and
+  CRM connection setup/credential clearing.
+- Python lint and compilation passed on 30 November; `git diff --check` passed.
+- TypeScript, frontend lint and the final production build passed on 27 November after the last
+  UI adjustments. The final targeted Python rerun also passed: **27 tests**.
+- Compose YAML parsed and the new worker/API settings were checked. On 30 November,
+  container startup was not tested because Docker was unavailable. The development
+  Compose stack was built and started on 1 December, as described above; production
+  Compose startup has not been tested.
+- On 30 November, an ASGI check using the production host allowlist verified
+  `/health` accepts the public hostname, `api`, `localhost` and `127.0.0.1`, and
+  rejects an unexpected hostname. This is not a container/network startup test.
+
+The 30 November test harness applied the tracked migration runner to the isolated
+test database, passed all selected tests and stopped its PostgreSQL server on exit.
+No frontend code changed during this continuation, so the previous browser/build
+checks were not repeated.
+
+The browser run caught and fixed an initial-loading crash: Refine can supply an
+empty object before list data arrives, so CRM connections and support queue now
+guard with `Array.isArray`. A failing support test locator was corrected to use
+the accessible combobox role; all four browser tests subsequently passed.
+
+## Main files to review
+
+- `db/migrations/58_watch_notifications_billing.sql`
+- `db/migrations/59_lots_and_unit_prices.sql`
+- `db/migrations/60_native_crm.sql`
+- `db/migrations/61_document_hybrid_retrieval.sql`
+- `db/migrations/62_support_conversations.sql`
+- `db/migrations/63_email_delivery_receipts.sql` (1 December integration fixes, below)
+- `services/alerts/frameworks.py`, `services/product/billing.py`
+- `services/ingestion/line_items.py`, `services/ingestion/connectors/ted/bulk.py`
+- `services/analytics/unit_prices.py`, `services/bids/crm.py`
+- `services/documents/retrieval.py`, `services/documents/tables.py`
+- `services/product/maintenance.py`
+- `apps/api/routers/crm.py`, `apps/api/routers/support.py`, and the modified
+  commercial/framework/process/document-intelligence/bid routers.
+- `apps/web/src/components/crm-settings.tsx`, `support-inbox.tsx`, `lot-prices.tsx`,
+  and the corresponding modified existing components.
+- `tests/integration/test_platform_completion_db.py`
+- `tests/unit/test_billing_lifecycle.py`, `test_line_items.py`,
+  `test_native_crm_and_document_retrieval.py`
+- `apps/web/e2e/platform-completion.spec.ts`
+- `infra/docker/docker-compose.yml`: new `platform-maintenance` service and
+  provider environment variables. `pyproject.toml` now directly declares cryptography.
+- `infra/docker/docker-compose.production.yml`, `infra/docker/.env.production.example`:
+  production worker, redirect origin, host allowlist and provider settings.
+- `docs/runbooks/platform-features.md`, `release.md`, `local-dev.md`, `README.md`:
+  activation and resume instructions.
+
+## What remains before use in a real environment
+
+1. Review the combined worktree and prepare appropriate commits without dropping
+   pre-existing work. Nothing has been staged, committed, pushed or deployed.
+2. Apply migrations through 63 using the migration runner on the intended target
+   database, then deploy the updated API/web/maintenance worker together.
+3. Configure SMTP for opted-in email delivery; Stripe secrets, plan prices,
+   webhook events and hosted portal; the same persistent CRM encryption key on
+   API and worker; trusted support subject IDs; optional embedding settings.
+4. Connect real CRM accounts and provision their unique external-ID properties
+   and stage mappings. Salesforce needs a submission due date or the explicit
+   CRM close-date field. Connection setup currently accepts provider credentials;
+   it does not implement an OAuth authorization/consent redirect wizard.
+5. Backfill parsed historical line items and document chunks. Import official TED
+   XML for historical lot detail; flat Search API arrays cannot recover supplier
+   associations. Old PDF text can be chunked immediately; coordinate table
+   extraction requires reprocessing the original PDFs.
+6. Verify provider behavior in sandbox/staging accounts, especially Stripe portal
+   plan switches/payment failures and each organization's CRM stage IDs. Run the
+   container stack once Docker is available.
+7. If AWS is chosen later, update `infra/terraform/main.tf`: it currently has no
+   platform-maintenance task/schedule and does not inject the new native CRM
+   encryption, support allowlist or embedding settings. The Compose deployment
+   wiring has been updated; the Terraform runtime still needs corresponding changes.
+
+For v1, prioritize a connected local user journey (login/onboarding, search,
+process details/documents, bid workspace, alerts and support), then the fresh-data
+acceptance slice described in the release runbook. The existing mocked browser
+tests and selected database regressions do not replace these full-stack checks.
+
+Operational detail, exact environment variables, scope limitations and provider
+documentation are in [`docs/runbooks/platform-features.md`](docs/runbooks/platform-features.md).
+
+## Resume commands
+
+```bash
+cd /home/projects/llmdi/procintel
+git status --short
+git diff --stat
+
+# Unit/contract tests include local sockets and need sandbox permission if restricted.
+env -u DATABASE_URL .venv/bin/pytest tests/unit tests/contract -q --tb=short
+
+# Use only an isolated test database for integration tests.
+.venv/bin/pytest tests/integration/test_platform_completion_db.py \
+  tests/integration/test_framework_workflow_db.py \
+  tests/integration/test_opportunity_lifecycle_filters_db.py -q --tb=short
+
+cd apps/web
+npm run build
+PLAYWRIGHT_BASE_URL=http://127.0.0.1:3317 \
+PLAYWRIGHT_WEB_COMMAND='npm run dev -- --hostname 127.0.0.1 --port 3317' \
+npm run test:e2e -- e2e/platform-completion.spec.ts
+```
+
+Temporary PostgreSQL test tooling exists under `/tmp/procintel-review-pg/`.
+`bash /tmp/procintel-review-pg/run-tests.sh` starts PostgreSQL 16 on port 55438,
+applies migrations to `procintel_review_test`, runs the selected integration and
+full unit/contract suites, and stops PostgreSQL on exit. It requires local socket
+permission. The last run exited successfully and stopped the server. `/tmp` may
+not survive a restart; use another isolated PostgreSQL/PostGIS test database if needed.
+
+Production activation commands, **after choosing/configuring the intended environment**:
+
+```bash
+./db/run_migrations.sh
+python -m services.product.maintenance backfill --limit 500
+python -m services.product.maintenance run-forever --interval 300
+python -m services.ingestion.connectors.ted.bulk --xml notices.xml --raw-root ./raw
+```
+
+Repeat the bounded backfill until both returned counts are zero. The Compose
+maintenance service already runs the recurring worker, so a separate supervisor
+process is unnecessary when using that service.

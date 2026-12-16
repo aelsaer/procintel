@@ -1,9 +1,11 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useCustom } from "@refinedev/core";
 import {
   AlertTriangle,
+  BarChart3,
   CheckCircle2,
   Download,
   FileCheck2,
@@ -17,6 +19,7 @@ import {
 import {
   downloadApiFile,
   type BidReportResponse,
+  type BidWinnability,
 } from "@/lib/api";
 import { Badge, ErrorState, LoadingState, getErrorMessage } from "@/components/procurement-ui";
 import { formatAmount, formatDate } from "@/lib/format";
@@ -24,6 +27,70 @@ import { formatAmount, formatDate } from "@/lib/format";
 function text(record: Record<string, unknown>, key: string, fallback = "—") {
   const value = record[key];
   return typeof value === "string" || typeof value === "number" ? String(value) : fallback;
+}
+
+const WINNABILITY: Record<BidWinnability, { label: string; tone: "green" | "amber" | "red" | "neutral" }> = {
+  OPEN: { label: "Ανοιχτή αγορά", tone: "green" },
+  CONTESTED: { label: "Ανταγωνιστική αγορά", tone: "amber" },
+  LOCKED: { label: "Κλειστή αγορά", tone: "red" },
+  UNKNOWN: { label: "Ανεπαρκή στοιχεία", tone: "neutral" },
+};
+
+const SIGNAL_LABELS: Record<string, string> = {
+  "W-01": "Υφιστάμενος ανάδοχος",
+  "W-02": "Ανοιχτότητα αγοράς",
+  "W-03": "Νίκες νέων προμηθευτών",
+  "W-04": "Αριθμός προσφορών",
+  "W-06": "Πιθανοί ανταγωνιστές",
+  "B-01": "Συγκέντρωση φορέα",
+  "B-02": "Διαδικασίες του φορέα",
+  "B-03": "Ταχύτητα πληρωμής",
+  "B-05": "Ακυρώσεις διαγωνισμών",
+  "B-06": "Συνήθης προθεσμία φορέα",
+  "B-07": "Νέοι προμηθευτές στον φορέα",
+  "P-01": "Έκπτωση νικητών",
+  "T-01": "Προθεσμία υποβολής",
+};
+
+const REGIONAL: Record<string, { label: string; tone: "red" | "amber" | "neutral" }> = {
+  STRONG: { label: "Ισχυρή τοπική παρουσία", tone: "red" },
+  MODERATE: { label: "Μέτρια τοπική παρουσία", tone: "amber" },
+  WEAK: { label: "Ασθενής τοπική παρουσία", tone: "neutral" },
+  NONE: { label: "Χωρίς τοπική παρουσία", tone: "neutral" },
+};
+
+function websiteLink(value: unknown): { href: string; label: string } | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const raw = value.trim();
+  try {
+    const url = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
+    if (!["http:", "https:"].includes(url.protocol) || !url.hostname.includes(".")) return null;
+    return { href: url.toString(), label: url.hostname.replace(/^www\./, "") };
+  } catch {
+    return null;
+  }
+}
+
+/** What the web says about a rival (W-06): verified own site, certifications, press. */
+function rivalWebBadges(rival: Record<string, unknown>) {
+  const certifications = Array.isArray(rival.certifications) ? (rival.certifications as unknown[]).map(String) : [];
+  const media = rival.media && typeof rival.media === "object" ? (rival.media as Record<string, unknown>) : {};
+  const mentions = Number(media.mentions ?? 0);
+  const disputes = Number(media.disputes ?? 0);
+  const badges: Array<{ key: string; label: string; tone: "green" | "blue" | "red" | "neutral"; title?: string }> = [];
+  if (rival.website_verified) badges.push({ key: "site", label: "επιβεβαιωμένος ιστότοπος", tone: "green" });
+  if (certifications.length) {
+    const shown = certifications.slice(0, 2).join(", ");
+    badges.push({
+      key: "certs",
+      label: certifications.length > 2 ? `${shown} +${certifications.length - 2}` : shown,
+      tone: "blue",
+      title: certifications.join(", "),
+    });
+  }
+  if (disputes > 0) badges.push({ key: "disputes", label: `${disputes} ${disputes === 1 ? "διαφορά" : "διαφορές"} στον Τύπο`, tone: "red" });
+  if (mentions > 0) badges.push({ key: "media", label: `${mentions} ${mentions === 1 ? "αναφορά" : "αναφορές"} στον Τύπο`, tone: "neutral" });
+  return badges;
 }
 
 function recommendationTone(value: BidReportResponse["recommendation"]) {
@@ -100,6 +167,79 @@ export function BidReportPanel({
               <section className="bid-report-rationale">
                 {data.recommendation_reasons.map((reason) => <p key={reason}><ShieldCheck size={15} />{reason}</p>)}
               </section>
+
+              {data.bid_signals && (
+                <section className="bid-report-signals" aria-labelledby="bid-report-signals-title">
+                  <header>
+                    <BarChart3 size={16} />
+                    <h3 id="bid-report-signals-title">Μπορώ να κερδίσω;</h3>
+                    <Badge tone={WINNABILITY[data.bid_signals.winnability].tone}>
+                      {WINNABILITY[data.bid_signals.winnability].label}
+                    </Badge>
+                  </header>
+                  <p className="bid-report-signals-scope">
+                    Ομάδα σύγκρισης{" "}
+                    {data.bid_signals.group_cpv ? (
+                      <Link href={data.bid_signals.group_nuts
+                        ? `/markets/${data.bid_signals.group_cpv}?nuts=${data.bid_signals.group_nuts}`
+                        : `/markets/${data.bid_signals.group_cpv}`}>
+                        {data.bid_signals.group}
+                      </Link>
+                    ) : data.bid_signals.group} · {data.bid_signals.group_size} αναθέσεις
+                    από {formatDate(data.bid_signals.period_from)} έως {formatDate(data.bid_signals.as_of)} ·
+                    ιστορικό {data.bid_signals.history_months} μηνών
+                  </p>
+                  <ul>
+                    {data.bid_signals.signals.map((signal) => {
+                      const rivals = signal.code === "W-06" && Array.isArray(signal.value.competitors)
+                        ? (signal.value.competitors as Array<Record<string, unknown>>)
+                        : null;
+                      return (
+                        <li key={signal.code} className={signal.status === "COMPUTABLE" ? undefined : "is-insufficient"}>
+                          <span>{SIGNAL_LABELS[signal.code] ?? signal.code}</span>
+                          {rivals ? (
+                            <div>
+                              <p>Συχνότεροι νικητές συγκρίσιμων διαγωνισμών (όχι επιβεβαιωμένοι προσφέροντες):</p>
+                              <ol className="bid-report-rivals">
+                                {rivals.map((rival) => {
+                                  const regional = REGIONAL[String(rival.regional_rating)];
+                                  const site = websiteLink(rival.website);
+                                  const reasons = Array.isArray(rival.regional_reasons)
+                                    ? (rival.regional_reasons as unknown[]).map(String)
+                                    : [];
+                                  return (
+                                    <li key={String(rival.supplier_id)}>
+                                      <strong>
+                                        <Link href={`/companies/${encodeURIComponent(String(rival.supplier_id))}`}>
+                                          {String(rival.supplier_name)}
+                                        </Link>
+                                      </strong>
+                                      <small>
+                                        {String(rival.wins)} νίκες · τελευταία {formatDate(String(rival.last_win))}
+                                      </small>
+                                      {regional ? <Badge tone={regional.tone}>{regional.label}</Badge> : null}
+                                      {rival.won_at_buyer ? <Badge tone="amber">έχει κερδίσει εδώ</Badge> : null}
+                                      {site ? <a href={site.href} target="_blank" rel="noreferrer nofollow">{site.label}</a> : null}
+                                      {rivalWebBadges(rival).map((badge) => (
+                                        <span key={badge.key} title={badge.title}>
+                                          <Badge tone={badge.tone}>{badge.label}</Badge>
+                                        </span>
+                                      ))}
+                                      {reasons.length ? <small className="bid-report-rival-why">{reasons.join(" · ")}</small> : null}
+                                    </li>
+                                  );
+                                })}
+                              </ol>
+                            </div>
+                          ) : (
+                            <p>{signal.explanation}</p>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+              )}
 
               <section className="bid-report-fit" aria-label="Παράγοντες καταλληλότητας">
                 {Object.entries(data.fit).map(([key, value]) => (

@@ -25,13 +25,21 @@ export function activeKeywords(scope: BusinessScope): string[] {
   return unique(scope.keywords.length ? scope.keywords : [scope.keyword]);
 }
 
+export function taxonomyMatchMode(scope: BusinessScope): "ANY" | "KEYWORD_REQUIRED" {
+  const cpvPrefixes = activeCpvPrefixes(scope).map((value) => value.split("-", 1)[0]);
+  const keywords = activeKeywords(scope);
+  return keywords.length && cpvPrefixes.some((value) => value.length < 8)
+    ? "KEYWORD_REQUIRED"
+    : "ANY";
+}
+
 export function businessScopeQuery(scope: BusinessScope): Record<string, string | number> {
   const cpvPrefixes = activeCpvPrefixes(scope);
   const keywords = activeKeywords(scope);
   return {
     ...(cpvPrefixes.length ? { cpv_prefixes: cpvPrefixes.join(",") } : {}),
     ...(keywords.length ? { keywords: keywords.join(",") } : {}),
-    ...(keywords.length ? { taxonomy_match: "KEYWORD_REQUIRED" } : {}),
+    ...(keywords.length || cpvPrefixes.length ? { taxonomy_match: taxonomyMatchMode(scope) } : {}),
     ...(scope.nutsCode.trim() ? { nuts_code: scope.nutsCode.trim().toUpperCase() } : {}),
     ...(scope.municipality.trim() ? { municipality: scope.municipality.trim() } : {}),
     ...(Number(scope.amountMin) > 0 ? { amount_min: Number(scope.amountMin) } : {}),

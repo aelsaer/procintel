@@ -40,6 +40,8 @@ from .routers import (
     companies,
     competitors,
     commercial,
+    crm,
+    support,
     contracts,
     decision_makers,
     document_intelligence,
@@ -51,6 +53,7 @@ from .routers import (
     fetch_requests,
     frameworks,
     intelligence,
+    markets,
     onboarding,
     processes,
     proposals,
@@ -323,6 +326,7 @@ app.include_router(workspace.router)
 app.include_router(evidence.router)
 app.include_router(entity_review.router)
 app.include_router(intelligence.router)
+app.include_router(markets.router)
 app.include_router(onboarding.router)
 app.include_router(exports.router)
 app.include_router(analytics.router)
@@ -332,6 +336,8 @@ app.include_router(decision_makers.router)
 app.include_router(frameworks.router)
 app.include_router(proposals.router)
 app.include_router(commercial.router)
+app.include_router(crm.router)
+app.include_router(support.router)
 app.include_router(document_tools.router)
 app.include_router(europe.router)
 

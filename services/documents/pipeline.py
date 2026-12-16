@@ -247,6 +247,7 @@ async def process_document(
                 text=page_text,
                 extraction_method=extraction_method,
                 ocr_mean_confidence=ocr_mean_confidence,
+                tables=page_content.tables if extraction_method == 'TEXT_LAYER' else [],
             )
         )
 

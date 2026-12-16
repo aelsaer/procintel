@@ -255,3 +255,39 @@ async def test_privileged_role_accepts_verified_mfa_method(rsa_keypair, jwks_bod
     finally:
         await verifier.aclose()
     assert user.mfa_verified is True
+
+
+@respx.mock
+async def test_jwks_refresh_skips_unusable_keys_and_is_rate_limited(rsa_keypair, jwks_body):
+    ec_key = {"kty": "EC", "kid": "ec-key", "crv": "P-256", "x": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
+              "y": "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0", "use": "sig"}
+    enc_key = {**jwks_body["keys"][0], "kid": "enc-key", "use": "enc"}
+    route = respx.get(JWKS_URL).mock(return_value=httpx.Response(
+        200, json={"keys": [ec_key, enc_key, *jwks_body["keys"]]}))
+    now = [1000.0]
+    verifier = JwtVerifier(_config(), clock=lambda: now[0])
+    try:
+        assert (await verifier.verify(_make_token(rsa_keypair))).subject
+        for _ in range(5):
+            with pytest.raises(JwtVerificationError):
+                await verifier.verify(_make_token(rsa_keypair, headers_override={"kid": "made-up"}))
+        assert route.call_count == 1  # unknown key IDs do not hammer the provider
+        assert "enc-key" not in verifier._keys_by_kid and "ec-key" not in verifier._keys_by_kid
+    finally:
+        await verifier.aclose()
+
+
+@respx.mock
+async def test_keys_removed_by_the_provider_stop_working_after_the_cache_expires(rsa_keypair, jwks_body):
+    responses = [httpx.Response(200, json=jwks_body),
+                 httpx.Response(200, json={"keys": [{**jwks_body["keys"][0], "kid": "rotated"}]})]
+    respx.get(JWKS_URL).mock(side_effect=responses)
+    now = [1000.0]
+    verifier = JwtVerifier(_config(), clock=lambda: now[0])
+    try:
+        await verifier.verify(_make_token(rsa_keypair))
+        now[0] += 3601
+        with pytest.raises(JwtVerificationError):
+            await verifier.verify(_make_token(rsa_keypair))
+    finally:
+        await verifier.aclose()

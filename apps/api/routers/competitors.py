@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncConnection
-from services.search_index.lexical import query_concept_pattern
+from services.search_index.lexical import query_concept_pattern, taxonomy_cpv_patterns
 
 from ..db import get_conn
 from ..queries import parse_uuid_or_422
@@ -233,15 +233,17 @@ async def discover_competitors(
     reference_id = await _entity_id_for_afm(conn, reference_afm)
     active_cpv_prefixes = _query_values(cpv_prefix, cpv_prefixes, max_length=8)
     active_keywords = _query_values(keyword, keywords)
-    cpv_likes = [f"{value.split('-', 1)[0]}%" for value in active_cpv_prefixes]
     keyword_patterns = [
         pattern
         for value in active_keywords
         if (pattern := query_concept_pattern(value)) is not None
     ]
     taxonomy_match_mode = str(taxonomy_match or "ANY").upper()
-    if taxonomy_match_mode == "KEYWORD_REQUIRED" and keyword_patterns:
-        cpv_likes = []
+    cpv_likes = taxonomy_cpv_patterns(
+        active_cpv_prefixes,
+        match_mode=taxonomy_match_mode,
+        has_keywords=bool(keyword_patterns),
+    )
     taxonomy_match_all = taxonomy_match_mode in {"ALL", "CPV_AND_KEYWORD"}
     municipality_like = f"%{municipality.strip()}%" if municipality and municipality.strip() else None
     rows = (
@@ -281,6 +283,64 @@ async def discover_competitors(
                             AND issue.severity IN ('ERROR', 'BLOCKING')
                             AND issue.status <> 'RESOLVED'
                       )
+                ), cpv_processes AS MATERIALIZED (
+                    SELECT DISTINCT scope_act.process_id
+                    FROM act_cpv_codes scope_code
+                    JOIN procurement_acts scope_act ON scope_act.id = scope_code.act_id
+                    JOIN source_records scope_source ON scope_source.id = scope_act.source_record_id
+                    WHERE CAST(:has_cpv_filter AS BOOLEAN)
+                      AND scope_code.cpv_code LIKE ANY(CAST(:cpv_likes AS TEXT[]))
+                      AND scope_act.process_id IS NOT NULL
+                      AND scope_act.is_current = TRUE
+                      AND NOT (
+                          scope_source.source_system = 'KHMDHS'
+                          AND scope_source.resource_type = 'adamChain'
+                          AND scope_act.title IS NULL
+                          AND scope_act.amount_net IS NULL
+                          AND scope_act.amount_gross IS NULL
+                          AND scope_act.publication_date IS NULL
+                          AND scope_act.submission_date IS NULL
+                          AND scope_act.decision_date IS NULL
+                          AND scope_act.start_date IS NULL
+                          AND scope_act.end_date IS NULL
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM data_quality_issues issue
+                          WHERE issue.object_id = scope_act.id
+                            AND LOWER(COALESCE(issue.object_type, '')) IN ('procurement_act', 'procurement_acts')
+                            AND issue.severity IN ('ERROR', 'BLOCKING')
+                            AND issue.status <> 'RESOLVED'
+                      )
+                ), keyword_processes AS MATERIALIZED (
+                    SELECT DISTINCT scope_act.process_id
+                    FROM procurement_acts scope_act
+                    JOIN source_records scope_source ON scope_source.id = scope_act.source_record_id
+                    WHERE CAST(:has_keyword_filter AS BOOLEAN)
+                      AND procintel_normalize_lexical(scope_act.title)
+                          ~* ANY(CAST(:keyword_patterns AS TEXT[]))
+                      AND scope_act.process_id IS NOT NULL
+                      AND scope_act.is_current = TRUE
+                      AND NOT (
+                          scope_source.source_system = 'KHMDHS'
+                          AND scope_source.resource_type = 'adamChain'
+                          AND scope_act.title IS NULL
+                          AND scope_act.amount_net IS NULL
+                          AND scope_act.amount_gross IS NULL
+                          AND scope_act.publication_date IS NULL
+                          AND scope_act.submission_date IS NULL
+                          AND scope_act.decision_date IS NULL
+                          AND scope_act.start_date IS NULL
+                          AND scope_act.end_date IS NULL
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM data_quality_issues issue
+                          WHERE issue.object_id = scope_act.id
+                            AND LOWER(COALESCE(issue.object_type, '')) IN ('procurement_act', 'procurement_acts')
+                            AND issue.severity IN ('ERROR', 'BLOCKING')
+                            AND issue.status <> 'RESOLVED'
+                      )
                 ), competitive_processes AS (
                     SELECT DISTINCT process_id
                     FROM eligible_award_facts
@@ -293,49 +353,42 @@ async def discover_competitors(
                     FROM competitive_processes competitive
                     JOIN procurement_processes p ON p.id = competitive.process_id
                     WHERE (
-                        NOT CAST(:has_act_scope_filter AS BOOLEAN)
-                        OR EXISTS (
-                        SELECT 1
-                        FROM procurement_acts scope_act
-                        JOIN source_records scope_source ON scope_source.id = scope_act.source_record_id
-                        WHERE scope_act.process_id = p.id
-                          AND scope_act.is_current = TRUE
-                          AND NOT (
-                              scope_source.source_system = 'KHMDHS'
-                              AND scope_source.resource_type = 'adamChain'
-                              AND scope_act.title IS NULL
-                              AND scope_act.amount_net IS NULL
-                              AND scope_act.amount_gross IS NULL
-                              AND scope_act.publication_date IS NULL
-                              AND scope_act.submission_date IS NULL
-                              AND scope_act.decision_date IS NULL
-                              AND scope_act.start_date IS NULL
-                              AND scope_act.end_date IS NULL
-                          )
-                          AND NOT EXISTS (
-                              SELECT 1
-                              FROM data_quality_issues issue
-                              WHERE issue.object_id = scope_act.id
-                                AND LOWER(COALESCE(issue.object_type, '')) IN ('procurement_act', 'procurement_acts')
-                                AND issue.severity IN ('ERROR', 'BLOCKING')
-                                AND issue.status <> 'RESOLVED'
-                          )
-                          AND (CAST(:date_from AS DATE) IS NULL OR COALESCE(scope_act.decision_date, scope_act.publication_date, scope_act.submission_date) >= CAST(:date_from AS DATE))
-                          AND (CAST(:date_to AS DATE) IS NULL OR COALESCE(scope_act.decision_date, scope_act.publication_date, scope_act.submission_date) <= CAST(:date_to AS DATE))
-                          AND (
-                              CAST(:amount_min AS NUMERIC) IS NULL
-                              OR COALESCE(scope_act.amount_gross, scope_act.amount_net, p.estimated_value, p.awarded_value, 0) >= CAST(:amount_min AS NUMERIC)
-                          )
-                          AND (
-                              NOT CAST(:has_taxonomy_filter AS BOOLEAN)
-                              OR procintel_taxonomy_match(
-                                  scope_act.id,
-                                  scope_act.title,
-                                  CAST(:cpv_likes AS TEXT[]),
-                                  CAST(:keyword_patterns AS TEXT[]),
-                                  CAST(:taxonomy_match_all AS BOOLEAN)
-                              )
-                          )
+                        NOT CAST(:has_taxonomy_filter AS BOOLEAN)
+                        OR (
+                            CAST(:taxonomy_match_all AS BOOLEAN)
+                            AND (
+                                NOT CAST(:has_cpv_filter AS BOOLEAN)
+                                OR EXISTS (
+                                    SELECT 1 FROM cpv_processes matched
+                                    WHERE matched.process_id = p.id
+                                )
+                            )
+                            AND (
+                                NOT CAST(:has_keyword_filter AS BOOLEAN)
+                                OR EXISTS (
+                                    SELECT 1 FROM keyword_processes matched
+                                    WHERE matched.process_id = p.id
+                                )
+                            )
+                        )
+                        OR (
+                            NOT CAST(:taxonomy_match_all AS BOOLEAN)
+                            AND (
+                                (
+                                    CAST(:has_cpv_filter AS BOOLEAN)
+                                    AND EXISTS (
+                                        SELECT 1 FROM cpv_processes matched
+                                        WHERE matched.process_id = p.id
+                                    )
+                                )
+                                OR (
+                                    CAST(:has_keyword_filter AS BOOLEAN)
+                                    AND EXISTS (
+                                        SELECT 1 FROM keyword_processes matched
+                                        WHERE matched.process_id = p.id
+                                    )
+                                )
+                            )
                         )
                     )
                       AND (
@@ -368,6 +421,12 @@ async def discover_competitors(
                         a.event_date
                     FROM eligible_award_facts a
                     JOIN scoped_processes sp ON sp.process_id = a.process_id
+                    WHERE (CAST(:date_from AS DATE) IS NULL OR a.event_date >= CAST(:date_from AS DATE))
+                      AND (CAST(:date_to AS DATE) IS NULL OR a.event_date <= CAST(:date_to AS DATE))
+                      AND (
+                          CAST(:amount_min AS NUMERIC) IS NULL
+                          OR COALESCE(a.amount, 0) >= CAST(:amount_min AS NUMERIC)
+                      )
                     ORDER BY a.process_id, a.entity_id, a.act_id
                 ), participation_facts AS (
                     SELECT DISTINCT
@@ -380,6 +439,24 @@ async def discover_competitors(
                     JOIN scoped_processes sp ON sp.process_id = pp.process_id
                     LEFT JOIN procurement_acts a ON a.id = pp.act_id
                     WHERE pp.entity_id IS NOT NULL
+                      AND (
+                          CAST(:date_from AS DATE) IS NULL
+                          OR COALESCE(
+                              a.decision_date,
+                              a.publication_date,
+                              a.submission_date,
+                              pp.observed_at::DATE
+                          ) >= CAST(:date_from AS DATE)
+                      )
+                      AND (
+                          CAST(:date_to AS DATE) IS NULL
+                          OR COALESCE(
+                              a.decision_date,
+                              a.publication_date,
+                              a.submission_date,
+                              pp.observed_at::DATE
+                          ) <= CAST(:date_to AS DATE)
+                      )
                 ), company_exposure AS (
                     SELECT process_id, entity_id, buyer_entity_id, event_date FROM award_facts
                     UNION
@@ -481,8 +558,9 @@ async def discover_competitors(
                 "date_from": date_from,
                 "date_to": date_to,
                 "amount_min": amount_min,
-                "has_act_scope_filter": bool(date_from or date_to or amount_min is not None or cpv_likes or keyword_patterns),
                 "has_taxonomy_filter": bool(cpv_likes or keyword_patterns),
+                "has_cpv_filter": bool(cpv_likes),
+                "has_keyword_filter": bool(keyword_patterns),
                 "keyword_patterns": keyword_patterns,
                 "taxonomy_match_all": taxonomy_match_all,
                 "cpv_likes": cpv_likes,

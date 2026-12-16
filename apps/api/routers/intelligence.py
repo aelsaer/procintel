@@ -36,6 +36,7 @@ from services.search_index.lexical import (
     query_concept_pattern,
     query_prefilter,
     query_token_patterns,
+    taxonomy_cpv_patterns,
 )
 from services.product.entitlements import EntitlementLimitExceeded, consume_entitlement
 
@@ -207,24 +208,6 @@ def _mart_cpv_likes(cpv_prefix: str | None, cpv_prefixes: str | None) -> list[st
     return [f"{value[:4]}%" for value in dict.fromkeys(values)]
 
 
-def _scope_cpv_likes(cpv_prefix: str | None, cpv_prefixes: str | None) -> list[str]:
-    values = [
-        value.strip().split("-", 1)[0][:8]
-        for value in [cpv_prefix or "", *(cpv_prefixes or "").split(",")]
-        if value.strip()
-    ]
-    return [f"{value}%" for value in dict.fromkeys(values)]
-
-
-def _scope_keyword_likes(keyword: str | None, keywords: str | None) -> list[str]:
-    values = [
-        value.strip()
-        for value in [keyword or "", *(keywords or "").split(",")]
-        if value.strip()
-    ]
-    return [f"%{value}%" for value in dict.fromkeys(values)]
-
-
 def _act_workspace_filter_sql(alias: str) -> str:
     return f"""
       AND (
@@ -329,13 +312,41 @@ async def tenant_opportunities(
         WITH act_summary AS (
             SELECT a.process_id,
                    MAX(a.amount_gross) AS amount,
-                   MAX(a.submission_deadline) AS deadline,
+                   MAX(process_deadline.submission_deadline) AS deadline,
                    MAX(COALESCE(a.publication_date, a.submission_date, a.decision_date)) AS last_event_date
             FROM procurement_acts a
+            LEFT JOIN LATERAL (
+                SELECT MAX(deadline_act.submission_deadline) AS submission_deadline
+                FROM procurement_acts deadline_act
+                WHERE deadline_act.process_id = a.process_id
+                  AND deadline_act.is_current = TRUE
+                  AND deadline_act.act_type IN ('REQUEST', 'APPROVED_REQUEST', 'NOTICE')
+                  AND procintel_act_is_analytics_eligible(deadline_act.id)
+            ) process_deadline ON TRUE
             WHERE a.is_current = TRUE
               AND procintel_act_is_analytics_eligible(a.id)
-              AND a.act_type IN ('REQUEST', 'NOTICE')
+              AND a.act_type IN ('REQUEST', 'APPROVED_REQUEST', 'NOTICE')
               AND a.process_id IS NOT NULL
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM procurement_acts completed
+                  WHERE completed.process_id = a.process_id
+                    AND completed.is_current = TRUE
+                    AND completed.act_type IN ('AWARD', 'CONTRACT', 'PAYMENT')
+                    AND procintel_act_is_analytics_eligible(completed.id)
+                    AND (
+                        COALESCE(
+                            completed.decision_date,
+                            completed.publication_date,
+                            completed.submission_date
+                        ) <= CURRENT_DATE
+                        OR COALESCE(
+                            completed.decision_date,
+                            completed.publication_date,
+                            completed.submission_date
+                        ) IS NULL
+                    )
+              )
               AND (
                   CAST(:date_from AS DATE) IS NULL
                   OR COALESCE(a.publication_date, a.submission_date, a.decision_date) >= CAST(:date_from AS DATE)
@@ -369,6 +380,8 @@ async def tenant_opportunities(
                   )
               )
             GROUP BY a.process_id
+            HAVING MAX(process_deadline.submission_deadline) IS NULL
+                OR MAX(process_deadline.submission_deadline) >= CURRENT_TIMESTAMP
         ),
         candidate AS (
             SELECT pp.id AS process_id, pp.title, pp.buyer_entity_id,
@@ -447,7 +460,15 @@ async def tenant_opportunities(
         ) cpvs ON TRUE
         LEFT JOIN LATERAL (
             SELECT ARRAY_REMOVE(
-                ARRAY_AGG(DISTINCT COALESCE(loc.municipality_name, loc.place_text, loc.region_name)),
+                ARRAY_AGG(DISTINCT COALESCE(
+                    loc.municipality_name,
+                    loc.regional_unit_name,
+                    loc.region_name,
+                    CASE
+                        WHEN COALESCE(loc.extraction_method, '') NOT LIKE 'POSTAL_%'
+                        THEN loc.place_text
+                    END
+                )),
                 NULL
             ) AS locations
             FROM procurement_acts a
@@ -1415,7 +1436,11 @@ async def relationship_explorer(
     limit: int = Query(default=250, ge=1, le=1000),
     conn: AsyncConnection = Depends(get_conn),
 ) -> RelationshipResponse:
-    cpv_likes = _scope_cpv_likes(cpv_prefix, cpv_prefixes)
+    cpv_values = [
+        value.strip()
+        for value in [cpv_prefix or "", *(cpv_prefixes or "").split(",")]
+        if value.strip()
+    ]
     keyword_values = [
         value.strip()
         for value in [keyword or "", *(keywords or "").split(",")]
@@ -1427,8 +1452,11 @@ async def relationship_explorer(
         if (pattern := query_concept_pattern(value)) is not None
     ]
     taxonomy_match_mode = str(taxonomy_match or "ANY").upper()
-    if taxonomy_match_mode == "KEYWORD_REQUIRED" and keyword_patterns:
-        cpv_likes = []
+    cpv_likes = taxonomy_cpv_patterns(
+        cpv_values,
+        match_mode=taxonomy_match_mode,
+        has_keywords=bool(keyword_patterns),
+    )
     taxonomy_match_all = taxonomy_match_mode in {"ALL", "CPV_AND_KEYWORD"}
     rows = (await conn.execute(sa.text(
         """
@@ -1661,9 +1689,11 @@ async def analytics_assistant(
         if value.strip() and (pattern := query_concept_pattern(value)) is not None
     ]
     taxonomy_match_mode = str(body.taxonomy_match or "ANY").upper()
-    cpv_likes = [f"{value}%" for value in cpv_prefixes]
-    if taxonomy_match_mode == "KEYWORD_REQUIRED" and keyword_patterns:
-        cpv_likes = []
+    cpv_likes = taxonomy_cpv_patterns(
+        cpv_prefixes,
+        match_mode=taxonomy_match_mode,
+        has_keywords=bool(keyword_patterns),
+    )
     params = {
         "cpv_likes": cpv_likes,
         "keyword_patterns": keyword_patterns,
@@ -1677,7 +1707,13 @@ async def analytics_assistant(
     if any(term in normalized for term in ("χάρτ", "περιοχ", "δήμ", "δημ", "γεωγραφ")):
         rows = (await conn.execute(sa.text(
             """
-            SELECT COALESCE(l.municipality_name,l.place_text,l.region_name,l.nuts_code) AS label,
+            SELECT COALESCE(
+                       l.municipality_name,
+                       l.regional_unit_name,
+                       l.region_name,
+                       CASE WHEN COALESCE(l.extraction_method, '') NOT LIKE 'POSTAL_%' THEN l.place_text END,
+                       l.nuts_code
+                   ) AS label,
                    ST_Y(ST_Centroid(ST_Collect(l.geom))) AS latitude,
                    ST_X(ST_Centroid(ST_Collect(l.geom))) AS longitude,
                    COUNT(DISTINCT a.id) AS act_count, SUM(a.amount_net) AS value
@@ -1700,7 +1736,13 @@ async def analytics_assistant(
                   OR l.place_text ILIKE CAST(:municipality_like AS text)
               )
               AND (CAST(:amount_min AS numeric) IS NULL OR COALESCE(a.amount_gross,a.amount_net,0) >= CAST(:amount_min AS numeric))
-            GROUP BY COALESCE(l.municipality_name,l.place_text,l.region_name,l.nuts_code)
+            GROUP BY COALESCE(
+                l.municipality_name,
+                l.regional_unit_name,
+                l.region_name,
+                CASE WHEN COALESCE(l.extraction_method, '') NOT LIKE 'POSTAL_%' THEN l.place_text END,
+                l.nuts_code
+            )
             ORDER BY act_count DESC LIMIT 25
             """
         ), params)).mappings().all()

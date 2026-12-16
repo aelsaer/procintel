@@ -45,6 +45,29 @@ def derive_recommendation(
     return recommendation, confidence, reasons
 
 
+def apply_winnability(
+    recommendation: str,
+    reasons: list[str],
+    *,
+    winnability: str | None,
+    winnability_reasons: list[str],
+) -> tuple[str, list[str]]:
+    """Fold the market base rates into the recommendation.
+
+    A locked market (a long-standing incumbent, few newcomer wins, one dominant
+    supplier) turns a BID into CONDITIONAL, so the SME does not spend money on
+    a tender that historically goes to the same company. The reasons always
+    say which numbers decided it."""
+    reasons = list(reasons)
+    if winnability == "LOCKED":
+        if recommendation == "BID":
+            recommendation = "CONDITIONAL"
+        reasons.insert(0, "Χαμηλές πιθανότητες για νέο προμηθευτή. " + " ".join(winnability_reasons))
+    elif winnability in {"OPEN", "CONTESTED"}:
+        reasons.extend(winnability_reasons)
+    return recommendation, reasons
+
+
 def recommended_actions(
     *,
     recommendation: str,
@@ -162,6 +185,15 @@ def _report_lines(report: dict[str, Any]) -> list[str]:
         "DECISION RATIONALE",
     ]
     lines.extend(f"- {item}" for item in report.get("recommendation_reasons") or [])
+    signals = report.get("bid_signals") or {}
+    if signals:
+        lines.extend([
+            "",
+            f"CAN I WIN? {report.get('winnability') or '-'} "
+            f"({signals.get('group', '-')}, {signals.get('group_size', 0)} comparable awards "
+            f"since {signals.get('period_from', '-')})",
+        ])
+        lines.extend(f"- {signal['code']}: {signal['explanation']}" for signal in signals.get("signals") or [])
     for heading, key in (
         ("RISKS AND BLOCKERS", "risks"),
         ("MANDATORY REQUIREMENTS", "mandatory_requirements"),

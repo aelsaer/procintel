@@ -98,3 +98,36 @@ async def test_5xx_is_retried_then_raises_on_exhaustion():
             await client.check_vat(country_code="DE", vat_number="123456789")
     finally:
         await client.aclose()
+
+
+def _fault(code: str) -> str:
+    return ('<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><soap:Fault>'
+            f'<faultcode>soap:Server</faultcode><faultstring>{code}</faultstring></soap:Fault></soap:Body></soap:Envelope>')
+
+
+@respx.mock
+async def test_invalid_input_fault_is_not_retried_and_does_not_open_the_circuit():
+    route = respx.post(f"{BASE_URL}/checkVatService").mock(return_value=httpx.Response(500, text=_fault("INVALID_INPUT")))
+    client = ViesClient(_config(max_retry_attempts=3))
+    try:
+        for _ in range(6):  # more than the circuit breaker threshold
+            response = await client.check_vat(country_code="DE", vat_number="??")
+            assert (response.valid, response.fault) == (None, "INVALID_INPUT")
+        assert route.call_count == 6
+    finally:
+        await client.aclose()
+
+
+@respx.mock
+async def test_temporary_fault_is_retried_and_vat_number_is_escaped():
+    route = respx.post(f"{BASE_URL}/checkVatService").mock(side_effect=[
+        httpx.Response(500, text=_fault("MS_MAX_CONCURRENT_REQ")),
+        httpx.Response(200, text=VALID_RESPONSE_XML),
+    ])
+    client = ViesClient(_config(max_retry_attempts=3))
+    try:
+        response = await client.check_vat(country_code="DE", vat_number="1<2&3")
+        assert response.valid is True
+        assert b"1&lt;2&amp;3" in route.calls[0].request.content
+    finally:
+        await client.aclose()

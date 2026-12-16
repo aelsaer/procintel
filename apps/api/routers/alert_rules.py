@@ -21,6 +21,7 @@ from packages.domain.tables import (
     webhook_deliveries,
 )
 from packages.network_safety import validate_public_http_url
+from services.alerts.email_delivery import is_valid_email_address
 
 from ..auth import get_current_user, require_role
 from ..db import get_tenant_scoped_conn
@@ -140,7 +141,7 @@ async def _validate(body: AlertRuleCreateRequest) -> None:
     for target in body.targets:
         if target.channel_type not in _CHANNELS - {"IN_APP"}:
             raise HTTPException(status_code=422, detail=f"Invalid target channel: {target.channel_type}")
-        if target.channel_type == "EMAIL" and "@" not in target.target:
+        if target.channel_type == "EMAIL" and not is_valid_email_address(target.target):
             raise HTTPException(status_code=422, detail="Invalid email delivery target")
         if target.channel_type in {"WEBHOOK", "TEAMS", "SLACK"}:
             try:

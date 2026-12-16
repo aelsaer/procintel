@@ -8,7 +8,9 @@
 entry, systemd timer, or Kubernetes CronJob invokes. `run-daily` waits for
 one configured local wall-clock time and runs the full ingestion and
 maintenance cycle once per day. `run-forever` remains available for
-deployments that prefer frequent due-job polling.
+deployments that prefer frequent due-job polling; it never runs the web
+intelligence step (competitor websites, media, ΓΕΜΗ filings), which
+`run-once` and `run-daily` run last unless `--no-web-intel` is given.
 """
 
 from __future__ import annotations
@@ -35,6 +37,11 @@ from services.competitors.participation import backfill_winner_participations
 from services.data_quality.service import run_data_quality_checks
 from services.data_quality.completeness import persist_source_completeness_snapshots
 from services.bids.reminders import deliver_due_reminders
+from services.bids.crm import sync_due_crm
+from services.documents.retrieval import embed_pending_chunks
+from services.alerts.frameworks import evaluate_framework_watches
+from services.alerts.digests import process_due_digests
+from services.alerts.factory import build_delivery_channel
 from services.exports.generate import cleanup_expired_exports
 from services.geospatial.config import GeocoderConfig
 from services.geospatial.service import run_pending_jobs
@@ -61,6 +68,7 @@ from services.intelligence.eu_benchmarking import (
 from services.product.document_tools import evaluate_all_phrase_monitors
 from services.search_index.catalog import reindex_catalogs
 from services.search_index.config import OpenSearchConfig
+from services.web_intel.daily import DailyWebIntelBudgets, run_daily_web_intel
 from services.workers.durable import run_durable_worker
 from packages.tenancy import all_tenant_ids, tenant_session
 
@@ -152,6 +160,8 @@ async def _run_once(
     geospatial_max_jobs: int = 12000,
     scoring_lookback_days: int = 120,
     logical_timezone: str = DEFAULT_DAILY_TIMEZONE,
+    *,
+    with_web_intel: bool = False,
 ) -> None:
     jobs, skip_reasons = default_jobs(raw_root=raw_root)
     for reason in skip_reasons:
@@ -490,16 +500,25 @@ async def _run_once(
 
             if with_webhook_retries:
                 try:
+                    async with httpx.AsyncClient(timeout=30.0) as embedding_client:
+                        print(f'document embeddings: {await embed_pending_chunks(conn, embedding_client)}')
+                except Exception as exc:  # noqa: BLE001
+                    await conn.rollback()
+                    print(f'document embeddings: FAILED -> {type(exc).__name__}')
+                try:
                     retried = 0
                     reminder_counts: dict[str, int] = {}
                     async with httpx.AsyncClient(timeout=10.0) as client:
+                        print(f"framework alerts: {await evaluate_framework_watches(conn)}")
                         for tenant_id in await all_tenant_ids(conn):
                             async with tenant_session(conn, tenant_id):
                                 retried += await retry_pending_deliveries(conn, client)
+                                await process_due_digests(conn, delivery_channel=build_delivery_channel(client))
                         # This service performs its own RLS-aware tenant sweep.
                         # Running it inside the loop above repeats all work once
                         # for every tenant and can overcount failed deliveries.
                         reminder_counts = await deliver_due_reminders(conn, client)
+                        print(f'CRM synchronization: {await sync_due_crm(conn, client)}')
                     print(f"webhook delivery retries: processed={retried}")
                     print(f"bid reminders: {reminder_counts}")
                 except Exception as exc:  # noqa: BLE001 - report without hiding the completed ingestion
@@ -515,6 +534,14 @@ async def _run_once(
             except Exception as exc:  # noqa: BLE001 - maintenance must not hide completed ingestion
                 await conn.rollback()
                 print(f"expired exports: FAILED -> {type(exc).__name__}: {exc}")
+
+        # Last, so slow public websites never hold up alerts and delivery;
+        # after the marts, because the companies come from process_rollups.
+        if with_web_intel:
+            try:
+                await run_daily_web_intel(engine, DailyWebIntelBudgets.from_env())
+            except Exception as exc:  # noqa: BLE001 - keep the cycle's outcome
+                print(f"web intel: FAILED -> {type(exc).__name__}: {exc}")
     finally:
         await engine.dispose()
 
@@ -554,6 +581,7 @@ async def _run_daily(
     scoring_lookback_days: int,
     run_immediately: bool,
     max_sleep_seconds: float,
+    with_web_intel: bool = True,
 ) -> None:
     if run_immediately:
         await _run_once(
@@ -568,6 +596,7 @@ async def _run_daily(
             geospatial_max_jobs,
             scoring_lookback_days,
             str(schedule.timezone),
+            with_web_intel=with_web_intel,
         )
 
     while True:
@@ -592,6 +621,7 @@ async def _run_daily(
                 geospatial_max_jobs,
                 scoring_lookback_days,
                 str(schedule.timezone),
+                with_web_intel=with_web_intel,
             )
         except Exception as exc:  # noqa: BLE001 - keep the unattended scheduler alive for the next day
             print(f"daily ingestion cycle: FAILED -> {type(exc).__name__}: {exc}")
@@ -618,6 +648,11 @@ def main() -> None:
             "--no-opportunity-scoring",
             action="store_true",
             help="skip recomputing tenant-relative opportunity scores",
+        )
+        sub.add_argument(
+            "--no-web-intel",
+            action="store_true",
+            help="skip the competitor website, media and ΓΕΜΗ filings step (run-once and run-daily)",
         )
         sub.add_argument(
             "--geospatial-max-jobs",
@@ -696,6 +731,7 @@ def main() -> None:
                 args.geospatial_max_jobs,
                 args.scoring_lookback_days,
                 args.timezone,
+                with_web_intel=not args.no_web_intel,
             )
         )
     elif args.command == "run-daily":
@@ -714,6 +750,7 @@ def main() -> None:
                 args.scoring_lookback_days,
                 args.run_immediately,
                 args.max_sleep_seconds,
+                not args.no_web_intel,
             )
         )
     elif args.command == "run-forever":

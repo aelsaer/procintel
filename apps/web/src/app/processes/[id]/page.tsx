@@ -25,6 +25,7 @@ import { ProcessDocumentTools } from "@/components/process-document-tools";
 import { DocumentIntelligence } from "@/components/document-intelligence";
 import { PublicationSources, TenderSummarySection } from "@/components/tender-publication";
 import { BidReportPanel } from "@/components/bid-report-panel";
+import { LotPrices } from "@/components/lot-prices";
 
 function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
@@ -344,6 +345,7 @@ export default function ProcessPage({ params }: { params: Promise<{ id: string }
           <EmptyState title="Δεν υπάρχουν ανάδοχοι" />
         )}
       </Section>
+      <LotPrices processId={process.process_id} />
       <div className="two-column">
         <Section title="Γεωγραφία"><LocationList locations={process.locations} /></Section>
         <Section title="Κάλυψη εμπλουτισμού"><EnrichmentCoverage process={process} /></Section>

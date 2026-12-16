@@ -8,7 +8,7 @@ from decimal import Decimal
 from typing import Any
 
 import sqlalchemy as sa
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -22,6 +22,7 @@ from packages.domain.tables import (
     procurement_processes,
 )
 from services.analytics.profile_classification import CpvCatalogEntry, ClassifiedTerm, classify_business_description
+from services.analytics.scoring_worker import process_scoring_job_by_tenant
 
 from ..auth import get_current_user, require_role
 from ..db import get_tenant_scoped_conn
@@ -273,6 +274,7 @@ async def list_relevance_feedback(
 @router.put("/relevance-feedback", response_model=RelevanceFeedbackResponse)
 async def set_relevance_feedback(
     body: RelevanceFeedbackRequest,
+    background_tasks: BackgroundTasks,
     conn: AsyncConnection = Depends(get_tenant_scoped_conn),
     user: AuthenticatedUser = Depends(require_role(*_WRITE_ROLES)),
 ) -> RelevanceFeedbackResponse:
@@ -346,6 +348,7 @@ async def set_relevance_feedback(
         )
     )
     await conn.commit()
+    background_tasks.add_task(process_scoring_job_by_tenant, tenant_id)
     return RelevanceFeedbackResponse(
         id=str(row.id),
         process_id=str(row.process_id),
@@ -358,6 +361,7 @@ async def set_relevance_feedback(
 @router.delete("/relevance-feedback/{process_id}", status_code=204)
 async def delete_relevance_feedback(
     process_id: uuid.UUID,
+    background_tasks: BackgroundTasks,
     conn: AsyncConnection = Depends(get_tenant_scoped_conn),
     user: AuthenticatedUser = Depends(require_role(*_WRITE_ROLES)),
 ) -> None:
@@ -387,11 +391,13 @@ async def delete_relevance_feedback(
         )
     )
     await conn.commit()
+    background_tasks.add_task(process_scoring_job_by_tenant, tenant_id)
 
 
 @router.put("", response_model=BusinessProfileResponse)
 async def update_business_profile(
     body: BusinessProfileUpdate,
+    background_tasks: BackgroundTasks,
     conn: AsyncConnection = Depends(get_tenant_scoped_conn),
     user: AuthenticatedUser = Depends(require_role(*_WRITE_ROLES)),
 ) -> BusinessProfileResponse:
@@ -463,4 +469,5 @@ async def update_business_profile(
     )
     response = await _serialize(conn, actual_profile_id)
     await conn.commit()
+    background_tasks.add_task(process_scoring_job_by_tenant, tenant_id)
     return response

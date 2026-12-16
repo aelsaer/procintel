@@ -9,6 +9,7 @@ ceiling. This client targets 210/min by default via `KhmdhsConnectorConfig`.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import date
 from typing import Literal
@@ -42,6 +43,24 @@ class KhmdhsAdamChainResponse:
     body: dict[str, list[str]]
     raw_body: bytes
     http_status: int
+
+
+# ΚΗΜΔΗΣ answers a search with no matches with HTTP 404 and a body such as
+# {"message": "No notices found for the given criteria", "status": 404}
+# (seen for the current day on 2 December 2026: records appear the next day).
+# That is an empty result, not an error. Any other 404 still raises.
+_NO_RESULTS_MESSAGE = re.compile(r"^No \w+ found for the given criteria", re.IGNORECASE)
+
+
+def _is_no_results(response: httpx.Response) -> bool:
+    if response.status_code != 404:
+        return False
+    try:
+        body = response.json()
+    except ValueError:
+        return False
+    message = body.get("message") if isinstance(body, dict) else None
+    return isinstance(message, str) and _NO_RESULTS_MESSAGE.match(message) is not None
 
 
 class KhmdhsClient:
@@ -112,6 +131,14 @@ class KhmdhsClient:
             raise
         self._circuit_breaker.record_success()
 
+        if _is_no_results(response):
+            return KhmdhsResourcePage(
+                resource=resource,
+                records=[],
+                is_last_page=True,
+                raw_body=response.content,
+                http_status=response.status_code,
+            )
         response.raise_for_status()  # non-retryable 4xx surfaces as a real error
         body = response.json()
         if not isinstance(body, dict):

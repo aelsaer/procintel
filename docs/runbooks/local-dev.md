@@ -33,10 +33,13 @@ pip install -e ".[dev]"
 
 ```bash
 pytest tests/unit tests/contract        # no DB / no live API needed
-DATABASE_URL=$DATABASE_URL pytest tests/integration   # real end-to-end check
+DATABASE_URL=postgresql://procintel:procintel@localhost:5432/procintel_test_local \
+  pytest tests/integration   # isolated, mutating end-to-end check
 ```
 
-`tests/integration` is skipped automatically if `DATABASE_URL` isn't set.
+`tests/integration` is skipped automatically if `DATABASE_URL` isn't set and
+refuses a database whose name does not contain `test`. Create/migrate a
+disposable test database first; never point this suite at the serving database.
 
 ## 5. Run a backfill
 
@@ -179,10 +182,10 @@ exercises the real `tesseract` CLI (skipped automatically if it's not on
 `PATH`) — English only, since Greek tessdata isn't assumed to be installed.
 
 An existing local checkout needs `pip install -e ".[dev]"` re-run to pick
-up `pypdfium2`/`pillow` (new `pyproject.toml` dependencies), and on an
-**already-migrated** database, apply the new migration directly —
-`psql $DATABASE_URL -f db/migrations/13_document_pages.sql` — rather than
-re-running `./db/run_migrations.sh` wholesale.
+up `pypdfium2`/`pillow` (new `pyproject.toml` dependencies). Run
+`./db/run_migrations.sh` for both new and existing databases: the tracked runner
+applies only missing migrations. See [platform feature activation](platform-features.md)
+for the recurring worker and backfilling historical extracted text.
 
 ## 10. Ingestion scheduling, mart refresh, and webhook retries
 

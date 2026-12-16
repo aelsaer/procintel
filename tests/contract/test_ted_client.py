@@ -11,6 +11,7 @@ import respx
 from packages.source_clients.retry import TransientServerError
 from services.ingestion.connectors.ted.client import TED_SEARCH_FIELDS, TedClient
 from services.ingestion.connectors.ted.config import TedConnectorConfig
+from services.ingestion.connectors.ted.normalize import normalize_ted_notice
 
 FIXTURE_PATH = Path(__file__).resolve().parents[1] / "fixtures" / "ted" / "notice_sample.json"
 SAMPLE_NOTICE = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
@@ -85,6 +86,44 @@ async def test_iteration_token_drives_cursor_pagination():
     assert "page" not in request_body
     assert page.iteration_next_token == "next-page-token"
     assert page.is_last_page is False
+
+
+@pytest.mark.parametrize(("evidence", "agreement_type"), [
+    ({"framework-agreement-lot": ["fa-w-rc"]}, "FRAMEWORK_AGREEMENT"),
+    ({"framework-agreement-part": ["fa-wo-rc"]}, "FRAMEWORK_AGREEMENT"),
+    ({"framework-agreement-lot": ["none", "fa-mix"]}, "FRAMEWORK_AGREEMENT"),
+    ({"framework-agreement-lot": ["none"]}, "STANDARD"),
+    ({"contract-framework-agreement": [True]}, "CALL_OFF"),
+    ({"framework-agreement-lot": ["fa-w-rc"], "contract-framework-agreement": ["true"]}, "CALL_OFF"),
+    ({"framework-agreement-lot": ["fa-w-rc"], "contract-framework-agreement": [False]}, "FRAMEWORK_AGREEMENT"),
+    ({"contract-framework-agreement": ["false"]}, "STANDARD"),
+])
+@respx.mock
+async def test_search_returns_requested_framework_evidence_to_normalizer(evidence, agreement_type):
+    # Model the provider's projection: unrequested fields are never returned.
+    notice = {
+        "publication-number": "123456-2025",
+        "notice-title": {"eng": ["Public transport services"]},
+        **evidence,
+    }
+
+    def respond(request):
+        fields = json.loads(request.content)["fields"]
+        return httpx.Response(200, json={
+            "notices": [{key: value for key, value in notice.items() if key in fields}],
+        })
+
+    respx.post(f"{BASE_URL}/v3/notices/search").mock(side_effect=respond)
+    client = TedClient(_config())
+    try:
+        page = await client.search_notices(
+            country="GR", date_from=date(2025, 1, 1), date_to=date(2025, 1, 30),
+        )
+    finally:
+        await client.aclose()
+
+    normalized = normalize_ted_notice(page.notices[0], ted_notice_id="123456-2025")
+    assert normalized.agreement_type == agreement_type
 
 
 @respx.mock

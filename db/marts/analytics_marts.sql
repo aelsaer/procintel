@@ -14,6 +14,7 @@
 -- Migration 22 creates the corrected date/CPV-dependent views for upgrades of
 -- existing databases. Fresh installs load migrations before this canonical
 -- mart file, so replace those views here before defining the complete set.
+DROP MATERIALIZED VIEW IF EXISTS process_rollups;
 DROP MATERIALIZED VIEW IF EXISTS renewal_signals;
 DROP MATERIALIZED VIEW IF EXISTS cycle_time_metrics;
 DROP MATERIALIZED VIEW IF EXISTS payment_execution;
@@ -433,3 +434,164 @@ BEGIN
     END IF;
 END
 $$;
+
+-- ---------------------------------------------------------------------------
+-- process_rollups: one row per procurement process with the facts every
+-- bid-intelligence signal needs (backlog DATA-04). Values are net of VAT.
+-- Dates are ΚΗΜΔΗΣ registration dates (submissionDate) unless named
+-- otherwise. Merged processes and placeholder acts are excluded.
+-- ---------------------------------------------------------------------------
+CREATE MATERIALIZED VIEW process_rollups AS
+WITH eligible AS (
+    SELECT a.id, a.process_id, a.act_type, a.publication_date, a.submission_date,
+           a.submission_deadline, a.amount_net, a.procedure_type, a.source_details
+    FROM procurement_acts a
+    WHERE a.is_current = TRUE
+      AND a.process_id IS NOT NULL
+      AND procintel_act_is_analytics_eligible(a.id)
+),
+type_rank AS (
+    SELECT e.*,
+           CASE e.act_type WHEN 'NOTICE' THEN 1 WHEN 'REQUEST' THEN 2 WHEN 'AWARD' THEN 3
+                           WHEN 'CONTRACT' THEN 4 ELSE 5 END AS priority
+    FROM eligible e
+),
+primary_cpv AS (
+    SELECT DISTINCT ON (t.process_id) t.process_id, acpv.cpv_code
+    FROM type_rank t
+    JOIN act_cpv_codes acpv ON acpv.act_id = t.id
+    ORDER BY t.process_id, t.priority, acpv.is_primary DESC, acpv.cpv_code
+),
+cpv_sets AS (
+    SELECT t.process_id, array_agg(DISTINCT acpv.cpv_code ORDER BY acpv.cpv_code) AS cpv_codes
+    FROM type_rank t
+    JOIN act_cpv_codes acpv ON acpv.act_id = t.id
+    GROUP BY t.process_id
+),
+winners AS (
+    SELECT t.process_id, array_agg(DISTINCT ap.entity_id) AS supplier_entity_ids
+    FROM type_rank t
+    JOIN act_parties ap ON ap.act_id = t.id AND ap.party_role IN ('SUPPLIER', 'CONTRACTOR')
+    WHERE t.act_type IN ('AWARD', 'CONTRACT')
+    GROUP BY t.process_id
+),
+-- Money per winner: each valued award (or contract, when a process has no
+-- valued award) is credited to its supplier only when it names exactly one.
+-- Consortium and multi-member value stays unallocated.
+valued_acts AS (
+    SELECT t.process_id, t.id, t.act_type, t.amount_net,
+           count(DISTINCT ap.entity_id) AS supplier_rows,
+           (array_agg(DISTINCT ap.entity_id))[1] AS only_supplier
+    FROM type_rank t
+    JOIN act_parties ap ON ap.act_id = t.id AND ap.party_role IN ('SUPPLIER', 'CONTRACTOR')
+    WHERE t.act_type IN ('AWARD', 'CONTRACT') AND t.amount_net > 0
+    GROUP BY t.process_id, t.id, t.act_type, t.amount_net
+),
+value_basis AS (
+    SELECT v.* FROM valued_acts v
+    WHERE v.act_type = 'AWARD'
+       OR NOT EXISTS (SELECT 1 FROM valued_acts w WHERE w.process_id = v.process_id AND w.act_type = 'AWARD')
+),
+allocations AS (
+    SELECT process_id,
+           sum(amount_net) AS valued_total_net,
+           array_agg(only_supplier ORDER BY id) FILTER (WHERE supplier_rows = 1) AS allocated_supplier_ids,
+           array_agg(amount_net ORDER BY id) FILTER (WHERE supplier_rows = 1) AS allocated_values_net
+    FROM value_basis
+    GROUP BY process_id
+),
+place AS (
+    SELECT DISTINCT ON (t.process_id) t.process_id, l.nuts_code
+    FROM type_rank t
+    JOIN act_locations l ON l.act_id = t.id
+    WHERE l.nuts_code IS NOT NULL
+    ORDER BY t.process_id, t.priority, length(l.nuts_code) DESC, l.nuts_code
+),
+facts AS (
+    SELECT
+        t.process_id,
+        count(*) FILTER (WHERE t.act_type = 'REQUEST') AS request_count,
+        count(*) FILTER (WHERE t.act_type = 'NOTICE') AS notice_count,
+        count(*) FILTER (WHERE t.act_type = 'AWARD') AS award_count,
+        count(*) FILTER (WHERE t.act_type = 'CONTRACT') AS contract_count,
+        count(*) FILTER (WHERE t.act_type = 'PAYMENT') AS payment_count,
+        min(t.publication_date) FILTER (WHERE t.act_type = 'NOTICE') AS notice_published_on,
+        -- The current deadline after any postponement notices.
+        max(t.submission_deadline) FILTER (WHERE t.act_type = 'NOTICE') AS submission_deadline,
+        -- The original window, from the first notice that has both dates.
+        (array_agg(
+            (t.submission_deadline AT TIME ZONE 'Europe/Athens')::DATE - t.publication_date
+            ORDER BY t.publication_date, t.id
+        ) FILTER (
+            WHERE t.act_type = 'NOTICE' AND t.publication_date IS NOT NULL AND t.submission_deadline IS NOT NULL
+        ))[1] AS first_notice_window_days,
+        (array_agg(t.amount_net ORDER BY t.priority, t.submission_date NULLS LAST)
+            FILTER (WHERE t.act_type IN ('NOTICE', 'REQUEST') AND t.amount_net IS NOT NULL))[1] AS estimated_value_net,
+        sum(t.amount_net) FILTER (WHERE t.act_type = 'AWARD') AS awarded_value_net,
+        (array_agg(t.amount_net ORDER BY t.submission_date NULLS LAST)
+            FILTER (WHERE t.act_type = 'CONTRACT' AND t.amount_net IS NOT NULL))[1] AS first_contract_value_net,
+        sum(t.amount_net) FILTER (WHERE t.act_type = 'PAYMENT') AS paid_value_net,
+        max(CASE WHEN (t.source_details->>'max_bids_submitted') ~ '^[0-9]+$'
+                 THEN (t.source_details->>'max_bids_submitted')::INTEGER END)
+            FILTER (WHERE t.act_type = 'CONTRACT') AS max_bids_submitted,
+        -- Cancellation is known only for records processed with the field.
+        bool_or(t.source_details ? 'cancelled')
+            FILTER (WHERE t.act_type IN ('NOTICE', 'REQUEST')) AS cancellation_known,
+        bool_or(t.source_details->>'cancelled' = 'true')
+            FILTER (WHERE t.act_type IN ('NOTICE', 'REQUEST')) AS cancelled,
+        min(t.submission_date) FILTER (WHERE t.act_type = 'AWARD') AS first_award_on,
+        min(t.submission_date) FILTER (WHERE t.act_type = 'CONTRACT') AS first_contract_on,
+        min(t.submission_date) FILTER (WHERE t.act_type = 'PAYMENT') AS first_payment_on,
+        max(t.submission_date) FILTER (WHERE t.act_type = 'PAYMENT') AS last_payment_on,
+        (array_agg(t.procedure_type ORDER BY t.priority)
+            FILTER (WHERE t.procedure_type IS NOT NULL))[1] AS procedure_type
+    FROM type_rank t
+    GROUP BY t.process_id
+)
+SELECT
+    p.id AS process_id,
+    p.buyer_entity_id,
+    pc.cpv_code AS primary_cpv_code,
+    LEFT(pc.cpv_code, 4) AS cpv_prefix_4,
+    cs.cpv_codes,
+    pl.nuts_code,
+    f.procedure_type,
+    COALESCE(f.cancellation_known, FALSE) AS cancellation_known,
+    COALESCE(f.cancelled, FALSE) AS cancelled,
+    f.notice_published_on,
+    f.submission_deadline,
+    CASE WHEN f.first_notice_window_days >= 0 THEN f.first_notice_window_days END AS submission_window_days,
+    f.estimated_value_net,
+    f.awarded_value_net,
+    f.first_contract_value_net,
+    f.paid_value_net,
+    CASE WHEN f.estimated_value_net > 0 AND f.awarded_value_net > 0
+         THEN ROUND((f.estimated_value_net - f.awarded_value_net) / f.estimated_value_net, 4) END
+        AS award_discount_ratio,
+    w.supplier_entity_ids,
+    COALESCE(cardinality(w.supplier_entity_ids), 0) AS supplier_count,
+    al.valued_total_net,
+    al.allocated_supplier_ids,
+    al.allocated_values_net,
+    f.max_bids_submitted,
+    f.first_award_on,
+    f.first_contract_on,
+    f.first_payment_on,
+    f.last_payment_on,
+    CASE WHEN f.first_contract_on IS NOT NULL AND f.first_payment_on >= f.first_contract_on
+         THEN f.first_payment_on - f.first_contract_on END AS days_contract_to_first_payment,
+    f.request_count, f.notice_count, f.award_count, f.contract_count, f.payment_count,
+    now() AS refreshed_at
+FROM procurement_processes p
+JOIN facts f ON f.process_id = p.id
+LEFT JOIN primary_cpv pc ON pc.process_id = p.id
+LEFT JOIN cpv_sets cs ON cs.process_id = p.id
+LEFT JOIN winners w ON w.process_id = p.id
+LEFT JOIN place pl ON pl.process_id = p.id
+LEFT JOIN allocations al ON al.process_id = p.id
+WHERE p.record_status IS DISTINCT FROM 'MERGED';
+
+CREATE UNIQUE INDEX ux_process_rollups_process ON process_rollups (process_id);
+CREATE INDEX ix_process_rollups_market ON process_rollups (cpv_prefix_4, nuts_code);
+CREATE INDEX ix_process_rollups_buyer ON process_rollups (buyer_entity_id, cpv_prefix_4);
+GRANT SELECT ON process_rollups TO procintel_app;

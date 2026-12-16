@@ -55,7 +55,9 @@ services:
       OIDC_ISSUER_URL: ${OIDC_ISSUER_URL:?set OIDC_ISSUER_URL}
       OIDC_AUDIENCE: ${OIDC_AUDIENCE:?set OIDC_AUDIENCE}
       CORS_ORIGINS: https://${PROCINTEL_HOSTNAME:?set PROCINTEL_HOSTNAME}
-      TRUSTED_HOSTS: ${PROCINTEL_HOSTNAME}
+      # The web proxy calls api:8000; readiness probes use localhost.
+      TRUSTED_HOSTS: ${PROCINTEL_HOSTNAME},api,localhost,127.0.0.1
+      PROCINTEL_WEB_ORIGIN: https://${PROCINTEL_HOSTNAME:?set PROCINTEL_HOSTNAME}
       OPENSEARCH_URL: ${OPENSEARCH_URL:-}
       OPENSEARCH_USERNAME: ${OPENSEARCH_USERNAME:-}
       OPENSEARCH_PASSWORD: ${OPENSEARCH_PASSWORD:-}
@@ -149,6 +151,24 @@ services:
     volumes:
       - raw_data:/var/lib/procintel/raw
       - export_data:/var/lib/procintel/exports
+    networks: [private]
+
+  platform-maintenance:
+    build:
+      context: ../..
+      dockerfile: infra/docker/Dockerfile.scheduler
+    init: true
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    command: ["python", "-m", "services.product.maintenance", "run-forever", "--interval", "${PLATFORM_MAINTENANCE_INTERVAL_SECONDS:-300}", "--limit", "${PLATFORM_MAINTENANCE_BATCH_SIZE:-100}"]
+    env_file:
+      - path: .env.production
+        required: false
+    environment:
+      DATABASE_URL: postgresql://procintel_app:${APP_DB_PASSWORD:?set APP_DB_PASSWORD}@postgres:5432/${POSTGRES_DB:-procintel}
+      PROCINTEL_ENV: production
     networks: [private]
 
   clamav:

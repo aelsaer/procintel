@@ -9,7 +9,6 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from apps.api.main import app
 from packages.domain.tables import procurement_processes
-from services.exports.generate import process_export_job_by_id
 
 
 DATABASE_URL = os.environ.get("DATABASE_URL")
@@ -125,9 +124,6 @@ async def test_tenant_product_workflows_end_to_end(monkeypatch, tmp_path):
         })
         assert export.status_code == 202
         export_id = export.json()["id"]
-        pending = next(job for job in (await client.get("/v1/exports")).json() if job["id"] == export_id)
-        assert pending["status"] == "PENDING"
-        await process_export_job_by_id(uuid.UUID(export_id), tenant_id)
         jobs = (await client.get("/v1/exports")).json()
         completed = next(job for job in jobs if job["id"] == export_id)
         assert completed["status"] == "SUCCEEDED"

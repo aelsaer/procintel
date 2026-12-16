@@ -235,7 +235,7 @@ export function OnboardingExperience({ onFinished }: { onFinished: () => void })
                 <textarea
                   value={description}
                   onChange={(event) => setDescription(event.target.value)}
-                  placeholder="Παρέχουμε υπηρεσίες γεωπληροφορικής, ανάπτυξη GIS εφαρμογών και χαρτογραφικές μελέτες για δημόσιους φορείς."
+                  placeholder="Περιγράψτε συγκεκριμένα προϊόντα, υπηρεσίες, έργα και κλάδους στους οποίους δραστηριοποιείται η επιχείρηση."
                   required
                   minLength={12}
                 />

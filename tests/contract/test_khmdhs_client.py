@@ -161,3 +161,38 @@ async def test_exhausted_retries_raise_and_open_the_circuit():
             await client.fetch_contract_page(page=0, date_from=date(2025, 1, 1), date_to=date(2025, 1, 30))
     finally:
         await client.aclose()
+
+
+@respx.mock
+async def test_no_results_404_is_an_empty_last_page():
+    respx.post(f"{BASE_URL}/khmdhs-opendata/notice", params={"page": 0}).mock(
+        return_value=httpx.Response(
+            404, json={"message": "No notices found for the given criteria", "status": 404}
+        )
+    )
+
+    client = KhmdhsClient(_config())
+    try:
+        page = await client.fetch_resource_page(
+            resource="notice", page=0, date_from=date(2026, 12, 2), date_to=date(2026, 12, 2)
+        )
+    finally:
+        await client.aclose()
+
+    assert page.records == [] and page.is_last_page is True
+
+
+@respx.mock
+async def test_other_404_still_raises():
+    respx.post(f"{BASE_URL}/khmdhs-opendata/notice", params={"page": 0}).mock(
+        return_value=httpx.Response(404, text="<html>Not Found</html>")
+    )
+
+    client = KhmdhsClient(_config())
+    try:
+        with pytest.raises(httpx.HTTPStatusError):
+            await client.fetch_resource_page(
+                resource="notice", page=0, date_from=date(2026, 12, 2), date_to=date(2026, 12, 2)
+            )
+    finally:
+        await client.aclose()

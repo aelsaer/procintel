@@ -14,8 +14,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from packages.auth.jwt_verifier import AuthenticatedUser
+from services.analytics.bid_signals import compute_bid_signals
 from services.intelligence.tender_brief import links_for_display_identifier
 from services.product.bid_report import (
+    apply_winnability,
     derive_recommendation,
     recommended_actions,
     render_bid_report_pdf,
@@ -52,6 +54,8 @@ class BidReportResponse(BaseModel):
     evidence: list[dict[str, Any]] = Field(default_factory=list)
     next_actions: list[dict[str, str]] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
+    winnability: str | None = None
+    bid_signals: dict[str, Any] | None = None
 
 
 async def _build_report(
@@ -320,6 +324,14 @@ async def _build_report(
         mandatory_blockers=len(hard_blockers),
         deadline_passed=deadline_passed,
     )
+    signals = await compute_bid_signals(conn, process_id)
+    if signals is not None:
+        recommendation, recommendation_reasons = apply_winnability(
+            recommendation,
+            recommendation_reasons,
+            winnability=signals.winnability,
+            winnability_reasons=signals.winnability_reasons,
+        )
     fit = {
         "cpv": float(core["cpv_fit"]),
         "buyer": float(core["buyer_fit"]),
@@ -351,6 +363,12 @@ async def _build_report(
         }
         for requirement in missing_requirements
     )
+    if signals is not None:
+        risks.extend(
+            {"code": "SHORT_SUBMISSION_WINDOW", "severity": "WARNING", "label": signal.explanation}
+            for signal in signals.signals
+            if signal.code == "T-01" and signal.value.get("unusually_short")
+        )
     if not evidence:
         risks.append(
             {
@@ -421,6 +439,8 @@ async def _build_report(
         evidence=evidence,
         next_actions=next_actions,
         limitations=limitations,
+        winnability=signals.winnability if signals is not None else None,
+        bid_signals=signals.as_dict() if signals is not None else None,
     )
 
 

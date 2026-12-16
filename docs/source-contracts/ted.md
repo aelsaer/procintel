@@ -34,6 +34,17 @@ Raw XML/JSON, TED notice ID, publication number, eForms version, notice type,
 buyer, supplier, CPV, lots, estimated/awarded value, procedure, dates,
 country + NUTS, related notices.
 
+Framework classification requests `framework-agreement-lot` and
+`framework-agreement-part` (BT-765), plus `contract-framework-agreement`
+(BT-768), using the [official search field names](https://docs.ted.europa.eu/ODS/latest/reuse/field-list.html).
+The [BT-765 codes](https://docs.ted.europa.eu/eforms/1.12/reference/code-lists/framework-agreement.html)
+`fa-mix`, `fa-w-rc`, and `fa-wo-rc` identify framework agreements; `none`
+does not. BT-768 `true` identifies a call-off and takes precedence over
+framework-parent evidence, consistent with the
+[TED clarification](https://op.europa.eu/en/web/ted-eforms/minutes_q2_20_june_2024).
+Retained payloads without these fields need to be fetched again to recover
+structured classification; parser version `ted-normalize-v3` records this change.
+
 ## Linkage to ΚΗΜΔΗΣ (§21.3), in order
 
 1. Exact TED notice ID.

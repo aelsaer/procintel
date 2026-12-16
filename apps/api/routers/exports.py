@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from typing import Any, Literal
 
 import sqlalchemy as sa
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from packages.auth.jwt_verifier import AuthenticatedUser
 from packages.domain.tables import audit_log, export_jobs
 from packages.object_storage import configured_object_store
+from services.exports.generate import process_export_job_by_id
 from services.product.entitlements import EntitlementLimitExceeded, consume_entitlement
 
 from ..auth import get_current_user, require_role
@@ -78,6 +79,7 @@ async def list_exports(
 @router.post("", response_model=ExportJobResponse, status_code=202)
 async def create_export(
     body: ExportCreateRequest,
+    background_tasks: BackgroundTasks,
     conn: AsyncConnection = Depends(get_tenant_scoped_conn),
     user: AuthenticatedUser = Depends(require_role(*_EXPORT_ROLES)),
 ) -> ExportJobResponse:
@@ -110,12 +112,14 @@ async def create_export(
     ))
     row = (await conn.execute(sa.select(export_jobs).where(export_jobs.c.id == job_id))).one()
     await conn.commit()
+    background_tasks.add_task(process_export_job_by_id, job_id, tenant_uuid(user))
     return _job(row)
 
 
 @router.post("/{job_id}/retry", response_model=ExportJobResponse, status_code=202)
 async def retry_export(
     job_id: str,
+    background_tasks: BackgroundTasks,
     conn: AsyncConnection = Depends(get_tenant_scoped_conn),
     user: AuthenticatedUser = Depends(require_role(*_EXPORT_ROLES)),
 ) -> ExportJobResponse:
@@ -127,6 +131,7 @@ async def retry_export(
     if row is None:
         raise HTTPException(status_code=409, detail="Only failed exports can be retried")
     await conn.commit()
+    background_tasks.add_task(process_export_job_by_id, target, tenant_uuid(user))
     return _job(row)
 
 

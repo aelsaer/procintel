@@ -253,6 +253,169 @@ export interface BidReportResponse {
   evidence: Array<Record<string, unknown>>;
   next_actions: Array<{ type: string; priority: string; label: string }>;
   limitations: string[];
+  winnability: BidWinnability | null;
+  bid_signals: BidSignals | null;
+}
+
+export type BidWinnability = "OPEN" | "CONTESTED" | "LOCKED" | "UNKNOWN";
+
+export interface BidSignal {
+  code: string;
+  status: "COMPUTABLE" | "INSUFFICIENT_DATA";
+  explanation: string;
+  sample: number;
+  value: Record<string, unknown>;
+}
+
+export interface BidSignals {
+  process_id: string;
+  as_of: string;
+  group: string;
+  period_from: string;
+  group_size: number;
+  winnability: BidWinnability;
+  winnability_reasons: string[];
+  signals: BidSignal[];
+  history_months: number;
+  group_cpv: string | null;
+  group_nuts: string | null;
+}
+
+export type WebsiteVerification = "AFM_ON_SITE" | "REGISTRY_DECLARED" | "NAME_ON_SITE" | "UNVERIFIED";
+export type WebsiteStatus =
+  | "PENDING"
+  | "OK"
+  | "ROBOTS_DISALLOWED"
+  | "UNREACHABLE"
+  | "NOT_HTML"
+  | "BLOCKED_ADDRESS"
+  | "ERROR";
+export type WebFactType = "CERTIFICATION" | "OFFICE" | "REFERENCE" | "SERVICE" | "SOCIAL_PROFILE";
+export type MediaCategory = "AWARD" | "PROJECT" | "DISPUTE" | "CORPORATE" | "OTHER";
+export type FilingKind = "FINANCIAL_STATEMENTS" | "BOARD" | "CAPITAL" | "STATUTES" | "OTHER";
+
+/** GET /v1/companies/{id}/web-intel — what the company's own site, the press and ΓΕΜΗ say. */
+export interface CompanyWebIntel {
+  company_id: string;
+  website: {
+    url: string;
+    final_url: string | null;
+    discovered_from: "GEMI_WEBSITE" | "GEMI_EMAIL_DOMAIN" | "MANUAL";
+    verification: WebsiteVerification;
+    verified: boolean;
+    status: WebsiteStatus;
+    pages_crawled: number;
+    last_crawled_at: string | null;
+  } | null;
+  facts: Partial<Record<WebFactType, Array<{
+    fact_type: WebFactType;
+    value: string;
+    postal_code: string | null;
+    nuts_code: string | null;
+    evidence_url: string;
+    evidence_quote: string | null;
+    related_entity_id: string | null;
+    related_name: string | null;
+    last_seen_at: string;
+  }>>>;
+  media: Array<{
+    url: string;
+    title: string;
+    source_domain: string;
+    scope: string;
+    published_at: string | null;
+    category: MediaCategory;
+    snippet: string | null;
+    matched_name: string;
+    confidence: number | string;
+  }>;
+  media_total: number;
+  filings: Array<{
+    reference: string;
+    kind: FilingKind;
+    fiscal_year: number | null;
+    subject: string | null;
+    summary: string | null;
+    decided_on: string | null;
+    registered_on: string | null;
+    document_url: string | null;
+  }>;
+  financial_years: number[];
+}
+
+export interface CpvMarketLeader {
+  supplier_id: string;
+  supplier_name: string | null;
+  wins: number;
+  wins_share_pct: number;
+  value: number | string;
+  value_share_pct: number;
+  buyers: number;
+  regions: string[];
+  last_win: string;
+  base_nuts: string | null;
+  website: string | null;
+}
+
+export interface CpvMarketResponse {
+  cpv_prefix: string;
+  cpv_label: string | null;
+  nuts: string | null;
+  as_of: string;
+  period_from: string;
+  history_months: number;
+  min_history_months: number;
+  summary: {
+    awards: number;
+    value: number | string;
+    allocated_value: number | string;
+    unallocated_value: number | string;
+    unallocated_pct: number;
+    buyers: number;
+    winners: number;
+    hhi_value: number | null;
+    hhi_count: number;
+    median_award_value: number | null;
+    newcomer_rate_pct: number | null;
+    non_competitive_share_pct: number | null;
+    procedure_mix: Record<string, number>;
+    discount: { p25: number; median: number; p75: number } | null;
+    discount_sample: number;
+    bids: { median: number; min: number; max: number } | null;
+    bids_sample: number;
+    median_window_days: number | null;
+    window_sample: number;
+  };
+  insights: string[];
+  leaders: CpvMarketLeader[];
+  succession: {
+    transitions: number;
+    kept: number;
+    retention_pct: number | null;
+    takeovers: Array<{ from_id: string; from_name: string | null; to_id: string; to_name: string | null; count: number }>;
+  };
+  buyers: Array<{
+    buyer_id: string;
+    buyer_name: string | null;
+    awards: number;
+    value: number | string;
+    distinct_winners: number;
+    top_supplier_id: string | null;
+    top_supplier_name: string | null;
+    top_supplier_value_share_pct: number | null;
+    top_supplier_wins_share_pct: number;
+    retention_pct: number | null;
+    transitions: number;
+  }>;
+  regions: Array<{
+    nuts2: string;
+    awards: number;
+    value: number | string;
+    distinct_winners: number;
+    top_supplier_id: string | null;
+    top_supplier_name: string | null;
+    top_supplier_value_share_pct: number | null;
+  }>;
 }
 
 export interface BidContentResponse {
@@ -350,7 +513,7 @@ export interface CrmHandoff {
   id: string;
   provider: string;
   external_reference: string | null;
-  status: "PENDING" | "SYNCED" | "FAILED";
+  status: "PENDING" | "SYNCED" | "FAILED" | "CONFLICT";
   error_message: string | null;
   created_at: string;
   synced_at: string | null;
@@ -363,6 +526,7 @@ export interface DocumentCitation {
   page: number;
   excerpt: string;
   rank: number;
+  retrieval_method?: "LEXICAL" | "SEMANTIC" | "HYBRID";
 }
 
 export interface DocumentAnswer {
@@ -865,6 +1029,11 @@ export interface DataCoverageResponse {
     validated_at: string;
   }>;
   assessments: SourceCompletenessResponse[];
+}
+
+export interface DataFreshnessResponse {
+  latest_procurement_date: string | null;
+  latest_ingestion_at: string | null;
 }
 
 export interface SourceCompletenessResponse {
@@ -1456,13 +1625,13 @@ export const api = {
     }),
   unwatchDecisionMaker: (id: string) =>
     apiFetch<void>(`/v1/decision-makers/${encodeURIComponent(id)}/watch`, { method: "DELETE" }),
-  watchFramework: (id: string, notifyBeforeDays = 90) =>
+  watchFramework: (id: string, notifyBeforeDays = 90, emailNotifications = false) =>
     apiFetch<{ framework_act_id: string; notify_before_days: number }>(
       `/v1/frameworks/${encodeURIComponent(id)}/watch`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ notify_before_days: notifyBeforeDays }),
+        body: JSON.stringify({ notify_before_days: notifyBeforeDays, email_notifications: emailNotifications }),
       }
     ),
   unwatchFramework: (id: string) =>

@@ -75,6 +75,45 @@ def query_prefilter(value: str) -> str:
     return f"%{max(stems, key=len)}%"
 
 
+def taxonomy_cpv_values(
+    values: list[str] | tuple[str, ...],
+    *,
+    match_mode: str = "ANY",
+    has_keywords: bool = False,
+) -> list[str]:
+    """Normalize CPVs and retain exact codes for keyword-precise scopes.
+
+    Broad families such as ``72`` aid classification but are too permissive
+    for a profile such as "GIS". In ``KEYWORD_REQUIRED`` mode they defer to
+    lexical matching, while confirmed eight-digit CPVs remain alternatives.
+    """
+    normalized = list(dict.fromkeys(
+        code
+        for value in values
+        if (code := str(value).split("-", 1)[0].strip()[:8])
+        and re.fullmatch(r"\d{2,8}", code) is not None
+    ))
+    if str(match_mode or "ANY").upper() == "KEYWORD_REQUIRED" and has_keywords:
+        return [code for code in normalized if len(code) == 8]
+    return normalized
+
+
+def taxonomy_cpv_patterns(
+    values: list[str] | tuple[str, ...],
+    *,
+    match_mode: str = "ANY",
+    has_keywords: bool = False,
+) -> list[str]:
+    return [
+        f"{code}%"
+        for code in taxonomy_cpv_values(
+            values,
+            match_mode=match_mode,
+            has_keywords=has_keywords,
+        )
+    ]
+
+
 def lexical_query_matches(query: str, text: str | None) -> bool:
     normalized_text = normalize_lexical_text(text)
     patterns = query_token_patterns(query)

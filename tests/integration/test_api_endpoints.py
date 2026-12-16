@@ -19,7 +19,7 @@ import respx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from packages.domain.tables import entities, entity_identifiers
+from packages.domain.tables import entities, entity_identifiers, process_participations
 from packages.source_clients.raw_store import LocalFilesystemRawStore
 from services.ingestion.connectors.khmdhs.adamchain import resolve_adam_chain_for_act
 from services.ingestion.connectors.khmdhs.client import KhmdhsClient
@@ -299,3 +299,15 @@ async def test_api_endpoints_against_a_seeded_contract(tmp_path, monkeypatch):
 
         not_found_resp = await api_client.get("/v1/contracts/DOES-NOT-EXIST")
         assert not_found_resp.status_code == 404
+
+    cleanup_engine = create_async_engine(_asyncpg_url())
+    try:
+        async with cleanup_engine.begin() as conn:
+            await conn.execute(
+                process_participations.delete().where(
+                    process_participations.c.entity_id == bidder_id
+                )
+            )
+            await conn.execute(entities.delete().where(entities.c.id == bidder_id))
+    finally:
+        await cleanup_engine.dispose()

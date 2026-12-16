@@ -23,7 +23,7 @@ from services.ingestion.connectors.inspire.selected_layers import (
     get_selected_layer,
     wms_get_map_params,
 )
-from services.search_index.lexical import query_concept_pattern
+from services.search_index.lexical import query_concept_pattern, taxonomy_cpv_patterns
 
 from ..db import get_conn, get_engine
 from ..deps import get_http_client
@@ -83,6 +83,7 @@ class OpportunityResponse(BaseModel):
     amount_gross: Decimal | None = None
     event_date: date | None = None
     submission_date: date | None = None
+    submission_deadline: datetime | None = None
     cpv_codes: list[str]
     nuts_codes: list[str]
     location_labels: list[str]
@@ -202,6 +203,11 @@ class DataCoverageResponse(BaseModel):
     assessments: list[SourceCompletenessResponse]
 
 
+class DataFreshnessResponse(BaseModel):
+    latest_procurement_date: date | None = None
+    latest_ingestion_at: datetime | None = None
+
+
 class SpatialReferenceServiceResponse(BaseModel):
     catalog_source: str
     service_url: str
@@ -273,15 +279,6 @@ GREEK_NUTS_2_NAMES = {
 }
 
 
-def _cpv_likes(cpv_prefix: str | None, cpv_prefixes: str | None) -> list[str]:
-    values = [
-        value.strip().split("-", 1)[0]
-        for value in [cpv_prefix or "", *(cpv_prefixes or "").split(",")]
-        if value.strip()
-    ]
-    return [f"{value}%" for value in dict.fromkeys(values)]
-
-
 def _market_filter_params(
     *,
     cpv_prefix: str | None,
@@ -290,7 +287,11 @@ def _market_filter_params(
     keywords: str | None = None,
     taxonomy_match: str | None = None,
 ) -> dict[str, object]:
-    cpv_likes = _cpv_likes(cpv_prefix, cpv_prefixes)
+    cpv_values = [
+        value.strip()
+        for value in [cpv_prefix or "", *(cpv_prefixes or "").split(",")]
+        if value.strip()
+    ]
     keyword_values = [
         value.strip()
         for value in [keyword or "", *(keywords or "").split(",")]
@@ -302,8 +303,11 @@ def _market_filter_params(
         if (pattern := query_concept_pattern(value)) is not None
     ]
     match_mode = str(taxonomy_match or "ANY").upper()
-    if match_mode == "KEYWORD_REQUIRED" and keyword_patterns:
-        cpv_likes = []
+    cpv_likes = taxonomy_cpv_patterns(
+        cpv_values,
+        match_mode=match_mode,
+        has_keywords=bool(keyword_patterns),
+    )
     match_all = match_mode in {"ALL", "CPV_AND_KEYWORD"}
     return {
         "has_taxonomy_filter": bool(cpv_likes or keyword_patterns),
@@ -380,6 +384,28 @@ async def data_coverage(conn: AsyncConnection = Depends(get_conn)) -> DataCovera
         response = await _build_data_coverage(conn)
         _data_coverage_cache = (time.monotonic(), response)
         return response
+
+
+@router.get("/freshness", response_model=DataFreshnessResponse)
+async def data_freshness(conn: AsyncConnection = Depends(get_conn)) -> DataFreshnessResponse:
+    row = (
+        await conn.execute(
+            sa.text(
+                """
+                SELECT
+                    GREATEST(
+                        MAX(publication_date) FILTER (WHERE publication_date <= CURRENT_DATE),
+                        MAX(decision_date) FILTER (WHERE decision_date <= CURRENT_DATE),
+                        MAX(submission_date) FILTER (WHERE submission_date <= CURRENT_DATE)
+                    ) AS latest_procurement_date,
+                    (SELECT MAX(fetched_at) FROM source_records) AS latest_ingestion_at
+                FROM procurement_acts
+                WHERE is_current = TRUE
+                """
+            )
+        )
+    ).mappings().one()
+    return DataFreshnessResponse(**dict(row))
 
 
 async def _refresh_data_coverage_cache() -> None:
@@ -1221,6 +1247,7 @@ async def opportunities(
                     COALESCE(a.amount_gross, a.amount_net) AS amount_gross,
                     COALESCE(a.publication_date, a.submission_date, a.decision_date) AS event_date,
                     a.submission_date,
+                    COALESCE(process_deadline.submission_deadline, a.submission_deadline) AS submission_deadline,
                     COALESCE(array_remove(array_agg(DISTINCT acpv.cpv_code), NULL), ARRAY[]::TEXT[]) AS cpv_codes,
                     COALESCE(array_remove(array_agg(DISTINCT aloc.nuts_code), NULL), ARRAY[]::TEXT[]) AS nuts_codes,
                     COALESCE(
@@ -1229,7 +1256,10 @@ async def opportunities(
                                 aloc.municipality_name,
                                 aloc.regional_unit_name,
                                 aloc.region_name,
-                                aloc.place_text
+                                CASE
+                                    WHEN COALESCE(aloc.extraction_method, '') NOT LIKE 'POSTAL_%'
+                                    THEN aloc.place_text
+                                END
                             )),
                             NULL
                         ),
@@ -1237,6 +1267,14 @@ async def opportunities(
                     ) AS location_labels
                 FROM procurement_acts a
                 LEFT JOIN procurement_processes p ON p.id = a.process_id
+                LEFT JOIN LATERAL (
+                    SELECT MAX(deadline_act.submission_deadline) AS submission_deadline
+                    FROM procurement_acts deadline_act
+                    WHERE deadline_act.process_id = a.process_id
+                      AND deadline_act.is_current = TRUE
+                      AND deadline_act.act_type IN ('REQUEST', 'APPROVED_REQUEST', 'NOTICE')
+                      AND procintel_act_is_analytics_eligible(deadline_act.id)
+                ) process_deadline ON TRUE
                 LEFT JOIN entities process_buyer ON process_buyer.id = p.buyer_entity_id
                 LEFT JOIN LATERAL (
                     SELECT e.canonical_name
@@ -1252,6 +1290,30 @@ async def opportunities(
                 WHERE a.is_current = TRUE
                   AND procintel_act_is_analytics_eligible(a.id)
                   AND a.act_type IN ('REQUEST', 'APPROVED_REQUEST', 'NOTICE')
+                  AND (
+                      COALESCE(process_deadline.submission_deadline, a.submission_deadline) IS NULL
+                      OR COALESCE(process_deadline.submission_deadline, a.submission_deadline) >= CURRENT_TIMESTAMP
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM procurement_acts completed
+                      WHERE completed.process_id = a.process_id
+                        AND completed.is_current = TRUE
+                        AND completed.act_type IN ('AWARD', 'CONTRACT', 'PAYMENT')
+                        AND procintel_act_is_analytics_eligible(completed.id)
+                        AND (
+                            COALESCE(
+                                completed.decision_date,
+                                completed.publication_date,
+                                completed.submission_date
+                            ) <= CURRENT_DATE
+                            OR COALESCE(
+                                completed.decision_date,
+                                completed.publication_date,
+                                completed.submission_date
+                            ) IS NULL
+                        )
+                  )
                   AND (CAST(:date_from AS DATE) IS NULL OR COALESCE(a.publication_date, a.submission_date, a.decision_date) >= CAST(:date_from AS DATE))
                   AND (CAST(:date_to AS DATE) IS NULL OR COALESCE(a.publication_date, a.submission_date, a.decision_date) <= CAST(:date_to AS DATE))
                   AND (CAST(:amount_min AS NUMERIC) IS NULL OR COALESCE(a.amount_gross, a.amount_net, 0) >= CAST(:amount_min AS NUMERIC))
@@ -1293,6 +1355,8 @@ async def opportunities(
                     a.amount_net,
                     a.publication_date,
                     a.submission_date,
+                    a.submission_deadline,
+                    process_deadline.submission_deadline,
                     a.decision_date
                 ORDER BY
                     COALESCE(a.publication_date, a.submission_date, a.decision_date) DESC NULLS LAST,
@@ -1341,6 +1405,7 @@ async def opportunities(
                 amount_gross=row.amount_gross,
                 event_date=row.event_date,
                 submission_date=row.submission_date,
+                submission_deadline=row.submission_deadline,
                 cpv_codes=cpv_codes,
                 nuts_codes=nuts_codes,
                 location_labels=list(row.location_labels or []),
@@ -1394,7 +1459,10 @@ async def region_activity(
                                 aloc.municipality_name,
                                 aloc.regional_unit_name,
                                 aloc.region_name,
-                                aloc.place_text
+                                CASE
+                                    WHEN COALESCE(aloc.extraction_method, '') NOT LIKE 'POSTAL_%'
+                                    THEN aloc.place_text
+                                END
                             )),
                             NULL
                         ),
@@ -1528,9 +1596,12 @@ async def geocoded_locations(
                         COALESCE(a.amount_gross, a.amount_net) AS amount,
                         COALESCE(
                             aloc.municipality_name,
-                            aloc.place_text,
                             aloc.regional_unit_name,
                             aloc.region_name,
+                            CASE
+                                WHEN COALESCE(aloc.extraction_method, '') NOT LIKE 'POSTAL_%'
+                                THEN aloc.place_text
+                            END,
                             'Άγνωστη τοποθεσία'
                         ) AS label,
                         aloc.municipality_name,

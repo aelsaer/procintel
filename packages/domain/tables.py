@@ -594,6 +594,9 @@ act_parties = sa.Table(
     sa.Column("amount", sa.Numeric(20, 2)),
     sa.Column("currency", sa.CHAR(3), server_default="EUR"),
     sa.Column("source_record_id", UUID(as_uuid=True), sa.ForeignKey("source_records.id")),
+    # Declared location of the party in this record (migration 64).
+    sa.Column("nuts_code", sa.Text),
+    sa.Column("country_code", sa.Text),
 )
 
 act_cpv_codes = sa.Table(
@@ -776,9 +779,21 @@ field_provenance = sa.Table(
     sa.Column("value_hash", sa.Text),
 )
 
+document_chunks = sa.Table(
+    'document_chunks', metadata,
+    sa.Column('id', UUID(as_uuid=True), primary_key=True),
+    sa.Column('document_id', UUID(as_uuid=True), sa.ForeignKey('documents.id')),
+    sa.Column('page_id', UUID(as_uuid=True), sa.ForeignKey('document_pages.id')),
+    sa.Column('page_number', sa.Integer), sa.Column('chunk_index', sa.Integer),
+    sa.Column('text', sa.Text), sa.Column('text_sha256', sa.Text),
+    sa.Column('embedding', sa.ARRAY(sa.Double)), sa.Column('embedding_model', sa.Text),
+    sa.Column('embedded_at', sa.TIMESTAMP(timezone=True)),
+)
+
 document_pages = sa.Table(
     "document_pages",
     metadata,
+    sa.Column('tables', JSONB, server_default='[]'),
     sa.Column("id", UUID(as_uuid=True), primary_key=True),
     sa.Column("document_id", UUID(as_uuid=True), sa.ForeignKey("documents.id"), nullable=False),
     sa.Column("page_number", sa.Integer, nullable=False),
@@ -1426,6 +1441,15 @@ bid_certificate_links = sa.Table(
     sa.Column("linked_at", sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.func.now()),
 )
 
+crm_connections = sa.Table(
+    'crm_connections', metadata,
+    sa.Column('id', UUID(as_uuid=True), primary_key=True),
+    sa.Column('tenant_id', UUID(as_uuid=True), sa.ForeignKey('tenants.id'), nullable=False),
+    sa.Column('provider', sa.Text), sa.Column('credentials_encrypted', sa.Text),
+    sa.Column('settings', JSONB), sa.Column('is_active', sa.Boolean, server_default=sa.true()),
+    sa.Column('updated_at', sa.TIMESTAMP(timezone=True), server_default=sa.func.now()),
+)
+
 crm_handoffs = sa.Table(
     "crm_handoffs",
     metadata,
@@ -1438,6 +1462,10 @@ crm_handoffs = sa.Table(
         nullable=False,
     ),
     sa.Column("provider", sa.Text, nullable=False),
+    sa.Column('connection_id', UUID(as_uuid=True), sa.ForeignKey('crm_connections.id')),
+    sa.Column('attempt_count', sa.Integer, server_default='0'),
+    sa.Column('next_retry_at', sa.TIMESTAMP(timezone=True)),
+    sa.Column('sync_state', JSONB, server_default='{}'),
     sa.Column("external_reference", sa.Text),
     sa.Column("status", sa.Text, nullable=False, server_default="PENDING"),
     sa.Column("payload", JSONB, nullable=False),
@@ -1594,6 +1622,24 @@ alert_delivery_targets = sa.Table(
     sa.Column("secret", sa.Text),
     sa.Column("is_active", sa.Boolean, nullable=False, server_default=sa.true()),
     sa.Column("created_at", sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.func.now()),
+)
+
+email_deliveries = sa.Table(
+    "email_deliveries",
+    metadata,
+    sa.Column("id", UUID(as_uuid=True), primary_key=True),
+    sa.Column("tenant_id", UUID(as_uuid=True), sa.ForeignKey("tenants.id"), nullable=False),
+    sa.Column("alert_event_id", UUID(as_uuid=True), sa.ForeignKey("alert_events.id", ondelete="CASCADE"), nullable=False),
+    sa.Column("target_id", UUID(as_uuid=True), sa.ForeignKey("alert_delivery_targets.id", ondelete="SET NULL")),
+    sa.Column("recipient", sa.Text, nullable=False),
+    sa.Column("idempotency_key", sa.Text, nullable=False),
+    sa.Column("status", sa.Text, nullable=False, server_default="PENDING"),
+    sa.Column("attempt_count", sa.Integer, nullable=False, server_default="0"),
+    sa.Column("last_attempt_at", sa.TIMESTAMP(timezone=True)),
+    sa.Column("sent_at", sa.TIMESTAMP(timezone=True)),
+    sa.Column("last_error", sa.Text),
+    sa.Column("created_at", sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.func.now()),
+    sa.UniqueConstraint("tenant_id", "idempotency_key"),
 )
 
 alert_events = sa.Table(
@@ -1786,6 +1832,31 @@ framework_supplier_memberships = sa.Table(
     sa.Column("observed_at", sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.func.now()),
 )
 
+procurement_lots = sa.Table(
+    'procurement_lots', metadata,
+    sa.Column('id', UUID(as_uuid=True), primary_key=True),
+    sa.Column('process_id', UUID(as_uuid=True), sa.ForeignKey('procurement_processes.id')),
+    sa.Column('act_id', UUID(as_uuid=True), sa.ForeignKey('procurement_acts.id')),
+    sa.Column('source_record_id', UUID(as_uuid=True), sa.ForeignKey('source_records.id')),
+    sa.Column('source_lot_id', sa.Text), sa.Column('title', sa.Text),
+    sa.Column('estimated_value', sa.Numeric(20, 2)), sa.Column('awarded_value', sa.Numeric(20, 2)),
+    sa.Column('currency', sa.Text), sa.Column('status', sa.Text),
+    sa.Column('cpv_codes', sa.ARRAY(sa.Text)), sa.Column('suppliers', JSONB), sa.Column('evidence', JSONB),
+)
+
+procurement_line_items = sa.Table(
+    'procurement_line_items', metadata,
+    sa.Column('id', UUID(as_uuid=True), primary_key=True),
+    sa.Column('act_id', UUID(as_uuid=True), sa.ForeignKey('procurement_acts.id')),
+    sa.Column('lot_id', UUID(as_uuid=True), sa.ForeignKey('procurement_lots.id')),
+    sa.Column('source_record_id', UUID(as_uuid=True), sa.ForeignKey('source_records.id')),
+    sa.Column('source_line_id', sa.Text), sa.Column('description', sa.Text),
+    sa.Column('specification_key', sa.Text), sa.Column('cpv_code', sa.Text),
+    sa.Column('quantity', sa.Numeric(24, 6)), sa.Column('unit', sa.Text),
+    sa.Column('unit_price', sa.Numeric(24, 6)), sa.Column('total_net', sa.Numeric(24, 6)),
+    sa.Column('currency', sa.Text), sa.Column('tax_basis', sa.Text), sa.Column('evidence', JSONB),
+)
+
 framework_watches = sa.Table(
     "framework_watches",
     metadata,
@@ -1799,6 +1870,8 @@ framework_watches = sa.Table(
         nullable=False,
     ),
     sa.Column("notify_before_days", sa.Integer, nullable=False, server_default="90"),
+    sa.Column("alert_rule_id", UUID(as_uuid=True), sa.ForeignKey("alert_rules.id")),
+    sa.Column("email_notifications", sa.Boolean, nullable=False, server_default=sa.false()),
     sa.Column("created_at", sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.func.now()),
 )
 
@@ -1915,6 +1988,8 @@ tenant_subscriptions = sa.Table(
     sa.Column("billing_provider", sa.Text, nullable=False, server_default="MANUAL"),
     sa.Column("provider_customer_id", sa.Text),
     sa.Column("provider_subscription_id", sa.Text),
+    sa.Column("provider_created_at", sa.TIMESTAMP(timezone=True)),
+    sa.Column("checkout_session", JSONB),
     sa.Column("trial_started_at", sa.TIMESTAMP(timezone=True)),
     sa.Column("trial_ends_at", sa.TIMESTAMP(timezone=True)),
     sa.Column("current_period_start", sa.TIMESTAMP(timezone=True)),
@@ -1944,6 +2019,11 @@ support_tickets = sa.Table(
     sa.Column("tenant_id", UUID(as_uuid=True), sa.ForeignKey("tenants.id"), nullable=False),
     sa.Column("created_by", UUID(as_uuid=True), sa.ForeignKey("users.id"), nullable=False),
     sa.Column("assigned_to", UUID(as_uuid=True), sa.ForeignKey("users.id")),
+    sa.Column('assigned_agent_subject', sa.Text),
+    sa.Column('escalated_at', sa.TIMESTAMP(timezone=True)),
+    sa.Column('escalation_reason', sa.Text),
+    sa.Column('first_response_at', sa.TIMESTAMP(timezone=True)),
+    sa.Column('version', sa.Integer, server_default='1'),
     sa.Column("subject", sa.Text, nullable=False),
     sa.Column("description", sa.Text, nullable=False),
     sa.Column("category", sa.Text, nullable=False, server_default="PRODUCT"),
@@ -1953,6 +2033,16 @@ support_tickets = sa.Table(
     sa.Column("resolved_at", sa.TIMESTAMP(timezone=True)),
     sa.Column("created_at", sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.func.now()),
     sa.Column("updated_at", sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.func.now()),
+)
+
+support_messages = sa.Table(
+    'support_messages', metadata,
+    sa.Column('id', UUID(as_uuid=True), primary_key=True),
+    sa.Column('ticket_id', UUID(as_uuid=True), sa.ForeignKey('support_tickets.id')),
+    sa.Column('tenant_id', UUID(as_uuid=True), sa.ForeignKey('tenants.id')),
+    sa.Column('author_subject', sa.Text), sa.Column('author_role', sa.Text),
+    sa.Column('body', sa.Text), sa.Column('is_internal', sa.Boolean, server_default=sa.false()),
+    sa.Column('created_at', sa.TIMESTAMP(timezone=True), server_default=sa.func.now()),
 )
 
 account_success_tasks = sa.Table(
@@ -2110,4 +2200,100 @@ tenant_cross_border_matches = sa.Table(
     sa.Column("reasons", JSONB, nullable=False, server_default="[]"),
     sa.Column("barriers", JSONB, nullable=False, server_default="[]"),
     sa.Column("computed_at", sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.func.now()),
+)
+
+# --- web intelligence (migration 65) -----------------------------------------
+
+company_websites = sa.Table(
+    "company_websites",
+    metadata,
+    sa.Column("entity_id", UUID(as_uuid=True), sa.ForeignKey("entities.id"), primary_key=True),
+    sa.Column("url", sa.Text, nullable=False),
+    sa.Column("final_url", sa.Text),
+    sa.Column("discovered_from", sa.Text, nullable=False),
+    sa.Column("verification", sa.Text, nullable=False, server_default="UNVERIFIED"),
+    sa.Column("status", sa.Text, nullable=False, server_default="PENDING"),
+    sa.Column("pages_crawled", sa.Integer, nullable=False, server_default="0"),
+    sa.Column("last_crawled_at", sa.TIMESTAMP(timezone=True)),
+    sa.Column("last_error", sa.Text),
+    sa.Column("created_at", sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.func.now()),
+    sa.Column("updated_at", sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.func.now()),
+)
+
+company_web_facts = sa.Table(
+    "company_web_facts",
+    metadata,
+    sa.Column("id", UUID(as_uuid=True), primary_key=True),
+    sa.Column("entity_id", UUID(as_uuid=True), sa.ForeignKey("entities.id"), nullable=False),
+    sa.Column("fact_type", sa.Text, nullable=False),
+    sa.Column("value", sa.Text, nullable=False),
+    sa.Column("normalized_value", sa.Text, nullable=False),
+    sa.Column("postal_code", sa.Text),
+    sa.Column("nuts_code", sa.Text),
+    sa.Column("related_entity_id", UUID(as_uuid=True), sa.ForeignKey("entities.id")),
+    sa.Column("evidence_url", sa.Text, nullable=False),
+    sa.Column("evidence_quote", sa.Text),
+    sa.Column("first_seen_at", sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.func.now()),
+    sa.Column("last_seen_at", sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.func.now()),
+    sa.Column("is_current", sa.Boolean, nullable=False, server_default=sa.true()),
+    sa.UniqueConstraint("entity_id", "fact_type", "normalized_value"),
+)
+
+media_articles = sa.Table(
+    "media_articles",
+    metadata,
+    sa.Column("id", UUID(as_uuid=True), primary_key=True),
+    sa.Column("url", sa.Text, nullable=False, unique=True),
+    sa.Column("source_domain", sa.Text, nullable=False),
+    sa.Column("scope", sa.Text, nullable=False),
+    sa.Column("discovered_via", sa.Text, nullable=False),
+    sa.Column("title", sa.Text, nullable=False),
+    sa.Column("summary", sa.Text),
+    sa.Column("published_at", sa.TIMESTAMP(timezone=True)),
+    sa.Column("fetched_at", sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.func.now()),
+    sa.Column("matched_at", sa.TIMESTAMP(timezone=True)),
+)
+
+media_mentions = sa.Table(
+    "media_mentions",
+    metadata,
+    sa.Column("id", UUID(as_uuid=True), primary_key=True),
+    sa.Column("article_id", UUID(as_uuid=True), sa.ForeignKey("media_articles.id", ondelete="CASCADE"), nullable=False),
+    sa.Column("entity_id", UUID(as_uuid=True), sa.ForeignKey("entities.id"), nullable=False),
+    sa.Column("matched_name", sa.Text, nullable=False),
+    sa.Column("snippet", sa.Text),
+    sa.Column("category", sa.Text, nullable=False, server_default="OTHER"),
+    sa.Column("confidence", sa.Numeric(4, 3), nullable=False),
+    sa.Column("region_nuts", sa.Text),
+    sa.Column("created_at", sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.func.now()),
+    sa.UniqueConstraint("article_id", "entity_id"),
+)
+
+media_searches = sa.Table(
+    "media_searches",
+    metadata,
+    sa.Column("entity_id", UUID(as_uuid=True), sa.ForeignKey("entities.id"), primary_key=True),
+    sa.Column("source_domain", sa.Text, primary_key=True),
+    sa.Column("query", sa.Text, nullable=False),
+    sa.Column("searched_at", sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.func.now()),
+    sa.Column("results", sa.Integer, nullable=False, server_default="0"),
+    sa.Column("mentions", sa.Integer, nullable=False, server_default="0"),
+)
+
+company_filings = sa.Table(
+    "company_filings",
+    metadata,
+    sa.Column("id", UUID(as_uuid=True), primary_key=True),
+    sa.Column("entity_id", UUID(as_uuid=True), sa.ForeignKey("entities.id"), nullable=False),
+    sa.Column("source", sa.Text, nullable=False, server_default="GEMI"),
+    sa.Column("reference", sa.Text, nullable=False),
+    sa.Column("kind", sa.Text, nullable=False),
+    sa.Column("fiscal_year", sa.Integer),
+    sa.Column("subject", sa.Text),
+    sa.Column("summary", sa.Text),
+    sa.Column("decided_on", sa.Date),
+    sa.Column("registered_on", sa.Date),
+    sa.Column("document_url", sa.Text),
+    sa.Column("created_at", sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.func.now()),
+    sa.UniqueConstraint("entity_id", "source", "reference"),
 )

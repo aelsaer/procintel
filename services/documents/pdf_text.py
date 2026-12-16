@@ -10,11 +10,12 @@ already-rasterized images), so this is new, not ported from elsewhere.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import pypdfium2 as pdfium
 
 from .config import DocumentPipelineConfig
+from .tables import geometry_tables
 
 
 class PdfPageLimitExceededError(Exception):
@@ -40,6 +41,7 @@ class PdfPageContent:
     page_number: int  # 1-indexed
     text_layer: str
     has_usable_text_layer: bool
+    tables: list[dict] = field(default_factory=list)
 
 
 def open_pdf(payload: bytes) -> pdfium.PdfDocument:
@@ -65,6 +67,7 @@ def extract_text_layer(document: pdfium.PdfDocument, *, config: DocumentPipeline
             text_page = page.get_textpage()
             try:
                 text = text_page.get_text_range()
+                tables = geometry_tables(text_page)
             finally:
                 text_page.close()
         finally:
@@ -75,6 +78,7 @@ def extract_text_layer(document: pdfium.PdfDocument, *, config: DocumentPipeline
                 page_number=index + 1,
                 text_layer=text,
                 has_usable_text_layer=len(stripped) >= config.min_text_layer_chars_per_page,
+                tables=tables,
             )
         )
     return pages

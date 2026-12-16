@@ -15,7 +15,7 @@ def test_dependency_order_puts_renewal_signals_after_cycle_time_metrics():
     assert order.index("cycle_time_metrics") < order.index("renewal_signals")
 
 
-def test_all_ten_expected_marts_are_present_exactly_once():
+def test_all_expected_marts_are_present_exactly_once():
     expected = {
         "market_value_metrics",
         "supplier_market_share",
@@ -27,6 +27,7 @@ def test_all_ten_expected_marts_are_present_exactly_once():
         "cycle_time_metrics",
         "payment_execution",
         "renewal_signals",
+        "process_rollups",
     }
     assert set(MATERIALIZED_VIEWS_IN_DEPENDENCY_ORDER) == expected
     assert len(MATERIALIZED_VIEWS_IN_DEPENDENCY_ORDER) == len(expected)

@@ -1,7 +1,7 @@
 """Scheduled analytics-mart refresh (spec §37's dependency chain, applied
 to `db/marts/analytics_marts.sql`'s materialized views).
 
-The 10 materialized views (`opportunity_scores` is a plain table populated
+The 11 materialized views (`opportunity_scores` is a plain table populated
 by application code and is deliberately untouched here) are
 refreshed with plain `REFRESH MATERIALIZED VIEW`, not `CONCURRENTLY`:
 `CONCURRENTLY` requires a unique index on the view, and only
@@ -38,6 +38,7 @@ MATERIALIZED_VIEWS_IN_DEPENDENCY_ORDER: tuple[str, ...] = (
     "cycle_time_metrics",
     "payment_execution",
     "renewal_signals",  # depends on cycle_time_metrics
+    "process_rollups",  # bid-intelligence facts per process
 )
 
 _LOCK_KEY = "procintel:analytics:mart_refresh"
@@ -72,6 +73,20 @@ async def refresh_mart(conn: AsyncConnection, mart_name: str) -> None:
     # is checked against the fixed whitelist above, never caller-supplied
     # free text.
     await conn.execute(sa.text(f"REFRESH MATERIALIZED VIEW {mart_name}"))
+
+
+async def sync_process_primary_cpv(conn: AsyncConnection) -> int:
+    """Copy each rollup's primary CPV onto its process, so search and
+    existing screens that read `procurement_processes.primary_cpv_code`
+    see it. Only changed rows are written."""
+    result = await conn.execute(
+        sa.text(
+            "UPDATE procurement_processes p SET primary_cpv_code = r.primary_cpv_code, updated_at = now() "
+            "FROM process_rollups r WHERE r.process_id = p.id AND r.primary_cpv_code IS NOT NULL "
+            "AND p.primary_cpv_code IS DISTINCT FROM r.primary_cpv_code"
+        )
+    )
+    return getattr(result, "rowcount", 0) or 0
 
 
 async def refresh_all_marts(conn: AsyncConnection, *, now: datetime | None = None) -> list[MartRefreshOutcome]:
@@ -142,6 +157,9 @@ async def refresh_all_marts(conn: AsyncConnection, *, now: datetime | None = Non
             )
             await conn.commit()
             outcomes.append(MartRefreshOutcome(mart_name=mart_name, succeeded=True))
+            if mart_name == "process_rollups":
+                await sync_process_primary_cpv(conn)
+                await conn.commit()
     finally:
         if conn.in_transaction():
             await conn.rollback()

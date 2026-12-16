@@ -61,7 +61,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from packages.domain.tables import act_cpv_codes, act_locations, act_parties, alert_events, alert_rules, procurement_acts
 from packages.tenancy import all_tenant_ids, tenant_session
 from services.ingestion.connectors.khmdhs.db_writer import ActUpsertResult
-from services.search_index.lexical import lexical_query_matches
+from services.search_index.lexical import lexical_query_matches, taxonomy_cpv_values
 
 from .delivery import DeliveryChannel
 
@@ -221,8 +221,19 @@ def rule_matches(filters: dict[str, Any], context: dict[str, Any]) -> bool:
     keywords = [_normalize_text(str(v)) for v in (_as_list(filters.get("keyword")) + _as_list(filters.get("keywords")))]
     keyword_matches = bool(keywords) and any(_keyword_matches(keyword, title) for keyword in keywords)
     taxonomy_mode = str(filters.get("taxonomy_match_mode") or "").upper()
+    taxonomy_match_any = taxonomy_mode == "ANY" or bool(filters.get("taxonomy_match_any"))
     if taxonomy_mode == "KEYWORD_REQUIRED":
-        if keywords and not keyword_matches:
+        exact_cpvs = taxonomy_cpv_values(
+            cpv_prefixes,
+            match_mode=taxonomy_mode,
+            has_keywords=bool(keywords),
+        )
+        exact_cpv_matches = bool(exact_cpvs) and any(
+            str(code).startswith(prefix)
+            for code in context.get("cpv_codes", [])
+            for prefix in exact_cpvs
+        )
+        if keywords and not (keyword_matches or exact_cpv_matches):
             return False
         if not keywords and cpv_prefixes and not cpv_matches:
             return False
@@ -231,7 +242,7 @@ def rule_matches(filters: dict[str, Any], context: dict[str, Any]) -> bool:
             return False
         if keywords and not keyword_matches:
             return False
-    elif filters.get("taxonomy_match_any"):
+    elif taxonomy_match_any:
         if (cpv_prefixes or keywords) and not (cpv_matches or keyword_matches):
             return False
     elif cpv_prefixes and not cpv_matches:
@@ -239,7 +250,7 @@ def rule_matches(filters: dict[str, Any], context: dict[str, Any]) -> bool:
     if keywords:
         if (
             taxonomy_mode not in {"CPV_AND_KEYWORD", "KEYWORD_REQUIRED"}
-            and not filters.get("taxonomy_match_any")
+            and not taxonomy_match_any
             and not all(_keyword_matches(keyword, title) for keyword in keywords)
         ):
             return False

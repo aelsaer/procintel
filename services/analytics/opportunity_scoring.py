@@ -27,7 +27,11 @@ from packages.domain.tables import (
     opportunity_scores,
 )
 from services.alerts.evaluate import rule_matches
-from services.search_index.lexical import lexical_query_matches, query_concept_pattern
+from services.search_index.lexical import (
+    lexical_query_matches,
+    query_concept_pattern,
+    taxonomy_cpv_patterns,
+)
 
 
 @dataclass(frozen=True)
@@ -79,15 +83,31 @@ def candidate_taxonomy_scope(rules: list[Any]) -> tuple[list[str], list[str]]:
             if (pattern := query_concept_pattern(str(keyword))) is not None
         ]
         mode = str(filters.get("taxonomy_match_mode") or "ANY").upper()
-        if mode == "KEYWORD_REQUIRED" and patterns:
-            rule_cpv_likes: list[str] = []
-        else:
-            rule_cpv_likes = [f"{str(prefix).split('-', 1)[0]}%" for prefix in cpv_prefixes]
+        rule_cpv_likes = taxonomy_cpv_patterns(
+            [str(prefix) for prefix in cpv_prefixes],
+            match_mode=mode,
+            has_keywords=bool(patterns),
+        )
         if not rule_cpv_likes and not patterns:
             return [], []
         cpv_likes.extend(rule_cpv_likes)
         keyword_patterns.extend(patterns)
     return list(dict.fromkeys(cpv_likes)), list(dict.fromkeys(keyword_patterns))
+
+
+def profile_taxonomy_match_mode(
+    cpv_prefixes: list[str],
+    keywords: list[str],
+) -> str:
+    """Require wording for broad CPV families, but trust confirmed exact CPVs."""
+    normalized_cpvs = [
+        str(value).split("-", 1)[0].strip()
+        for value in cpv_prefixes
+        if str(value).strip()
+    ]
+    if keywords and normalized_cpvs and any(len(value) < 8 for value in normalized_cpvs):
+        return "KEYWORD_REQUIRED"
+    return "ANY"
 
 
 def _money(value: Any) -> Decimal | None:
@@ -228,7 +248,10 @@ async def _load_opportunity_rules(
             "keywords": profile.keywords or [],
             "excluded_cpv_prefixes": profile.excluded_cpv_prefixes or [],
             "excluded_keywords": profile.excluded_keywords or [],
-            "taxonomy_match_mode": "KEYWORD_REQUIRED",
+            "taxonomy_match_mode": profile_taxonomy_match_mode(
+                profile.cpv_prefixes or [],
+                profile.keywords or [],
+            ),
             "nuts_codes": profile.nuts_codes or [],
             "municipality": profile.municipality,
             "amount_min": profile.amount_min,
@@ -275,9 +298,18 @@ async def _load_candidates(
                     opportunity.publication_date,
                     opportunity.submission_date,
                     opportunity.decision_date
-                )) AS latest_act_date
+                )) AS latest_act_date,
+                MAX(process_deadline.submission_deadline) AS effective_deadline
             FROM procurement_acts opportunity
             JOIN procurement_processes process ON process.id = opportunity.process_id
+            LEFT JOIN LATERAL (
+                SELECT MAX(deadline_act.submission_deadline) AS submission_deadline
+                FROM procurement_acts deadline_act
+                WHERE deadline_act.process_id = opportunity.process_id
+                  AND deadline_act.is_current = TRUE
+                  AND deadline_act.act_type IN ('REQUEST', 'APPROVED_REQUEST', 'NOTICE')
+                  AND procintel_act_is_analytics_eligible(deadline_act.id)
+            ) process_deadline ON TRUE
             WHERE process.record_status = 'ACTIVE'
               AND opportunity.is_current = TRUE
               AND opportunity.act_type IN ('REQUEST', 'APPROVED_REQUEST', 'NOTICE')
@@ -307,11 +339,25 @@ async def _load_candidates(
                       FROM procurement_acts contract
                       WHERE contract.process_id = opportunity.process_id
                         AND contract.is_current = TRUE
-                        AND contract.act_type = 'CONTRACT'
+                        AND contract.act_type IN ('AWARD', 'CONTRACT', 'PAYMENT')
                         AND procintel_act_is_analytics_eligible(contract.id)
+                        AND (
+                            COALESCE(
+                                contract.decision_date,
+                                contract.publication_date,
+                                contract.submission_date
+                            ) <= CAST(:as_of AS DATE)
+                            OR COALESCE(
+                                contract.decision_date,
+                                contract.publication_date,
+                                contract.submission_date
+                            ) IS NULL
+                        )
                   )
               )
             GROUP BY opportunity.process_id
+            HAVING MAX(process_deadline.submission_deadline) IS NULL
+                OR CAST(MAX(process_deadline.submission_deadline) AS DATE) >= CAST(:as_of AS DATE)
             ORDER BY latest_act_date DESC NULLS LAST, opportunity.process_id
             {limit_clause}
         )
@@ -383,6 +429,7 @@ async def _load_candidates(
     )
     params = {
         "include_contracted": include_contracted,
+        "as_of": as_of,
         "since_date": since_date,
         "limit": limit,
         "has_candidate_taxonomy": bool(candidate_cpv_likes or candidate_keyword_patterns),

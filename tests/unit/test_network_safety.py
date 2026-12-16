@@ -48,3 +48,45 @@ async def test_remote_url_rejects_hostname_when_any_dns_answer_is_private():
 
 async def test_test_domains_require_explicit_nonproduction_override():
     await validate_public_http_url("https://documents.example/file", allow_test_hosts=True)
+
+
+async def test_pinned_destination_targets_the_validated_address_with_original_host_and_sni():
+    import httpx
+
+    from packages.network_safety import pin_public_http_url
+
+    destination = await pin_public_http_url(
+        "https://documents.gov.gr/tender.pdf?id=7",
+        resolver=_public_resolver,
+    )
+    assert destination.url == "https://8.8.8.8/tender.pdf?id=7"
+    assert destination.headers == {"Host": "documents.gov.gr"}
+    assert destination.extensions == {"sni_hostname": "documents.gov.gr"}
+
+    seen = {}
+
+    def handler(request):
+        seen.update(host=request.url.host, header=request.headers["Host"],
+                    sni=request.extensions.get("sni_hostname"))
+        return httpx.Response(200)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        await client.get(destination.url, headers=destination.headers, extensions=destination.extensions)
+    assert seen == {"host": "8.8.8.8", "header": "documents.gov.gr", "sni": "documents.gov.gr"}
+
+
+async def test_pinning_keeps_nondefault_port_in_host_header_and_leaves_test_hosts_alone():
+    from packages.network_safety import pin_public_http_url
+
+    async def resolver(hostname, port):
+        return ["2001:4860:4860::8888"]
+
+    destination = await pin_public_http_url(
+        "http://hooks.example.org:443/in", resolver=resolver, allowed_ports=frozenset({443}),
+    )
+    assert destination.url == "http://[2001:4860:4860::8888]:443/in"
+    assert destination.headers == {"Host": "hooks.example.org:443"}
+    assert destination.extensions == {}
+
+    unchanged = await pin_public_http_url("https://hooks.example.test/in", allow_test_hosts=True)
+    assert (unchanged.url, unchanged.headers, unchanged.extensions) == ("https://hooks.example.test/in", {}, {})

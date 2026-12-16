@@ -22,6 +22,7 @@ from packages.domain.tables import (
     alert_delivery_targets,
     alert_events,
     alert_rules,
+    email_deliveries,
     tenants,
     users,
     webhook_deliveries,
@@ -275,6 +276,64 @@ async def test_retry_pending_deliveries_gives_up_after_max_attempts():
             finally:
                 await conn.execute(webhook_deliveries.delete().where(webhook_deliveries.c.id == delivery_id))
                 await conn.execute(alert_events.delete().where(alert_events.c.id == alert_event_id))
+                await conn.commit()
+    finally:
+        await engine.dispose()
+
+
+class _FlakySmtp(_FakeSmtp):
+    """Refuses one address permanently and fails another once, temporarily."""
+
+    temporary_failures_left = 1
+
+    def send_message(self, message):
+        import smtplib
+
+        if message["To"] == "gone@example.test":
+            raise smtplib.SMTPRecipientsRefused({"gone@example.test": (550, b"no such user")})
+        if message["To"] == "busy@example.test" and _FlakySmtp.temporary_failures_left:
+            _FlakySmtp.temporary_failures_left -= 1
+            raise smtplib.SMTPRecipientsRefused({"busy@example.test": (451, b"try again later")})
+        _FakeSmtp.sent.append(message)
+
+
+async def test_email_retry_only_resends_to_recipients_that_did_not_get_it(monkeypatch):
+    from services.alerts.email_delivery import EmailDeliveryError
+
+    _FakeSmtp.sent = []
+    _FlakySmtp.temporary_failures_left = 1
+    monkeypatch.setattr("smtplib.SMTP", _FlakySmtp)
+    engine = create_async_engine(_asyncpg_url())
+    try:
+        async with engine.connect() as conn:
+            tenant_id, rule_id = await _seed_rule_with_targets(conn)
+            for address in ("gone@example.test", "busy@example.test"):
+                await conn.execute(alert_delivery_targets.insert().values(
+                    id=uuid.uuid4(), alert_rule_id=rule_id, channel_type="EMAIL", target=address))
+            event_id = uuid.uuid4()
+            await conn.execute(alert_events.insert().values(
+                id=event_id, alert_rule_id=rule_id, canonical_object_type="entities",
+                canonical_object_id=uuid.uuid4(), event_type="alert.digest",
+                material_change_hash="digest-retry", payload={}))
+            await conn.commit()
+            channel = EmailDeliveryChannel(SmtpConfig(host="smtp.example.test"))
+            kwargs = dict(alert_rule_id=rule_id, tenant_id=tenant_id, alert_event_id=event_id,
+                          event_type="alert.digest", payload={"rule_name": "Test", "event_count": 0, "events": []})
+            try:
+                with pytest.raises(EmailDeliveryError):
+                    await channel.deliver(conn, **kwargs)
+                assert [m["To"] for m in _FakeSmtp.sent] == ["analyst@example.test"]
+
+                await channel.deliver(conn, **kwargs)  # the retry
+                assert sorted(m["To"] for m in _FakeSmtp.sent) == ["analyst@example.test", "busy@example.test"]
+
+                statuses = dict((await conn.execute(select(email_deliveries.c.recipient, email_deliveries.c.status)
+                    .where(email_deliveries.c.tenant_id == tenant_id))).all())
+                assert statuses == {"analyst@example.test": "SENT", "busy@example.test": "SENT",
+                                    "gone@example.test": "REJECTED"}
+            finally:
+                await conn.rollback()
+                await conn.execute(alert_events.delete().where(alert_events.c.alert_rule_id == rule_id))
                 await conn.commit()
     finally:
         await engine.dispose()

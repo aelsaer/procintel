@@ -217,6 +217,12 @@ async def upsert_ted_notice(
         amount_gross=None,
         vat_amount=None,
         procedure_type=normalized.procedure_type,
+        agreement_type=normalized.agreement_type,
+        framework_ceiling_amount=(
+            normalized.estimated_value
+            if normalized.agreement_type == "FRAMEWORK_AGREEMENT"
+            else None
+        ),
         source_record_id=source_record_id,
         updated_at=datetime.now(timezone.utc),
     )
@@ -478,6 +484,9 @@ async def upsert_ted_notice(
                 evidence={"procedure_identifier": normalized.procedure_identifier},
             )
 
+    from services.ingestion.line_items import persist_lots_and_lines
+    await persist_lots_and_lines(conn, act_id=act_id, source_record_id=source_record_id,
+                                 lots=normalized.lots, lines=[])
     return TedNoticeUpsertResult(
         act_id=act_id,
         is_new=is_new,

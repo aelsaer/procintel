@@ -21,6 +21,8 @@ import {
   type SupportTicketResponse,
 } from "@/lib/api";
 import { formatDate } from "@/lib/format";
+import { CrmSettings } from "@/components/crm-settings";
+import { SupportInbox } from "@/components/support-inbox";
 
 function price(plan: CommercialPlan): string {
   if (plan.monthly_price_cents === null) return "Custom";
@@ -100,6 +102,11 @@ export function CommercialSettings() {
         </div>
       </section>
 
+      {subscription?.cancel_at_period_end ? <p>Η συνδρομή ακυρώνεται στη λήξη της περιόδου.</p> : null}
+      {subscription?.billing_provider === "STRIPE" ? <button className="button button-secondary" disabled={busy} onClick={() => void run(async () => {
+        const result = await apiFetch<{ url: string }>("/v1/commercial/portal", { method: "POST" });
+        window.location.assign(result.url);
+      })}>Διαχείριση συνδρομής & τιμολογίων</button> : null}
       <section className="commercial-plan-grid" aria-label="Available plans">
         {plans.map((plan) => (
           <article className={plan.code === subscription?.plan.code ? "is-current" : ""} key={plan.code}>
@@ -107,7 +114,7 @@ export function CommercialSettings() {
             <p>{plan.description}</p>
             <strong className="commercial-price">{price(plan)}</strong>
             <span>{plan.entitlements.users === -1 ? "Unlimited" : plan.entitlements.users} users · {plan.entitlements.cpv_codes === -1 ? "Unlimited" : plan.entitlements.cpv_codes} CPV</span>
-            {plan.code !== subscription?.plan.code ? <button className="button button-secondary" type="button" disabled={busy} onClick={() => void run(() => checkout(plan.code))}>{plan.monthly_price_cents === null ? "Επικοινωνία" : "Επιλογή"}</button> : null}
+            {plan.code !== subscription?.plan.code || subscription?.billing_provider !== "STRIPE" || ["CANCELED", "INCOMPLETE_EXPIRED"].includes(subscription?.status ?? "") ? <button className="button button-secondary" type="button" disabled={busy} onClick={() => void run(() => checkout(plan.code))}>{plan.monthly_price_cents === null ? "Επικοινωνία" : "Επιλογή"}</button> : null}
           </article>
         ))}
       </section>
@@ -133,11 +140,10 @@ export function CommercialSettings() {
             <textarea value={description} onChange={(event) => setDescription(event.target.value)} placeholder="Περιγράψτε τι χρειάζεστε" rows={3} aria-label="Περιγραφή support ticket" />
             <button className="button button-primary" type="submit" disabled={busy || !subject.trim() || !description.trim()}>{busy ? <Loader2 className="spin" size={15} /> : <Send size={15} />}Αποστολή</button>
           </form>
-          <div className="support-ticket-list">
-            {tickets.slice(0, 5).map((ticket) => <div key={ticket.id}><span><strong>{ticket.subject}</strong><small>{ticket.category} · SLA {ticket.response_due_at ? formatDate(ticket.response_due_at) : "—"}</small></span><Badge tone={ticket.status === "RESOLVED" ? "green" : "amber"}>{ticket.status}</Badge></div>)}
-          </div>
+          <SupportInbox tickets={tickets} />
         </section>
       </div>
+      <CrmSettings />
     </div>
   );
 }

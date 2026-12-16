@@ -207,127 +207,154 @@ async def _run_backfill(
         mef_client = MefClient(MefConnectorConfig.from_env())
 
     async def _on_ingest_result(conn: AsyncConnection, resource: str, result: IngestResult) -> None:
-        if with_documents and result.act_upsert is not None:
-            attachment = await process_khmdhs_attachment(
-                conn,
-                resource=resource,
-                adam=result.adam_normalized,
-                act_id=result.act_upsert.act_id,
-                rate_limiter=client.request_rate_limiter,
-            )
-            if attachment is not None:
-                print(
-                    f"  processed ΚΗΜΔΗΣ document {attachment.document_id} "
-                    f"({attachment.page_count} page(s))"
-                )
-        if resolve_adam_chains:
-            await resolve_adam_chain_for_act(
-                conn,
-                client=client,
-                raw_store=raw_store,
-                seed_adam_normalized=result.adam_normalized,
-                delivery_channel=delivery_channel if fire_alerts else None,
-            )
-        if fire_alerts and result.act_upsert is not None:
-            fired = await evaluate_and_fire_all_tenants(
-                conn, act_upsert=result.act_upsert, delivery_channel=delivery_channel
-            )
-            if fired:
-                print(f"  fired {fired} alert(s) for {result.adam_normalized}")
-        if diavgeia_client is not None and result.act_upsert is not None:
-            any_direct_link = False
-            for ada in result.act_upsert.related_ada:
-                decision_act_id = await resolve_decision_for_ada(
+        # Each provider is its own failure boundary, as in scheduled.py: one slow or
+        # broken provider (ΜΕΦ hung on every query on 15 December 2026) must not skip
+        # the ones after it, search indexing included. The record is still reported
+        # as failed, with every step's error.
+        step_errors: list[str] = []
+
+        try:
+            if with_documents and result.act_upsert is not None:
+                attachment = await process_khmdhs_attachment(
                     conn,
-                    client=diavgeia_client,
-                    raw_store=raw_store,
-                    ada=ada,
-                    origin_act_id=result.act_upsert.act_id,
-                    process_documents=with_documents,
+                    resource=resource,
+                    adam=result.adam_normalized,
+                    act_id=result.act_upsert.act_id,
+                    rate_limiter=client.request_rate_limiter,
                 )
-                if decision_act_id is not None:
-                    any_direct_link = True
-                    print(f"  linked Διαύγεια decision {ada} -> act {result.act_upsert.act_id}")
-            if with_diavgeia_search and not any_direct_link:
-                title, buyer_name = await _fetch_act_title_and_buyer_name(conn, result.act_upsert.act_id)
-                if title and buyer_name:
-                    search_act_id = await resolve_decision_via_search(
+                if attachment is not None:
+                    print(
+                        f"  processed ΚΗΜΔΗΣ document {attachment.document_id} "
+                        f"({attachment.page_count} page(s))"
+                    )
+        except Exception as exc:  # noqa: BLE001 — see step_errors above
+            step_errors.append(f"documents: {type(exc).__name__}: {exc}")
+        try:
+            if resolve_adam_chains:
+                await resolve_adam_chain_for_act(
+                    conn,
+                    client=client,
+                    raw_store=raw_store,
+                    seed_adam_normalized=result.adam_normalized,
+                    delivery_channel=delivery_channel if fire_alerts else None,
+                )
+        except Exception as exc:  # noqa: BLE001 — see step_errors above
+            step_errors.append(f"adamChain: {type(exc).__name__}: {exc}")
+        try:
+            if fire_alerts and result.act_upsert is not None:
+                fired = await evaluate_and_fire_all_tenants(
+                    conn, act_upsert=result.act_upsert, delivery_channel=delivery_channel
+                )
+                if fired:
+                    print(f"  fired {fired} alert(s) for {result.adam_normalized}")
+        except Exception as exc:  # noqa: BLE001 — see step_errors above
+            step_errors.append(f"alerts: {type(exc).__name__}: {exc}")
+        try:
+            if diavgeia_client is not None and result.act_upsert is not None:
+                any_direct_link = False
+                for ada in result.act_upsert.related_ada:
+                    decision_act_id = await resolve_decision_for_ada(
                         conn,
                         client=diavgeia_client,
                         raw_store=raw_store,
+                        ada=ada,
                         origin_act_id=result.act_upsert.act_id,
-                        organization_query=buyer_name,
-                        title_query=title,
                         process_documents=with_documents,
                     )
-                    if search_act_id is not None:
-                        print(f"  linked Διαύγεια decision via search -> act {result.act_upsert.act_id}")
+                    if decision_act_id is not None:
+                        any_direct_link = True
+                        print(f"  linked Διαύγεια decision {ada} -> act {result.act_upsert.act_id}")
+                if with_diavgeia_search and not any_direct_link:
+                    title, buyer_name = await _fetch_act_title_and_buyer_name(conn, result.act_upsert.act_id)
+                    if title and buyer_name:
+                        search_act_id = await resolve_decision_via_search(
+                            conn,
+                            client=diavgeia_client,
+                            raw_store=raw_store,
+                            origin_act_id=result.act_upsert.act_id,
+                            organization_query=buyer_name,
+                            title_query=title,
+                            process_documents=with_documents,
+                        )
+                        if search_act_id is not None:
+                            print(f"  linked Διαύγεια decision via search -> act {result.act_upsert.act_id}")
+        except Exception as exc:  # noqa: BLE001 — see step_errors above
+            step_errors.append(f"Διαύγεια: {type(exc).__name__}: {exc}")
         contractor_entities = (
             result.act_upsert.contractor_entities
             if result.act_upsert is not None
             else []
         )
-        if gemi_provider is not None:
-            for contractor_entity_id, contractor_afm in contractor_entities:
-                if not contractor_afm:
-                    continue
-                snapshot_result = await resolve_company_snapshot(
-                    conn,
-                    provider=gemi_provider,
-                    raw_store=raw_store,
-                    afm_normalized=contractor_afm,
-                    entity_id=contractor_entity_id,
-                )
-                if snapshot_result.wrote_new_snapshot:
-                    print(f"  refreshed ΓΕΜΗ snapshot for {contractor_afm}")
-                    status_fired = await evaluate_company_status_change_for_all_tenants(
+        try:
+            if gemi_provider is not None:
+                for contractor_entity_id, contractor_afm in contractor_entities:
+                    if not contractor_afm:
+                        continue
+                    snapshot_result = await resolve_company_snapshot(
                         conn,
+                        provider=gemi_provider,
+                        raw_store=raw_store,
+                        afm_normalized=contractor_afm,
                         entity_id=contractor_entity_id,
-                        old_status=snapshot_result.old_status,
-                        new_status=snapshot_result.new_status,
-                        delivery_channel=delivery_channel,
                     )
-                    if status_fired:
-                        print(
-                            f"  fired {status_fired} company.status_changed alert(s) "
-                            f"({snapshot_result.old_status} -> {snapshot_result.new_status})"
+                    if snapshot_result.wrote_new_snapshot:
+                        print(f"  refreshed ΓΕΜΗ snapshot for {contractor_afm}")
+                        status_fired = await evaluate_company_status_change_for_all_tenants(
+                            conn,
+                            entity_id=contractor_entity_id,
+                            old_status=snapshot_result.old_status,
+                            new_status=snapshot_result.new_status,
+                            delivery_channel=delivery_channel,
                         )
-        if anaptyxi_client is not None and result.act_upsert is not None and (
-            result.act_upsert.funding_ref_candidates
-            or any(afm for _, afm in contractor_entities)
-        ):
-            act_details = await _fetch_act_details_for_anaptyxi(conn, result.act_upsert.act_id)
-            contractor_afms = [afm for _, afm in contractor_entities if afm] or [None]
-            for contractor_afm in contractor_afms:
-                funding_project_id = await resolve_funding_link_for_act(
-                    conn,
-                    client=anaptyxi_client,
-                    raw_store=raw_store,
-                    act_id=result.act_upsert.act_id,
-                    mis_candidates=result.act_upsert.funding_ref_candidates,
-                    beneficiary_afm=act_details["buyer_afm"],
-                    contractor_afm=contractor_afm,
-                    act_title=act_details["title"],
-                    act_date=act_details["date"],
-                    related_ada_candidates=result.act_upsert.related_ada,
-                    act_amount=act_details["amount"],
-                    act_region=act_details["region"],
-                )
-                if funding_project_id is not None:
-                    print(f"  linked ΑΝΑΠΤΥΞΗ funding project -> act {result.act_upsert.act_id}")
-        if mef_client is not None:
-            for contractor_entity_id, contractor_afm in contractor_entities:
-                if not contractor_afm:
-                    continue
-                ingested = await resolve_expenses_for_contractor(
-                    conn,
-                    client=mef_client,
-                    raw_store=raw_store,
-                    contractor_entity_id=contractor_entity_id,
-                    afm_normalized=contractor_afm,
-                )
-                if ingested:
-                    print(f"  ingested {ingested} ΜΕΦ expense(s) for {contractor_afm}")
+                        if status_fired:
+                            print(
+                                f"  fired {status_fired} company.status_changed alert(s) "
+                                f"({snapshot_result.old_status} -> {snapshot_result.new_status})"
+                            )
+        except Exception as exc:  # noqa: BLE001 — see step_errors above
+            step_errors.append(f"ΓΕΜΗ: {type(exc).__name__}: {exc}")
+        try:
+            if anaptyxi_client is not None and result.act_upsert is not None and (
+                result.act_upsert.funding_ref_candidates
+                or any(afm for _, afm in contractor_entities)
+            ):
+                act_details = await _fetch_act_details_for_anaptyxi(conn, result.act_upsert.act_id)
+                contractor_afms = [afm for _, afm in contractor_entities if afm] or [None]
+                for contractor_afm in contractor_afms:
+                    funding_project_id = await resolve_funding_link_for_act(
+                        conn,
+                        client=anaptyxi_client,
+                        raw_store=raw_store,
+                        act_id=result.act_upsert.act_id,
+                        mis_candidates=result.act_upsert.funding_ref_candidates,
+                        beneficiary_afm=act_details["buyer_afm"],
+                        contractor_afm=contractor_afm,
+                        act_title=act_details["title"],
+                        act_date=act_details["date"],
+                        related_ada_candidates=result.act_upsert.related_ada,
+                        act_amount=act_details["amount"],
+                        act_region=act_details["region"],
+                    )
+                    if funding_project_id is not None:
+                        print(f"  linked ΑΝΑΠΤΥΞΗ funding project -> act {result.act_upsert.act_id}")
+        except Exception as exc:  # noqa: BLE001 — see step_errors above
+            step_errors.append(f"ΑΝΑΠΤΥΞΗ: {type(exc).__name__}: {exc}")
+        try:
+            if mef_client is not None:
+                for contractor_entity_id, contractor_afm in contractor_entities:
+                    if not contractor_afm:
+                        continue
+                    ingested = await resolve_expenses_for_contractor(
+                        conn,
+                        client=mef_client,
+                        raw_store=raw_store,
+                        contractor_entity_id=contractor_entity_id,
+                        afm_normalized=contractor_afm,
+                    )
+                    if ingested:
+                        print(f"  ingested {ingested} ΜΕΦ expense(s) for {contractor_afm}")
+        except Exception as exc:  # noqa: BLE001 — see step_errors above
+            step_errors.append(f"ΜΕΦ: {type(exc).__name__}: {exc}")
         if opensearch_http_client is not None and opensearch_config is not None and result.act_upsert is not None:
             try:
                 await index_single_act(conn, opensearch_http_client, opensearch_config, result.act_upsert.act_id)
@@ -335,6 +362,8 @@ async def _run_backfill(
                 logging.getLogger("procintel.khmdhs.cli").exception(
                     "OpenSearch indexing failed for act %s", result.act_upsert.act_id
                 )
+        if step_errors:
+            raise RuntimeError("; ".join(step_errors))
 
     hook = (
         _on_ingest_result

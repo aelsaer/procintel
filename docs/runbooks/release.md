@@ -24,6 +24,29 @@ docker compose --env-file infra/docker/.env.production \
 Do not deploy if migrations, backend tests, frontend lint/build, integration
 tests, or the GitHub Actions workflow fail.
 
+## Platform workers and provider setup
+
+Release the API, web and `platform-maintenance` service together. The maintenance
+service starts after migrations and handles framework reminders, digests, CRM
+polling, document embeddings and support escalation independently of daily ingestion.
+See [platform feature activation](platform-features.md) for provider configuration,
+the public Stripe webhook URL, historical backfill and feature limitations.
+
+After configuring the intended environment and applying migrations:
+
+```bash
+docker compose --env-file infra/docker/.env.production \
+  -f infra/docker/docker-compose.production.yml up -d --build api web platform-maintenance
+docker compose --env-file infra/docker/.env.production \
+  -f infra/docker/docker-compose.production.yml logs --tail=100 platform-maintenance
+docker compose --env-file infra/docker/.env.production \
+  -f infra/docker/docker-compose.production.yml run --rm platform-maintenance \
+  python -m services.product.maintenance backfill --limit 500
+```
+
+Repeat the bounded backfill until both counts are zero, after any concurrent
+ingestion finishes. Confirm maintenance sweeps complete without `FAILED` log entries.
+
 ## Two-day acceptance slice
 
 Run a fresh isolated slice before a source-contract or ingestion release:

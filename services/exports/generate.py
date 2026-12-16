@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from packages.domain.tables import export_jobs
 from packages.object_storage import configured_object_store
 from packages.tenancy import all_tenant_ids, tenant_session
-from services.search_index.lexical import query_concept_pattern
+from services.search_index.lexical import query_concept_pattern, taxonomy_cpv_patterns
 
 
 def _async_url(value: str) -> str:
@@ -53,15 +53,17 @@ def _safe_export_path(storage_path: str, root: Path) -> Path | None:
 def _scope_params(filters: dict[str, Any]) -> dict[str, Any]:
     cpv_values = _filter_values(filters.get("cpv_prefix")) + _filter_values(filters.get("cpv_prefixes"))
     keyword_values = _filter_values(filters.get("keyword")) + _filter_values(filters.get("keywords"))
-    cpv_likes = [f"{value.split('-', 1)[0][:8]}%" for value in dict.fromkeys(cpv_values)]
     keyword_patterns = [
         pattern
         for value in dict.fromkeys(keyword_values)
         if (pattern := query_concept_pattern(value)) is not None
     ]
     taxonomy_match_mode = str(filters.get("taxonomy_match") or "ANY").upper()
-    if taxonomy_match_mode == "KEYWORD_REQUIRED" and keyword_patterns:
-        cpv_likes = []
+    cpv_likes = taxonomy_cpv_patterns(
+        list(dict.fromkeys(cpv_values)),
+        match_mode=taxonomy_match_mode,
+        has_keywords=bool(keyword_patterns),
+    )
     taxonomy_match_all = (
         taxonomy_match_mode in {"ALL", "CPV_AND_KEYWORD"}
         or filters.get("taxonomy_match_any") is False
@@ -194,7 +196,12 @@ async def _export_rows(conn: AsyncConnection, *, tenant_id: uuid.UUID, export_ty
             SELECT pp.id AS process_id, pp.title, pp.lifecycle_status, pp.estimated_value,
                    buyer.canonical_name AS buyer, MAX(a.end_date) AS deadline,
                    STRING_AGG(DISTINCT cpv.cpv_code, ', ') AS cpv_codes,
-                   STRING_AGG(DISTINCT COALESCE(l.municipality_name,l.place_text,l.region_name), ', ') AS locations,
+                   STRING_AGG(DISTINCT COALESCE(
+                       l.municipality_name,
+                       l.regional_unit_name,
+                       l.region_name,
+                       CASE WHEN COALESCE(l.extraction_method, '') NOT LIKE 'POSTAL_%' THEN l.place_text END
+                   ), ', ') AS locations,
                    'KHMDHS/DIAVGEIA/TED' AS source_attribution
             FROM procurement_processes pp JOIN procurement_acts a ON a.process_id=pp.id AND a.is_current=TRUE
             LEFT JOIN entities buyer ON buyer.id=pp.buyer_entity_id LEFT JOIN act_cpv_codes cpv ON cpv.act_id=a.id

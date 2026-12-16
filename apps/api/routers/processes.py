@@ -9,12 +9,13 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from packages.domain.tables import procurement_acts
+from packages.domain.tables import procurement_acts, procurement_lots, procurement_line_items
+from services.analytics.unit_prices import benchmark_line
 from packages.schemas.responses import ProcessDetailResponse, ProcessTimelineResponse, TimelineNode
 from services.intelligence.tender_brief import load_tender_publication_bundle
 
@@ -98,6 +99,32 @@ async def get_process(process_id: str, conn: AsyncConnection = Depends(get_conn)
         first_observed_at=data["first_observed_at"],
         last_observed_at=data["last_observed_at"],
     )
+
+
+@router.get('/{process_id}/lots-and-items')
+async def process_lots_and_items(process_id: str, conn: AsyncConnection = Depends(get_conn)) -> dict:
+    pid = parse_uuid_or_422(process_id, label='process id')
+    current = select(procurement_acts.c.id).where(procurement_acts.c.process_id == pid,
+                                                procurement_acts.c.is_current.is_(True))
+    lots = (await conn.execute(select(procurement_lots).where(procurement_lots.c.act_id.in_(current))
+                              .order_by(procurement_lots.c.source_lot_id).limit(500))).mappings().all()
+    items = (await conn.execute(select(procurement_line_items).where(procurement_line_items.c.act_id.in_(current))
+                               .order_by(procurement_line_items.c.act_id, procurement_line_items.c.source_line_id)
+                               .limit(500))).mappings().all()
+    return {'lots': [dict(row) for row in lots], 'items': [dict(row) for row in items], 'limit': 500}
+
+
+@router.get('/{process_id}/line-items/{line_id}/benchmark')
+async def line_price_benchmark(process_id: str, line_id: str, lookback_days: int = Query(730, ge=30, le=3650),
+                               conn: AsyncConnection = Depends(get_conn)) -> dict:
+    pid = parse_uuid_or_422(process_id, label='process id')
+    lid = parse_uuid_or_422(line_id, label='line id')
+    exists = (await conn.execute(select(procurement_line_items.c.id).join(
+        procurement_acts, procurement_acts.c.id == procurement_line_items.c.act_id).where(
+            procurement_line_items.c.id == lid, procurement_acts.c.process_id == pid))).scalar_one_or_none()
+    if exists is None:
+        raise HTTPException(404, 'Line item not found')
+    return await benchmark_line(conn, lid, lookback_days=lookback_days)
 
 
 @router.get("/{process_id}/timeline", response_model=ProcessTimelineResponse)
