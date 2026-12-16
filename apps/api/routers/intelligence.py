@@ -309,24 +309,41 @@ async def tenant_opportunities(
     lexical_prefilter = query_prefilter(q or "")
     rows = (await conn.execute(sa.text(
         f"""
-        WITH act_summary AS (
-            SELECT a.process_id,
-                   MAX(a.amount_gross) AS amount,
-                   MAX(process_deadline.submission_deadline) AS deadline,
-                   MAX(COALESCE(a.publication_date, a.submission_date, a.decision_date)) AS last_event_date
+        -- Narrow to the processes this tenant can see before the per-act
+        -- eligibility checks: they are expensive, and a scored workspace
+        -- sees only its scored processes.
+        WITH scored AS MATERIALIZED (
+            SELECT tenant_score.process_id
+            FROM opportunity_scores tenant_score
+            WHERE tenant_score.tenant_id = CAST(:tenant_id AS uuid)
+              AND tenant_score.profile_version = COALESCE((
+                  SELECT tenant_profile.classification_version
+                  FROM business_profiles tenant_profile
+                  WHERE tenant_profile.tenant_id = CAST(:tenant_id AS uuid)
+              ), 1)
+        ),
+        open_act AS MATERIALIZED (
+            SELECT a.id, a.process_id, a.amount_gross, a.amount_net,
+                   a.publication_date, a.submission_date, a.decision_date,
+                   MAX(a.submission_deadline) OVER (PARTITION BY a.process_id) AS process_deadline
             FROM procurement_acts a
-            LEFT JOIN LATERAL (
-                SELECT MAX(deadline_act.submission_deadline) AS submission_deadline
-                FROM procurement_acts deadline_act
-                WHERE deadline_act.process_id = a.process_id
-                  AND deadline_act.is_current = TRUE
-                  AND deadline_act.act_type IN ('REQUEST', 'APPROVED_REQUEST', 'NOTICE')
-                  AND procintel_act_is_analytics_eligible(deadline_act.id)
-            ) process_deadline ON TRUE
             WHERE a.is_current = TRUE
-              AND procintel_act_is_analytics_eligible(a.id)
               AND a.act_type IN ('REQUEST', 'APPROVED_REQUEST', 'NOTICE')
               AND a.process_id IS NOT NULL
+              AND CASE
+                  WHEN CAST(:process_id AS uuid) IS NOT NULL THEN a.process_id = CAST(:process_id AS uuid)
+                  WHEN EXISTS (SELECT 1 FROM scored) THEN a.process_id IN (SELECT scored.process_id FROM scored)
+                  ELSE TRUE
+              END
+              AND procintel_act_is_analytics_eligible(a.id)
+        ),
+        act_summary AS (
+            SELECT a.process_id,
+                   MAX(a.amount_gross) AS amount,
+                   MAX(a.process_deadline) AS deadline,
+                   MAX(COALESCE(a.publication_date, a.submission_date, a.decision_date)) AS last_event_date
+            FROM open_act a
+            WHERE (a.process_deadline IS NULL OR a.process_deadline >= CURRENT_TIMESTAMP)
               AND NOT EXISTS (
                   SELECT 1
                   FROM procurement_acts completed
@@ -380,8 +397,6 @@ async def tenant_opportunities(
                   )
               )
             GROUP BY a.process_id
-            HAVING MAX(process_deadline.submission_deadline) IS NULL
-                OR MAX(process_deadline.submission_deadline) >= CURRENT_TIMESTAMP
         ),
         candidate AS (
             SELECT pp.id AS process_id, pp.title, pp.buyer_entity_id,
