@@ -20,6 +20,7 @@ import type { CompanyContractsResponse, CompanySummaryResponse } from "@/lib/api
 import { formatAmount } from "@/lib/format";
 import { EvidenceDrawer } from "@/components/evidence-drawer";
 import { CompanyWebIntelSection } from "@/components/company-web-intel";
+import { CompanyHeadToHeadSection } from "@/components/head-to-head";
 
 type SupplierIntelligence = {
   identity: { gemi_number: string | null; legal_form: string | null; company_status: string | null };
@@ -93,6 +94,8 @@ export default function CompanyPage({ params }: { params: Promise<{ id: string }
           <div className="compact-list">{intelligence?.market_activity.slice(0, 10).map((row, index) => <div className="compact-row" key={`${row.cpv_prefix}-${row.geography}-${index}`}><MapPinned size={16} /><span>{row.geography ?? "Χωρίς γεωγραφία"}<small>{row.cpv_prefix ? `CPV ${row.cpv_prefix}` : "Χωρίς CPV"} · {row.contracts} συμβάσεις</small></span><strong>{formatAmount(row.value === null ? null : Number(row.value))}</strong></div>)}</div>
         </Section>
       </div>
+
+      <CompanyHeadToHeadSection companyId={id} />
 
       <CompanyWebIntelSection companyId={id} />
 

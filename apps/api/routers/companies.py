@@ -28,6 +28,7 @@ from packages.source_clients.retry import (
     TransientServerError,
 )
 from packages.source_clients.raw_store import LocalFilesystemRawStore
+from services.analytics.head_to_head import company_head_to_head
 from services.analytics.web_presence import company_web_intel
 from services.ingestion.connectors.gemi.client import (
     GemiAuthenticationError,
@@ -250,3 +251,21 @@ async def get_company_web_intel(
         "filings": intel.filings,
         "financial_years": intel.financial_years,
     })
+
+
+@router.get("/{company_id}/head-to-head")
+async def get_company_head_to_head(
+    company_id: str,
+    cpv: str | None = Query(default=None, pattern=r"^\d{2,8}$", description="CPV prefix, such as 331"),
+    limit: int = Query(default=15, ge=1, le=50),
+    conn: AsyncConnection = Depends(get_conn),
+    _: AuthenticatedUser = Depends(get_current_user),
+) -> dict:
+    """Rivals met in tenders whose award decision lists the bidders: who won,
+    with the decision, page and quote. Tenders with several winners count as
+    met, not as won or lost. Partial coverage by nature."""
+    cid = parse_uuid_or_422(company_id, label="company id")
+    exists = (await conn.execute(select(entities.c.id).where(entities.c.id == cid))).first()
+    if exists is None:
+        raise HTTPException(status_code=404, detail=f"No entity found for id {company_id}")
+    return jsonable_encoder(await company_head_to_head(conn, cid, cpv_prefix=cpv, limit=limit))

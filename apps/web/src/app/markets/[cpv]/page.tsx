@@ -14,6 +14,7 @@ import {
   PageHeader,
   Section,
 } from "@/components/procurement-ui";
+import { MarketHeadToHeadSection } from "@/components/head-to-head";
 import type { CpvMarketResponse } from "@/lib/api";
 import { formatAmount, formatDate } from "@/lib/format";
 
@@ -169,6 +170,8 @@ export default function CpvMarketPage({
           </dl>
         </Section>
       </div>
+
+      <MarketHeadToHeadSection cpv={data.cpv_prefix} nuts={data.nuts} />
 
       <Section title="Φορείς της αγοράς" eyebrow="Πού πηγαίνουν τα χρήματα">
         {data.buyers.length ? (

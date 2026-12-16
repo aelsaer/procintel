@@ -10061,3 +10061,111 @@ a.competition-person:hover {
     text-align: left;
   }
 }
+
+/* Who beats whom: company and market pages */
+.head-to-head-summary,
+.head-to-head-more {
+  margin: 0 0 0.75rem;
+  color: var(--muted);
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
+.head-to-head-list,
+.head-to-head-list ul {
+  display: grid;
+  gap: 0.55rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.head-to-head-list > li {
+  min-width: 0;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.head-to-head-rival,
+.head-to-head-list details li {
+  display: grid;
+  grid-template-columns: 1.25rem minmax(0, 1fr) auto;
+  gap: 0.65rem;
+  align-items: center;
+}
+
+.head-to-head-list details li {
+  grid-template-columns: minmax(0, 1fr) auto 2rem;
+  padding-top: 0.55rem;
+  border-top: 1px solid var(--line);
+}
+
+.head-to-head-list span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.head-to-head-list small {
+  display: block;
+  margin-top: 0.15rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.head-to-head-list a {
+  font-weight: 600;
+}
+
+.head-to-head-list .icon-button {
+  width: 2rem;
+  height: 2rem;
+}
+
+.head-to-head-quote {
+  font-style: italic;
+}
+
+.head-to-head-list summary {
+  width: max-content;
+  margin: 0.45rem 0 0 1.9rem;
+  color: var(--blue);
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.head-to-head-list details ul {
+  margin: 0.5rem 0 0 1.9rem;
+}
+
+.head-to-head .data-table {
+  min-width: 0;
+}
+
+@media (max-width: 760px) {
+  .head-to-head-rival {
+    grid-template-columns: 1.25rem minmax(0, 1fr);
+  }
+
+  .head-to-head-rival .badge-row {
+    grid-column: 2;
+  }
+
+  .head-to-head-list details li {
+    grid-template-columns: minmax(0, 1fr) 2rem;
+  }
+
+  .head-to-head-list details li > span:first-child {
+    grid-column: 1 / -1;
+  }
+
+  .head-to-head-list details li > .badge {
+    justify-self: start;
+  }
+
+  .head-to-head-list details ul,
+  .head-to-head-list summary {
+    margin-left: 0;
+  }
+}

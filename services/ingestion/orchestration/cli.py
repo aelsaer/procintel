@@ -33,6 +33,7 @@ from services.analytics.opportunity_scoring import (
     tenant_ids_with_business_profiles,
 )
 from services.analytics.refresh import refresh_all_marts
+from services.competitors.bidder_scan import scan_documents
 from services.competitors.participation import backfill_winner_participations
 from services.data_quality.service import run_data_quality_checks
 from services.data_quality.completeness import persist_source_completeness_snapshots
@@ -331,6 +332,12 @@ async def _run_once(
                 except Exception as exc:  # noqa: BLE001 - downstream stages must still run
                     await conn.rollback()
                     print(f"competition facts: FAILED -> {type(exc).__name__}: {exc}")
+                try:
+                    bidder_totals = await scan_documents(conn, limit=int(os.environ.get("DAILY_BIDDER_SCAN_DOCUMENTS", "20000")))
+                    print(f"bidder lists in award decisions: {dict(bidder_totals)}")
+                except Exception as exc:  # noqa: BLE001 - downstream stages must still run
+                    await conn.rollback()
+                    print(f"bidder lists in award decisions: FAILED -> {type(exc).__name__}: {exc}")
 
             if with_geospatial:
                 try:

@@ -279,6 +279,8 @@ services:
       DAILY_MEF_MAX_LOOKUPS: ${DAILY_MEF_MAX_LOOKUPS:-500}
       DAILY_ANAPTYXI_MAX_LOOKUPS_PER_PERIOD: ${DAILY_ANAPTYXI_MAX_LOOKUPS_PER_PERIOD:-500}
       DAILY_VIES_MAX_LOOKUPS: ${DAILY_VIES_MAX_LOOKUPS:-500}
+      # Award decisions read per day for their bidder lists (services/competitors/bidder_scan.py).
+      DAILY_BIDDER_SCAN_DOCUMENTS: ${DAILY_BIDDER_SCAN_DOCUMENTS:-20000}
       # Competitor websites, publisher media and ΓΕΜΗ filings (services/web_intel/daily.py); 0 = off.
       DAILY_WEB_INTEL_FEEDS: ${DAILY_WEB_INTEL_FEEDS:-true}
       DAILY_WEB_INTEL_WEBSITES: ${DAILY_WEB_INTEL_WEBSITES:-40}

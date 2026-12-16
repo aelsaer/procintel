@@ -343,6 +343,64 @@ export interface CompanyWebIntel {
   financial_years: number[];
 }
 
+export type HeadToHeadOutcome = "WON" | "LOST" | "LOTS" | "OTHER_WON";
+
+/** GET /v1/companies/{id}/head-to-head — rivals met in award decisions that list the bidders. */
+export interface CompanyHeadToHead {
+  company_id: string;
+  cpv_prefix: string | null;
+  tenders_with_bidders: number;
+  single_winner_tenders: number;
+  won: number;
+  lost: number;
+  lot_tenders: number;
+  win_rate_pct: number | null;
+  min_tenders_for_rate: number;
+  rivals_total: number;
+  rivals: Array<{
+    company_id: string;
+    name: string | null;
+    met: number;
+    won: number;
+    lost: number;
+    lots: number;
+    other_won: number;
+    last_met: string | null;
+    tenders: Array<{
+      process_id: string;
+      title: string | null;
+      buyer_id: string | null;
+      buyer_name: string | null;
+      awarded_on: string | null;
+      cpv_code: string | null;
+      outcome: HeadToHeadOutcome;
+      rejected: boolean | null;
+      document_id: string | null;
+      page: number | null;
+      quote: string | null;
+      source_url: string | null;
+    }>;
+  }>;
+}
+
+/** GET /v1/markets/cpv/{prefix}/head-to-head */
+export interface MarketHeadToHead {
+  cpv_prefix: string;
+  nuts: string | null;
+  tenders_with_bidders: number;
+  single_winner_tenders: number;
+  pairs: Array<{
+    winner_id: string;
+    winner_name: string | null;
+    loser_id: string;
+    loser_name: string | null;
+    times: number;
+    last_on: string | null;
+    last_process_id: string;
+  }>;
+  bidders: Array<{ company_id: string; name: string | null; offers: number; won: number }>;
+}
+
 export interface CpvMarketLeader {
   supplier_id: string;
   supplier_name: string | null;
