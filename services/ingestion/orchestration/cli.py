@@ -55,6 +55,7 @@ from services.ingestion.connectors.inspire.scheduled import (
     refresh_inspire_reference_sources,
 )
 from services.ingestion.connectors.anaptyxi.config import SUPPORTED_PROGRAM_PERIODS
+from services.ingestion.connectors.khmdhs.references import link_acts
 from services.ingestion.enrichment_worker import run_pending_enrichment_jobs
 from services.ingestion.enrichment_reconciliation import (
     enqueue_process_diavgeia_search_jobs,
@@ -185,12 +186,21 @@ async def _run_once(
             else:
                 print("no ingestion jobs configured")
 
+            # Before everything that reads tenders: an act without a process
+            # is invisible to the analytics.
+            try:
+                link_totals = await link_acts(conn)
+                print(f"acts grouped from their references: {dict(link_totals)}")
+            except Exception as exc:  # noqa: BLE001 - downstream stages must still run
+                await conn.rollback()
+                print(f"acts grouped from their references: FAILED -> {type(exc).__name__}: {exc}")
+
             try:
                 enrichment_limit = int(
                     os.environ.get("DAILY_ENRICHMENT_MAX_JOBS", "30000")
                 )
                 adamchain_budget = int(
-                    os.environ.get("DAILY_ADAMCHAIN_MAX_LOOKUPS", "12000")
+                    os.environ.get("DAILY_ADAMCHAIN_MAX_LOOKUPS", "0")
                 )
                 adamchain_result = await run_pending_enrichment_jobs(
                     conn,

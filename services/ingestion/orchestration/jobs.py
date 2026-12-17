@@ -103,7 +103,9 @@ def default_jobs(*, raw_root: str = "./raw") -> tuple[list[ScheduledJob], list[s
     anaptyxi_budget = _lookup_budget_env("DAILY_ANAPTYXI_MAX_LOOKUPS_PER_PERIOD", 500)
     vies_budget = _positive_int_env("DAILY_VIES_MAX_LOOKUPS", 500)
     document_budget = _lookup_budget_env("DAILY_DOCUMENT_MAX_DOWNLOADS", 10000)
-    adamchain_budget = _lookup_budget_env("DAILY_ADAMCHAIN_MAX_LOOKUPS", 12000)
+    # Off by default: khmdhs/references.py groups acts from the references they
+    # carry, without a lookup each.
+    adamchain_budget = _lookup_budget_env("DAILY_ADAMCHAIN_MAX_LOOKUPS", 0)
 
     # Optional cross-cutting enrichment, not a job of its own — if
     # OPENSEARCH_URL isn't set, ΚΗΜΔΗΣ ingestion just runs without

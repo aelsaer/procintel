@@ -49,6 +49,7 @@ from packages.domain.tables import (
     act_identifiers,
     act_locations,
     act_parties,
+    act_references,
     entities,
     entity_identifiers,
     field_provenance,
@@ -252,6 +253,15 @@ async def find_or_create_entity_by_source_native(
         )
     )
     return entity_id
+
+
+async def write_references(conn: AsyncConnection, *, act_id: uuid.UUID, references: list[tuple[str, str]]) -> None:
+    """Replace the ΑΔΑΜ this act names. Always includes its own, which also
+    marks the act as read for references."""
+    await conn.execute(act_references.delete().where(act_references.c.act_id == act_id))
+    if references:
+        await conn.execute(
+            act_references.insert(), [{"act_id": act_id, "field": field, "adam": adam} for field, adam in references])
 
 
 async def upsert_act(
@@ -499,6 +509,8 @@ async def upsert_act(
         )
         if value
     ]
+
+    await write_references(conn, act_id=act_id, references=normalized.references or [("referenceNumber", normalized.adam_normalized)])
 
     from services.ingestion.line_items import persist_lots_and_lines
     await persist_lots_and_lines(

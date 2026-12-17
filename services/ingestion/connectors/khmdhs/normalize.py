@@ -281,6 +281,49 @@ def normalize_adam(value: str) -> str:
     return value.strip().upper()
 
 
+_ADAM = re.compile(r"\d{2}(?:REQ|PROC|AWRD|SYMV|PAY)\d{9}")
+
+# Where each resource names the other records of its procurement. Free-text and
+# cancellation fields are left out: an ΑΔΑΜ there can be about anything.
+REFERENCE_FIELDS: dict[str, tuple[str, ...]] = {
+    "request": ("previousRequestReferenceNumber", "approvalRefNo", "noticeRefNo", "auctionRefNo", "paymentRefNo"),
+    "notice": ("approvedRequests.code", "auctionRefNo", "amendedNoticeADAM", "relatedNoticeADAM", "amendsNoticeRefNo"),
+    "auction": (
+        "approvedRequestsList.code", "noticeRefNo", "contractRefNo", "paymentRefNo", "amendedAuctionADAM",
+        "amendsAuctionRefNo",
+    ),
+    "contract": (
+        "objectDetailsList.requestRefNo", "noticeReferenceNumber", "auctionRefNo", "prevReferenceNo", "nextRefNo",
+        "paymentRefNo",
+    ),
+    "payment": ("requestRefNo", "auctionRefNo", "contractRefNo"),
+}
+
+
+def _values_at(raw: Any, path: str) -> list[Any]:
+    current = [raw]
+    for key in path.split("."):
+        found: list[Any] = []
+        for item in current:
+            value = item.get(key) if isinstance(item, dict) else None
+            found.extend(value if isinstance(value, list) else [value])
+        current = found
+    return current
+
+
+def extract_references(raw: dict[str, Any], *, resource: str) -> list[tuple[str, str]]:
+    """(field, ΑΔΑΜ) pairs the record names, its own first. A trailing star
+    marks a modification in ΚΗΜΔΗΣ lists and is not part of the number."""
+    own = normalize_adam(str(raw["referenceNumber"]))
+    found = [("referenceNumber", own)]
+    for path in REFERENCE_FIELDS.get(resource, ()):
+        for value in _values_at(raw, path):
+            adam = normalize_adam(value.strip().rstrip("*")) if isinstance(value, str) else ""
+            if adam != own and _ADAM.fullmatch(adam):
+                found.append((path, adam))
+    return list(dict.fromkeys(found))
+
+
 class NormalizedParty(BaseModel):
     afm_raw: str | None = None
     afm_normalized: str | None = None
@@ -316,6 +359,7 @@ class NormalizedAct(BaseModel):
     buyer: NormalizedParty | None = None
     contractor: NormalizedParty | None = None
     contractors: list[NormalizedParty] = Field(default_factory=list)
+    references: list[tuple[str, str]] = Field(default_factory=list)  # (field, ΑΔΑΜ), see extract_references
     related_ada: list[str] = []  # decisionRelatedAda / contractRelatedAda(ADA) / cancellationADA
     commitment_no: str | None = None
     aaht_raw: str | None = None
@@ -496,6 +540,7 @@ def normalize_khmdhs_record(raw: dict[str, Any], *, resource: str) -> Normalized
         ),
         contractor=primary_contractor,
         contractors=contractor_parties,
+        references=extract_references(raw, resource=resource),
         related_ada=related_ada,
         commitment_no=raw.get("commitmentNo") or raw.get("paymentCommitmentCode"),
         aaht_raw=raw.get("aaht"),

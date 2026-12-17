@@ -378,7 +378,15 @@ async def _link_chain(
             )
 
 
-async def _merge_process(conn: AsyncConnection, *, survivor_id: uuid.UUID, merged_id: uuid.UUID) -> None:
+async def _merge_process(
+    conn: AsyncConnection,
+    *,
+    survivor_id: uuid.UUID,
+    merged_id: uuid.UUID,
+    reason: str = "adamChain revealed a shared act across two previously separate processes",
+    link_method: str = "ADAMCHAIN",
+    performed_by: str = "services.ingestion.connectors.khmdhs.adamchain",
+) -> None:
     if survivor_id == merged_id:
         return
 
@@ -428,9 +436,9 @@ async def _merge_process(conn: AsyncConnection, *, survivor_id: uuid.UUID, merge
             id=uuid.uuid4(),
             surviving_process_id=survivor_id,
             merged_process_id=merged_id,
-            merge_reason="adamChain revealed a shared act across two previously separate processes",
-            evidence={"link_method": "ADAMCHAIN"},
-            performed_by="services.ingestion.connectors.khmdhs.adamchain",
+            merge_reason=reason,
+            evidence={"link_method": link_method},
+            performed_by=performed_by,
         )
     )
 

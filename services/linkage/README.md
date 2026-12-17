@@ -10,7 +10,8 @@ here:
 
 | Where the real logic lives | What it links |
 |---|---|
-| `services/ingestion/connectors/khmdhs/adamchain.py` | ΑΔΑΜ chain resolution (`decisionRelatedAdam`/`contractRelatedAdam`/...) — the primary `process_members`/process-grouping mechanism |
+| `services/ingestion/connectors/khmdhs/references.py` | Groups ΚΗΜΔΗΣ acts by the ΑΔΑΜ they name (`act_references`), with no lookups — the primary `process_members`/process-grouping mechanism since December 2026 |
+| `services/ingestion/connectors/khmdhs/adamchain.py` | ΑΔΑΜ chain lookups, one request per act; off by default (`DAILY_ADAMCHAIN_MAX_LOOKUPS=0`). Useful when a connecting record is missing |
 | `services/ingestion/connectors/diavgeia/resolve.py` | ΑΔΑ-referenced Διαύγεια decisions → `act_links(APPROVES, ...)`, confidence 1.0 (direct fetch) or 0.75 (SEARCH fallback) |
 | `services/ingestion/connectors/ted/resolve.py` | TED notice ↔ ΚΗΜΔΗΣ process matching → `act_links` |
 | `services/ingestion/connectors/anaptyxi/resolve.py` | ΕΣΠΑ/ΑΝΑΠΤΥΞΗ funding project ↔ process matching → `funding_links` |

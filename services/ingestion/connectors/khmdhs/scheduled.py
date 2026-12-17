@@ -318,21 +318,24 @@ async def run_scheduled_window(
                 source_record_id=result.source_record_id,
             )
 
-        await _attempt(
-            "KHMDHS_ADAMCHAIN",
-            result.adam_normalized,
-            lambda: resolve_adam_chain_for_act(
-                inner_conn,
-                client=client,
-                raw_store=raw_store,
-                seed_adam_normalized=result.adam_normalized,
-                delivery_channel=delivery_channel,
-            ),
-            payload={"adam": result.adam_normalized},
-            object_type="procurement_act",
-            object_id=result.act_upsert.act_id if result.act_upsert is not None else None,
-            source_record_id=result.source_record_id,
-        )
+        # A budget of 0 switches the lookups off altogether: queueing one per
+        # record would only pile up jobs nobody runs.
+        if (provider_lookup_budgets or {}).get("KHMDHS_ADAMCHAIN") != 0:
+            await _attempt(
+                "KHMDHS_ADAMCHAIN",
+                result.adam_normalized,
+                lambda: resolve_adam_chain_for_act(
+                    inner_conn,
+                    client=client,
+                    raw_store=raw_store,
+                    seed_adam_normalized=result.adam_normalized,
+                    delivery_channel=delivery_channel,
+                ),
+                payload={"adam": result.adam_normalized},
+                object_type="procurement_act",
+                object_id=result.act_upsert.act_id if result.act_upsert is not None else None,
+                source_record_id=result.source_record_id,
+            )
         if result.act_upsert is not None:
             await _attempt(
                 "ALERTS",

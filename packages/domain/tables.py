@@ -1104,6 +1104,14 @@ act_links = sa.Table(
     sa.Column("created_at", sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.func.now()),
 )
 
+act_references = sa.Table(
+    "act_references",
+    metadata,
+    sa.Column("act_id", UUID(as_uuid=True), sa.ForeignKey("procurement_acts.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("adam", sa.Text, primary_key=True),
+    sa.Column("field", sa.Text, primary_key=True),
+)
+
 process_members = sa.Table(
     "process_members",
     metadata,
