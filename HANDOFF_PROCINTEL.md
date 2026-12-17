@@ -31,17 +31,19 @@ instead of switching databases.
   `ALTER TABLE procurement_acts ENABLE TRIGGER trg_procurement_act_score_queue;`
   It queues a re-score of every workspace per inserted act, which serialises
   parallel crawlers. Re-score all workspaces once after the load.
-- Catch-up 11 August to 15 December, alerts off, started 16 December about
-  15:35 UTC, expected to take 16-23 hours:
-  - `procintel-catchup-a/b/c`: ΚΗΜΔΗΣ, eight passes each, so days refused by
-    ΚΗΜΔΗΣ (HTTP 429, in short bursts) are retried. Resume keys
-    `catchup-2026-08-11-2026-09-22`, `catchup-2026-09-23-2026-11-03`,
-    `catchup-2026-11-04-2026-12-15`; progress is in `connector_runs`.
-  - `procintel-catchup-ted`: Greek TED notices in weekly chunks. One long TED
-    run holds a transaction open and blocks the ΚΗΜΔΗΣ workers.
-  - `procintel-gemi-drain`: the ΓΕΜΗ lookups already queued (1,226 at start).
-  They are plain containers: after a Docker restart, start them again with
-  `docker start <name>`; finished days are skipped.
+- Loading, alerts off, restarted 17 December with the steps in the order the
+  "can I win?" verdict needs them. Containers `procintel-load-a/b/c` run
+  `scripts/load_khmdhs_ranges.sh`:
+  1. awards, contracts and notices of 11 August - 15 December;
+  2. awards and contracts of 1 July 2025 - 10 August 2026;
+  3. requests and payments of 11 August - 15 December;
+  4. everything else of the older range.
+  Refused days are retried; progress is in `connector_runs` (resume keys
+  `catchup-<from>-<to>`, `history-<from>-<to>`). After a restart:
+  `docker start procintel-load-a procintel-load-b procintel-load-c`.
+  The PC sleeping pauses them: 17 hours were lost on 16-17 December.
+- TED for Greece is loaded to 15 December, and the queued ΓΕΜΗ lookups ran until
+  the PC slept (about 700 left).
 - Competitor web data copied from `procintel_candidate_20261201` for the 122
   companies whose ID and ΑΦΜ match: 64 websites, 652 facts, 2,442 filings,
   421 articles, 12 mentions.
@@ -51,19 +53,18 @@ When the workers have finished, in this order:
 1. No `FAILED` or `PARTIAL` day without a later `SUCCEEDED` row in
    `connector_runs` for the three resume keys; otherwise start that worker again.
 2. Switch the scoring trigger on again (command above).
-3. Queue lifecycle lookups (`scripts/enqueue_adamchain_jobs.py`) and ΓΕΜΗ and
-   Διαύγεια for the new suppliers and acts
-   (`scripts/enrich_existing.py --date-from 2026-08-11 --date-to 2026-12-15`).
+3. Group the acts: `python -m services.ingestion.connectors.khmdhs.references link`
+   (add `--dry-run` to see the effect first). No lookups needed; repeat it
+   whenever more records are in. Then ΓΕΜΗ and Διαύγεια for the new suppliers
+   and acts (`scripts/enrich_existing.py --date-from 2026-08-11 --date-to 2026-12-15`).
 4. Refresh the marts, re-score all workspaces, rebuild the search indexes
    (`scripts/finalize_data_plane.py`).
 5. Set `last_ingested_date` to 2026-12-15 for `KHMDHS/ALL/GLOBAL` and
    `TED/ALL/GR` in `source_cursors`.
 6. Start `ingestion-scheduler` (daily at 02:30, ΜΕΦ off).
-7. Load older history, approved 16 December: ΚΗΜΔΗΣ from 1 July 2025 to
-   10 August 2026, newest months first, same command and options as the
-   catch-up (alerts off, scoring trigger off while it runs). The "can I win?"
-   verdict needs 12 covered months of awards before a tender; before July 2026
-   the live database has almost none with a named winner.
+7. The scheduler can start once steps 1 and 3 of the loading are done; older
+   history may still be loading then. The verdict needs 12 well-covered months
+   of awards before a tender.
 8. Run `python -m services.competitors.bidder_scan` once the new award
    decisions are downloaded and linked to their tenders. Until then "who beats
    whom" rests on the 7,000 decisions loaded by August.
