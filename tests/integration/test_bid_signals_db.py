@@ -28,7 +28,7 @@ pytestmark = pytest.mark.skipif(not DATABASE_URL, reason="DATABASE_URL is not se
 NOTICE_DAY = date(2026, 5, 1)
 
 
-async def _process(conn, *, buyer, cpv, act_type, day, supplier=None, created) -> uuid.UUID:
+async def _process(conn, *, buyer, cpv, act_type, day, supplier=None, procedure=None, created) -> uuid.UUID:
     process_id, act_id, source_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     await conn.execute(source_records.insert().values(
         id=source_id, source_system="TEST", resource_type="contract", source_native_id=str(act_id),
@@ -38,7 +38,7 @@ async def _process(conn, *, buyer, cpv, act_type, day, supplier=None, created) -
     await conn.execute(procurement_processes.insert().values(
         id=process_id, public_id=f"signals-{process_id}", title="Signals test", buyer_entity_id=buyer,
     ))
-    values = {"submission_date": day, "amount_net": Decimal("50000")}
+    values = {"submission_date": day, "amount_net": Decimal("50000"), "procedure_type": procedure}
     if act_type == "NOTICE":
         values.update(publication_date=day, submission_deadline=datetime.combine(
             day + timedelta(days=10), datetime.min.time(), tzinfo=timezone.utc))
@@ -72,6 +72,11 @@ async def test_incumbent_and_group_use_only_awards_before_the_tender():
             for offset, supplier in ((300, b), (250, a), (200, a), (150, a), (100, a), (50, a)):
                 await _process(conn, buyer=buyer, cpv=cpv, act_type="AWARD",
                                day=NOTICE_DAY - timedelta(days=offset), supplier=supplier, created=created)
+            # Direct awards to the same company: nobody competed, so they are
+            # not in the group, but the buyer's habit still shows in W-01.
+            for offset in (240, 140, 40):
+                await _process(conn, buyer=buyer, cpv=cpv, act_type="AWARD", procedure="Απευθείας ανάθεση",
+                               day=NOTICE_DAY - timedelta(days=offset), supplier=a, created=created)
             # Awarded after the tender was published: must not count.
             await _process(conn, buyer=buyer, cpv=cpv, act_type="AWARD",
                            day=NOTICE_DAY + timedelta(days=20), supplier=c, created=created)
@@ -80,17 +85,27 @@ async def test_incumbent_and_group_use_only_awards_before_the_tender():
 
             result = await compute_bid_signals(conn, target)
             assert result is not None and result.as_of == NOTICE_DAY
-            assert result.group == f"CPV {cpv[:4]} · EL43"
-            assert result.group_size == 6
+            assert result.group == f"CPV {cpv[:4]} · EL43 · διαγωνισμοί"
+            assert (result.group_size, result.group_procedures) == (6, "COMPETITIVE")
             by_code = {signal.code: signal for signal in result.signals}
             assert by_code["W-01"].status == COMPUTABLE
             assert by_code["W-01"].value["supplier_name"] == "ACME ΑΕ"
-            assert (by_code["W-01"].value["streak"], by_code["W-01"].value["wins"]) == (5, 5)
+            assert (by_code["W-01"].value["streak"], by_code["W-01"].value["wins"]) == (8, 8)
             assert by_code["W-02"].value["top_share_pct"] == pytest.approx(83.3)
             assert "Later ΟΕ" not in str(result.as_dict())
             rivals = by_code["W-06"].value["competitors"]
             assert [r["supplier_name"] for r in rivals] == ["ACME ΑΕ", "Beta ΙΚΕ"]
             assert rivals[0]["won_at_buyer"] is True and rivals[0]["wins"] == 5
+
+            # Three direct awards are too few, so a direct-award invitation is
+            # compared with every procedure, and says so.
+            invitation = await _process(conn, buyer=buyer, cpv=cpv, act_type="NOTICE", day=NOTICE_DAY,
+                                        procedure="Απευθείας ανάθεση", created=created)
+            await conn.execute(sa.text("REFRESH MATERIALIZED VIEW process_rollups"))
+            mixed = await compute_bid_signals(conn, invitation)
+            assert mixed is not None
+            assert (mixed.group_size, mixed.group_procedures) == (9, "ALL")
+            assert mixed.group.endswith("όλες οι διαδικασίες")
 
             for process_id, act_id, source_id in created:
                 for table in (act_parties, act_locations, act_cpv_codes):

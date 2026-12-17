@@ -17,10 +17,13 @@ from packages.domain.tables import (
     act_identifiers,
     act_parties,
     entities,
+    opportunity_scores,
     procurement_acts,
     procurement_processes,
     source_records,
+    tender_verdicts,
 )
+from services.product.tender_decision import refresh_verdicts
 
 DATABASE_URL = os.environ.get("DATABASE_URL")
 pytestmark = pytest.mark.skipif(not DATABASE_URL, reason="DATABASE_URL is not set")
@@ -114,9 +117,31 @@ async def test_verdict_endpoint_reads_profile_deadlines_and_awards(monkeypatch) 
             pdf = await client.get(f"/v1/bid-reports/{processes['ours']}/pdf")
             assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF-")
             assert (await client.get(f"/v1/bid-reports/{uuid.uuid4()}/verdict")).status_code == 404
+
+            # The list shows the stored verdicts, tenders to skip last.
+            async with engine.begin() as conn:
+                await conn.execute(opportunity_scores.insert(), [
+                    {
+                        "id": uuid.uuid4(), "tenant_id": tenant, "process_id": processes[name], "profile_version": 1,
+                        "total_score": score, "cpv_company_fit_score": 1, "buyer_affinity_score": 1, "timing_score": 1,
+                        "competitive_attractiveness_score": 1, "contract_value_fit_score": 1,
+                        "data_confidence_score": 1, "evidence": [],
+                    }
+                    for name, score in (("other field", 90), ("ours", 40))
+                ])
+            async with engine.connect() as conn:
+                assert await refresh_verdicts(conn, tenant) == 2
+                assert await refresh_verdicts(conn, tenant) == 2  # replaces, never piles up
+            rows = (await client.get("/v1/intelligence/opportunities")).json()
+            assert [(row["process_id"], row["verdict"]) for row in rows] == [
+                (str(processes["ours"]), "CONSIDER"), (str(processes["other field"]), "SKIP"),
+            ]
+            assert rows[0]["verdict_headline"] == found["ours"]["headline"]
     finally:
         async with engine.begin() as conn:
             ids = [row["id"] for row in acts.values()]
+            for table in (tender_verdicts, opportunity_scores):
+                await conn.execute(sa.delete(table).where(table.c.tenant_id == tenant))
             for table in (act_parties, act_cpv_codes, act_identifiers):
                 await conn.execute(sa.delete(table).where(table.c.act_id.in_(ids)))
             await conn.execute(sa.delete(procurement_acts).where(procurement_acts.c.id.in_(ids)))

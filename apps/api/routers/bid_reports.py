@@ -14,12 +14,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from packages.auth.jwt_verifier import AuthenticatedUser
-from services.analytics.bid_signals import BidSignals, compute_bid_signals
 from services.intelligence.tender_brief import links_for_display_identifier
 from services.product.bid_report import recommended_actions, render_bid_report_pdf
 from services.product.entitlements import EntitlementLimitExceeded, consume_entitlement
-from services.product.tender_decision import load_tender_facts
-from services.product.verdict import Verdict, decide
+from services.product.tender_decision import decide_tender, load_requirements, load_tender
+from services.product.verdict import Verdict
 
 from ..auth import get_current_user
 from ..db import get_tenant_scoped_conn
@@ -80,153 +79,10 @@ def _verdict_response(process_id: uuid.UUID, verdict: Verdict) -> VerdictRespons
 
 
 async def _load_core(conn: AsyncConnection, *, process_id: uuid.UUID, tenant_id: uuid.UUID) -> Any:
-    core = (
-        await conn.execute(
-            sa.text(
-                """
-                WITH representative AS (
-                    SELECT
-                        act.id,
-                        COALESCE(act.amount_gross, act.amount_net) AS amount,
-                        act.submission_deadline AS deadline
-                    FROM procurement_acts act
-                    WHERE act.process_id = CAST(:process_id AS UUID)
-                      AND act.is_current = TRUE
-                    ORDER BY
-                        (act.act_type = 'NOTICE') DESC,
-                        COALESCE(
-                            act.publication_date,
-                            act.submission_date,
-                            act.decision_date
-                        ) DESC NULLS LAST,
-                        -- A correction published the same day has the later ΑΔΑΜ.
-                        (
-                            SELECT MAX(identifier.value_normalized)
-                            FROM act_identifiers identifier
-                            WHERE identifier.act_id = act.id AND identifier.scheme = 'ADAM'
-                        ) DESC NULLS LAST,
-                        act.id
-                    LIMIT 1
-                ),
-                profile AS (
-                    SELECT classification_version
-                    FROM business_profiles
-                    WHERE tenant_id = CAST(:tenant_id AS UUID)
-                )
-                SELECT
-                    process.id,
-                    process.public_id,
-                    process.title,
-                    process.currency,
-                    buyer.canonical_name AS buyer_name,
-                    COALESCE(
-                        process.estimated_value,
-                        process.current_contract_value,
-                        representative.amount
-                    ) AS budget,
-                    representative.deadline,
-                    COALESCE(score.total_score, 50) AS opportunity_score,
-                    COALESCE(score.data_confidence_score, 35) AS data_confidence,
-                    COALESCE(score.cpv_company_fit_score, 0) AS cpv_fit,
-                    COALESCE(score.buyer_affinity_score, 0) AS buyer_fit,
-                    COALESCE(score.timing_score, 0) AS timing_fit,
-                    COALESCE(score.competitive_attractiveness_score, 0) AS competition_fit,
-                    COALESCE(score.contract_value_fit_score, 0) AS value_fit
-                FROM procurement_processes process
-                LEFT JOIN representative ON TRUE
-                LEFT JOIN entities buyer ON buyer.id = process.buyer_entity_id
-                LEFT JOIN profile ON TRUE
-                LEFT JOIN opportunity_scores score
-                  ON score.process_id = process.id
-                 AND score.tenant_id = CAST(:tenant_id AS UUID)
-                 AND score.profile_version = profile.classification_version
-                WHERE process.id = CAST(:process_id AS UUID)
-                """
-            ),
-            {"process_id": str(process_id), "tenant_id": str(tenant_id)},
-        )
-    ).mappings().first()
+    core = await load_tender(conn, process_id=process_id, tenant_id=tenant_id)
     if core is None:
         raise HTTPException(status_code=404, detail="procurement process not found")
     return core
-
-
-async def _load_requirements(
-    conn: AsyncConnection, *, process_id: uuid.UUID, tenant_id: uuid.UUID,
-) -> list[dict[str, Any]]:
-    requirement_rows = (
-        await conn.execute(
-            sa.text(
-                """
-                SELECT
-                    requirement.id,
-                    requirement.requirement_type,
-                    requirement.title,
-                    requirement.description,
-                    requirement.status,
-                    requirement.mandatory,
-                    requirement.evidence_document_id,
-                    requirement.evidence_page,
-                    requirement.source_excerpt,
-                    EXISTS (
-                        SELECT 1
-                        FROM bid_certificate_links link
-                        WHERE link.requirement_id = requirement.id
-                    ) AS has_certificate
-                FROM bid_workspaces workspace
-                JOIN bid_requirements requirement
-                  ON requirement.bid_workspace_id = workspace.id
-                WHERE workspace.tenant_id = CAST(:tenant_id AS UUID)
-                  AND workspace.process_id = CAST(:process_id AS UUID)
-                ORDER BY requirement.mandatory DESC, requirement.requirement_type, requirement.title
-                """
-            ),
-            {"tenant_id": str(tenant_id), "process_id": str(process_id)},
-        )
-    ).mappings().all()
-    if not requirement_rows:
-        requirement_rows = (
-            await conn.execute(
-                sa.text(
-                    """
-                    SELECT
-                        field.id,
-                        CASE
-                            WHEN field.category ILIKE '%cert%' THEN 'CERTIFICATE'
-                            WHEN field.category ILIKE '%technic%' THEN 'TECHNICAL'
-                            WHEN field.category ILIKE '%financ%' THEN 'FINANCIAL'
-                            ELSE 'OTHER'
-                        END AS requirement_type,
-                        field.field_name AS title,
-                        field.value::TEXT AS description,
-                        'UNREVIEWED' AS status,
-                        TRUE AS mandatory,
-                        field.document_id AS evidence_document_id,
-                        field.page_number AS evidence_page,
-                        field.source_excerpt,
-                        FALSE AS has_certificate
-                    FROM document_compliance_fields field
-                    WHERE field.process_id = CAST(:process_id AS UUID)
-                    ORDER BY field.confidence DESC, field.category, field.field_name
-                    LIMIT 50
-                    """
-                ),
-                {"process_id": str(process_id)},
-            )
-        ).mappings().all()
-
-    return [dict(row) for row in requirement_rows]
-
-
-async def _decide(
-    conn: AsyncConnection, *, core: Any, requirements: list[dict[str, Any]], process_id: uuid.UUID, tenant_id: uuid.UUID,
-) -> tuple[Verdict, BidSignals | None]:
-    facts = await load_tender_facts(
-        conn, process_id=process_id, tenant_id=tenant_id, title=core["title"], budget=core["budget"],
-        deadline=core["deadline"], requirements=requirements,
-    )
-    signals = await compute_bid_signals(conn, process_id)
-    return decide(facts, signals), signals
 
 
 async def _build_report(
@@ -236,7 +92,7 @@ async def _build_report(
     tenant_id: uuid.UUID,
 ) -> BidReportResponse:
     core = await _load_core(conn, process_id=process_id, tenant_id=tenant_id)
-    requirements = await _load_requirements(conn, process_id=process_id, tenant_id=tenant_id)
+    requirements = await load_requirements(conn, process_id=process_id, tenant_id=tenant_id)
     missing_requirements = [
         requirement
         for requirement in requirements
@@ -361,8 +217,8 @@ async def _build_report(
     ).scalars().all()
 
     deadline = core["deadline"]
-    verdict, signals = await _decide(
-        conn, core=core, requirements=requirements, process_id=process_id, tenant_id=tenant_id,
+    verdict, signals = await decide_tender(
+        conn, tender=core, requirements=requirements, process_id=process_id, tenant_id=tenant_id,
     )
     fit = {
         "cpv": float(core["cpv_fit"]),
@@ -506,9 +362,9 @@ async def get_verdict(
     """The bid-or-skip answer alone, for the tender page. Not a metered report."""
     tenant_id = tenant_uuid(user)
     core = await _load_core(conn, process_id=process_id, tenant_id=tenant_id)
-    requirements = await _load_requirements(conn, process_id=process_id, tenant_id=tenant_id)
-    verdict, _ = await _decide(
-        conn, core=core, requirements=requirements, process_id=process_id, tenant_id=tenant_id,
+    requirements = await load_requirements(conn, process_id=process_id, tenant_id=tenant_id)
+    verdict, _ = await decide_tender(
+        conn, tender=core, requirements=requirements, process_id=process_id, tenant_id=tenant_id,
     )
     return _verdict_response(process_id, verdict)
 

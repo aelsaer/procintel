@@ -1,4 +1,4 @@
-"""Load what `verdict.decide` needs for one tender and one workspace."""
+"""Bid or skip for one tender and one workspace: load the facts, decide, store."""
 
 from __future__ import annotations
 
@@ -10,10 +10,12 @@ from typing import Any, Iterable
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from packages.domain.tables import tender_verdicts
+from services.analytics.bid_signals import BidSignals, compute_bid_signals
 from services.analytics.opportunity_scoring import profile_taxonomy_match_mode
 from services.analytics.quality_gate import eligible_act_sql
 
-from .verdict import TenderFacts, profile_fit
+from .verdict import TenderFacts, Verdict, decide, profile_fit
 
 _PROFILE = sa.text(
     """
@@ -108,3 +110,190 @@ async def load_tender_facts(
         amount_max=profile["amount_max"] if profile else None,
         requirements=tuple(dict(requirement) for requirement in requirements),
     )
+
+
+async def load_tender(conn: AsyncConnection, *, process_id: uuid.UUID, tenant_id: uuid.UUID) -> Any | None:
+    """The tender as its latest notice describes it, with this workspace's score."""
+    return (
+        await conn.execute(
+            sa.text(
+                """
+                WITH representative AS (
+                    SELECT
+                        act.id,
+                        COALESCE(act.amount_gross, act.amount_net) AS amount,
+                        act.submission_deadline AS deadline
+                    FROM procurement_acts act
+                    WHERE act.process_id = CAST(:process_id AS UUID)
+                      AND act.is_current = TRUE
+                    ORDER BY
+                        (act.act_type = 'NOTICE') DESC,
+                        COALESCE(
+                            act.publication_date,
+                            act.submission_date,
+                            act.decision_date
+                        ) DESC NULLS LAST,
+                        -- A correction published the same day has the later ΑΔΑΜ.
+                        (
+                            SELECT MAX(identifier.value_normalized)
+                            FROM act_identifiers identifier
+                            WHERE identifier.act_id = act.id AND identifier.scheme = 'ADAM'
+                        ) DESC NULLS LAST,
+                        act.id
+                    LIMIT 1
+                ),
+                profile AS (
+                    SELECT classification_version
+                    FROM business_profiles
+                    WHERE tenant_id = CAST(:tenant_id AS UUID)
+                )
+                SELECT
+                    process.id,
+                    process.public_id,
+                    process.title,
+                    process.currency,
+                    buyer.canonical_name AS buyer_name,
+                    COALESCE(
+                        process.estimated_value,
+                        process.current_contract_value,
+                        representative.amount
+                    ) AS budget,
+                    representative.deadline,
+                    COALESCE(score.total_score, 50) AS opportunity_score,
+                    COALESCE(score.data_confidence_score, 35) AS data_confidence,
+                    COALESCE(score.cpv_company_fit_score, 0) AS cpv_fit,
+                    COALESCE(score.buyer_affinity_score, 0) AS buyer_fit,
+                    COALESCE(score.timing_score, 0) AS timing_fit,
+                    COALESCE(score.competitive_attractiveness_score, 0) AS competition_fit,
+                    COALESCE(score.contract_value_fit_score, 0) AS value_fit
+                FROM procurement_processes process
+                LEFT JOIN representative ON TRUE
+                LEFT JOIN entities buyer ON buyer.id = process.buyer_entity_id
+                LEFT JOIN profile ON TRUE
+                LEFT JOIN opportunity_scores score
+                  ON score.process_id = process.id
+                 AND score.tenant_id = CAST(:tenant_id AS UUID)
+                 AND score.profile_version = profile.classification_version
+                WHERE process.id = CAST(:process_id AS UUID)
+                """
+            ),
+            {"process_id": str(process_id), "tenant_id": str(tenant_id)},
+        )
+    ).mappings().first()
+
+
+async def load_requirements(
+    conn: AsyncConnection, *, process_id: uuid.UUID, tenant_id: uuid.UUID,
+) -> list[dict[str, Any]]:
+    """The workspace's checklist, or the unreviewed fields read from the documents."""
+    requirement_rows = (
+        await conn.execute(
+            sa.text(
+                """
+                SELECT
+                    requirement.id,
+                    requirement.requirement_type,
+                    requirement.title,
+                    requirement.description,
+                    requirement.status,
+                    requirement.mandatory,
+                    requirement.evidence_document_id,
+                    requirement.evidence_page,
+                    requirement.source_excerpt,
+                    EXISTS (
+                        SELECT 1
+                        FROM bid_certificate_links link
+                        WHERE link.requirement_id = requirement.id
+                    ) AS has_certificate
+                FROM bid_workspaces workspace
+                JOIN bid_requirements requirement
+                  ON requirement.bid_workspace_id = workspace.id
+                WHERE workspace.tenant_id = CAST(:tenant_id AS UUID)
+                  AND workspace.process_id = CAST(:process_id AS UUID)
+                ORDER BY requirement.mandatory DESC, requirement.requirement_type, requirement.title
+                """
+            ),
+            {"tenant_id": str(tenant_id), "process_id": str(process_id)},
+        )
+    ).mappings().all()
+    if not requirement_rows:
+        requirement_rows = (
+            await conn.execute(
+                sa.text(
+                    """
+                    SELECT
+                        field.id,
+                        CASE
+                            WHEN field.category ILIKE '%cert%' THEN 'CERTIFICATE'
+                            WHEN field.category ILIKE '%technic%' THEN 'TECHNICAL'
+                            WHEN field.category ILIKE '%financ%' THEN 'FINANCIAL'
+                            ELSE 'OTHER'
+                        END AS requirement_type,
+                        field.field_name AS title,
+                        field.value::TEXT AS description,
+                        'UNREVIEWED' AS status,
+                        TRUE AS mandatory,
+                        field.document_id AS evidence_document_id,
+                        field.page_number AS evidence_page,
+                        field.source_excerpt,
+                        FALSE AS has_certificate
+                    FROM document_compliance_fields field
+                    WHERE field.process_id = CAST(:process_id AS UUID)
+                    ORDER BY field.confidence DESC, field.category, field.field_name
+                    LIMIT 50
+                    """
+                ),
+                {"process_id": str(process_id)},
+            )
+        ).mappings().all()
+
+    return [dict(row) for row in requirement_rows]
+
+
+async def decide_tender(
+    conn: AsyncConnection, *, tender: Any, requirements: list[dict[str, Any]], process_id: uuid.UUID,
+    tenant_id: uuid.UUID,
+) -> tuple[Verdict, BidSignals | None]:
+    facts = await load_tender_facts(
+        conn, process_id=process_id, tenant_id=tenant_id, title=tender["title"], budget=tender["budget"],
+        deadline=tender["deadline"], requirements=requirements,
+    )
+    signals = await compute_bid_signals(conn, process_id)
+    return decide(facts, signals), signals
+
+
+# More open matches than anyone reads in a day; the best-scored ones come first.
+MAX_STORED_VERDICTS = 300
+
+
+async def refresh_verdicts(conn: AsyncConnection, tenant_id: uuid.UUID, *, limit: int = MAX_STORED_VERDICTS) -> int:
+    """Store bid-or-skip for the workspace's scored tenders. Commits at the end."""
+    process_ids = (await conn.execute(sa.text(
+        """
+        SELECT score.process_id FROM opportunity_scores score
+        WHERE score.tenant_id = :tenant_id
+          AND score.profile_version = COALESCE((
+              SELECT profile.classification_version FROM business_profiles profile
+              WHERE profile.tenant_id = :tenant_id), 1)
+        ORDER BY score.total_score DESC, score.process_id
+        LIMIT :limit
+        """
+    ), {"tenant_id": tenant_id, "limit": limit})).scalars().all()
+    rows = []
+    for process_id in process_ids:
+        tender = await load_tender(conn, process_id=process_id, tenant_id=tenant_id)
+        if tender is None:
+            continue
+        requirements = await load_requirements(conn, process_id=process_id, tenant_id=tenant_id)
+        verdict, _ = await decide_tender(
+            conn, tender=tender, requirements=requirements, process_id=process_id, tenant_id=tenant_id,
+        )
+        rows.append({
+            "tenant_id": tenant_id, "process_id": process_id, "verdict": verdict.verdict,
+            "headline": verdict.headline, "decided_by": verdict.decided_by, "certainty": verdict.certainty,
+        })
+    await conn.execute(tender_verdicts.delete().where(tender_verdicts.c.tenant_id == tenant_id))
+    if rows:
+        await conn.execute(tender_verdicts.insert(), rows)
+    await conn.commit()
+    return len(rows)

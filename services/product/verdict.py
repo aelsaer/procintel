@@ -6,11 +6,12 @@ and the first one that applies decides. They use facts only: the published
 tender, the company's own profile and requirements list, and what happened in
 comparable past awards. Nothing here is a prediction of a win.
 
-When the award history is too thin, the verdict is Consider and the sentence
-says what is missing. It never guesses.
+The odds come from past tenders that looked the same (services/analytics/odds.py)
+and describe companies new to the buyer as a group, not the reader's own
+chance. When there is too little to compare, the verdict is Consider and the
+sentence says what is missing. It never guesses.
 
-Thresholds live in `Thresholds` and are checked against past tenders with
-`scripts/backtest_bid_signals.py`.
+`scripts/backtest_bid_signals.py` checks the result against past tenders.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from services.analytics.bid_signals import (
     BidSignals,
     euros,
 )
+from services.analytics.odds import FULL_HISTORY_MONTHS, LONG_STREAK, in_words
 
 GO = "GO"
 GO_WITH_PARTNER = "GO_WITH_PARTNER"
@@ -51,13 +53,11 @@ PARTNER_CANNOT_COVER = {"ELIGIBILITY", "LEGAL"}
 
 @dataclass(frozen=True)
 class Thresholds:
-    go_newcomer_rate: float = 20.0      # contested market: newcomers win at least this share
-    long_streak: int = 3                # incumbent wins in a row that call for caution
     min_days_to_prepare: int = 5
     slow_payment_days: float = 120.0
     high_cancellation_pct: float = 30.0
     dominant_supplier_pct: float = 50.0
-    solid_history_months: int = 24
+    solid_history_months: int = FULL_HISTORY_MONTHS
     solid_group_size: int = 30
 
 
@@ -346,19 +346,16 @@ def decide(
             "DEADLINE_UNCLEAR", LOW,
         )
 
-    # 3. One company keeps winning: do not spend money here.
     values = _values(signals)
     incumbent = values.get("W-01") or {}
-    newcomer = values.get("W-03") or {}
-    if winnability == LOCKED:
-        return verdict(
-            SKIP, f"Κερδίζει συνεχώς ο ίδιος: {incumbent.get('supplier_name', 'ο τωρινός ανάδοχος')} πήρε τις "
-            f"{incumbent.get('streak', 0)} τελευταίες παρόμοιες αναθέσεις του φορέα και νέοι προμηθευτές κερδίζουν "
-            f"μόνο το {newcomer.get('newcomer_rate_pct', 0):.0f}%.", "LOCKED_MARKET", HIGH if solid else MEDIUM,
-        )
+    streak = int(incumbent.get("streak") or 0)
+    same_again = (
+        f"{incumbent['supplier_name']} πήρε τις {streak} τελευταίες παρόμοιες αναθέσεις του φορέα"
+        if streak >= LONG_STREAK else None
+    )
 
-    # 4. Too little history to say anything about the odds.
-    if winnability == UNKNOWN:
+    # 3. Too little to compare with, so nothing can be said about the odds.
+    if winnability == UNKNOWN or signals is None or signals.newcomer_chance_pct is None:
         months = signals.history_months if signals is not None else 0
         if signals is None or not signals.group_size:
             why = "δεν υπάρχουν παρόμοιες αναθέσεις για σύγκριση"
@@ -366,59 +363,65 @@ def decide(
             why = "δεν έχει φορτωθεί το ιστορικό αναθέσεων πριν από αυτόν τον διαγωνισμό"
         elif _history_too_short(signals):
             why = f"υπάρχει ιστορικό αναθέσεων μόνο για {months} {'μήνα' if months == 1 else 'μήνες'}"
+        elif "W-03" in values:
+            why = f"η εκτίμηση δεν έχει δοκιμαστεί ακόμη με ιστορικό {months} μηνών"
         elif signals.group_size == 1:
             why = "υπάρχει μόνο 1 παρόμοια ανάθεση για σύγκριση"
         else:
             why = f"υπάρχουν μόνο {signals.group_size} παρόμοιες αναθέσεις για σύγκριση"
         return verdict(CONSIDER, f"Δεν μπορούμε ακόμη να κρίνουμε τις πιθανότητές σας: {why}.", "NO_HISTORY", LOW)
 
-    # 5. The odds are acceptable. What stands in the way?
-    rate = newcomer.get("newcomer_rate_pct", 0.0)
-    market = f"νέοι προμηθευτές κερδίζουν το {rate:.0f}% των παρόμοιων αναθέσεων"
-    certainty = MEDIUM if unread or not solid else HIGH
-    streak = int(incumbent.get("streak") or 0)
-    weak_odds = winnability == CONTESTED and rate < limits.go_newcomer_rate
-    if weak_odds:
-        why = (
-            f"{incumbent['supplier_name']} πήρε τις {streak} τελευταίες παρόμοιες αναθέσεις του φορέα και "
-            if streak >= limits.long_streak else ""
-        )
+    # 4. Newcomers practically never win here: do not spend money on it.
+    chance = f"σε παρόμοιους διαγωνισμούς, εταιρείες νέες για τον φορέα κέρδισαν {in_words(signals.newcomer_chance_pct)}"
+    if winnability == LOCKED:
+        why = same_again or "Ο φορέας επιλέγει σχεδόν πάντα εταιρείες που ήδη ξέρει"
         return verdict(
-            CONSIDER, f"Δύσκολος διαγωνισμός: {why}{market}. Αξίζει μόνο αν έχετε σαφές πλεονέκτημα.",
+            SKIP, f"{why}: {chance}.", "SAME_WINNER" if same_again else "CLOSED_TO_NEWCOMERS", HIGH if solid else MEDIUM,
+        )
+
+    # 5. The odds are not hopeless. What stands in the way?
+    certainty = LOW if signals.history_months < limits.solid_history_months else (
+        MEDIUM if unread or not solid else HIGH
+    )
+    if winnability == CONTESTED:
+        why = f" Επίσης, {same_again}." if same_again else ""
+        return verdict(
+            CONSIDER, f"Δύσκολος διαγωνισμός: {chance}.{why} Αξίζει μόνο αν έχετε σαφές πλεονέκτημα.",
             "WEAK_ODDS", certainty,
         )
+    market = f"Κατά τα άλλα είναι ανοιχτός: {chance}."
     if facts.deadline is not None:
         days = (facts.deadline - facts.now).days
         if days < limits.min_days_to_prepare:
             left = {0: "μένει λιγότερο από μία ημέρα", 1: "μένει 1 ημέρα"}.get(days, f"μένουν {days} ημέρες")
             return verdict(
-                CONSIDER, f"Καλή αγορά ({market}), αλλά {left} για την προσφορά.", "LITTLE_TIME", certainty,
+                CONSIDER, f"{left[0].upper()}{left[1:]} για την προσφορά. {market}", "LITTLE_TIME", certainty,
             )
     if facts.amount_max and facts.budget is not None and facts.budget > facts.amount_max:
         return verdict(
-            GO_WITH_PARTNER, f"Καλή αγορά ({market}), αλλά ο προϋπολογισμός ({euros(facts.budget)}) ξεπερνά το μέγιστο "
-            f"που αναλαμβάνετε ({euros(facts.amount_max)}): πηγαίνετε με συνεργάτη.", "TOO_LARGE_ALONE", certainty,
+            GO_WITH_PARTNER, f"Πηγαίνετε με συνεργάτη: ο προϋπολογισμός ({euros(facts.budget)}) ξεπερνά το μέγιστο "
+            f"που αναλαμβάνετε ({euros(facts.amount_max)}). {market}", "TOO_LARGE_ALONE", certainty,
             ["μέγεθος σύμβασης"],
         )
     if gaps:
         titles = _titles(gaps)
         if all(gap.get("requirement_type") in PARTNER_CAN_COVER for gap in gaps):
             return verdict(
-                GO_WITH_PARTNER, f"Καλή αγορά ({market}), αλλά χρειάζεστε συνεργάτη για: {_names(titles, 2)}.",
+                GO_WITH_PARTNER, f"Χρειάζεστε συνεργάτη για: {_names(titles, 2)}. {market}",
                 "PARTNER_FOR_GAP", certainty, titles,
             )
         return verdict(
-            CONSIDER, f"Καλή αγορά ({market}), αλλά σας λείπει: {_names(titles, 2)}.", "OPEN_GAP", certainty,
+            CONSIDER, f"Σας λείπει: {_names(titles, 2)}. {market}", "OPEN_GAP", certainty,
         )
     if facts.region_match is False:
         return verdict(
-            GO_WITH_PARTNER, f"Καλή αγορά ({market}), αλλά είναι εκτός των περιοχών σας: αναζητήστε τοπικό συνεργάτη.",
+            GO_WITH_PARTNER, f"Είναι εκτός των περιοχών σας: αναζητήστε τοπικό συνεργάτη. {market}",
             "OUT_OF_REGION", certainty, ["τοπική παρουσία"],
         )
     if facts.field_match is None:
         return verdict(
-            CONSIDER, f"Καλή αγορά ({market}), αλλά το προφίλ σας δεν λέει τι αναλαμβάνετε. Συμπληρώστε κωδικούς CPV.",
+            CONSIDER, f"Το προφίλ σας δεν λέει τι αναλαμβάνετε: συμπληρώστε κωδικούς CPV. {market}",
             "NO_PROFILE", LOW,
         )
     check = " Πριν ξοδέψετε χρόνο, ελέγξτε τις απαιτήσεις της διακήρυξης." if unread else ""
-    return verdict(GO, f"Αξίζει να συμμετάσχετε: {market}.{check}", "GOOD_ODDS", certainty)
+    return verdict(GO, f"Αξίζει να το δείτε σοβαρά: {chance}.{check}", "GOOD_ODDS", certainty)

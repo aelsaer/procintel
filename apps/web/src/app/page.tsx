@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useCustom, useLogout } from "@refinedev/core";
 import Link from "next/link";
 import dynamic from "next/dynamic";
@@ -56,6 +56,7 @@ import { DataCoveragePanel } from "@/components/data-coverage-panel";
 import { OnboardingExperience } from "@/components/onboarding-experience";
 import { FrameworksWorkspace } from "@/components/frameworks-workspace";
 import { SectorProfilePicker } from "@/components/sector-profile-picker";
+import { VerdictLabel } from "@/components/tender-verdict";
 import {
   Badge,
   EmptyState,
@@ -533,6 +534,39 @@ function SearchResultCard({ item }: { item: SearchResultItem }) {
   );
 }
 
+const OPPORTUNITY_PAGE = 10;
+
+/** Worth a look first; tenders to skip stay reachable but folded away. */
+function OpportunityList({
+  opportunities,
+  renderCard,
+}: {
+  opportunities: OpportunityIntelligenceResponse[];
+  renderCard: (item: OpportunityIntelligenceResponse) => ReactNode;
+}) {
+  const [shown, setShown] = useState(OPPORTUNITY_PAGE);
+  const [showSkipped, setShowSkipped] = useState(false);
+  const open = opportunities.filter((item) => item.verdict !== "SKIP");
+  const skipped = opportunities.filter((item) => item.verdict === "SKIP");
+  return (
+    <div className="opportunity-list compact-list-panel">
+      {open.slice(0, shown).map(renderCard)}
+      {!open.length && <p className="opportunity-list-note">Κανένας ανοιχτός διαγωνισμός δεν αξίζει τον χρόνο σας αυτή τη στιγμή.</p>}
+      {open.length > shown && (
+        <button className="button button-secondary" type="button" onClick={() => setShown(shown + OPPORTUNITY_PAGE)}>
+          Εμφάνιση περισσότερων ({open.length - shown})
+        </button>
+      )}
+      {skipped.length > 0 && (
+        <button className="button button-ghost" type="button" aria-expanded={showSkipped} onClick={() => setShowSkipped(!showSkipped)}>
+          {showSkipped ? "Απόκρυψη" : "Εμφάνιση"} όσων λέμε να προσπεράσετε ({skipped.length})
+        </button>
+      )}
+      {showSkipped && skipped.map(renderCard)}
+    </div>
+  );
+}
+
 function OpportunityCard({
   item,
   saved,
@@ -548,15 +582,11 @@ function OpportunityCard({
 }) {
   const href = `/processes/${item.process_id}`;
   const [renderedAt] = useState(() => Date.now());
-  const score = item.score === null ? null : Number(item.score);
   const deadlinePassed = item.deadline !== null
     && new Date(item.deadline).getTime() < renderedAt;
   const content = (
     <>
-      <div className="opportunity-score" aria-label={score === null ? "Αναμονή βαθμολόγησης" : `Fit score ${Math.round(score)}`}>
-        <strong>{score === null ? "—" : Math.round(score)}</strong>
-        <span>{score === null ? "pending" : "fit"}</span>
-      </div>
+      <div className="opportunity-verdict"><VerdictLabel verdict={item.verdict} /></div>
       <div className="opportunity-main">
         <div className="result-badges">
           <Badge tone={deadlinePassed ? "red" : item.deadline ? "green" : "amber"}>
@@ -574,6 +604,7 @@ function OpportunityCard({
           ))}
         </div>
         <h3>{item.title ?? "Χωρίς τίτλο"}</h3>
+        {item.verdict_headline && <p className="opportunity-why">{item.verdict_headline}</p>}
         <div className="opportunity-meta">
           <span>{item.buyer_name ?? "Άγνωστος φορέας"}</span>
           <span>{formatCurrency(item.amount)}</span>
@@ -978,9 +1009,9 @@ function ProfileHome({
           <div><span className="eyebrow">Best matches</span><h2 id="home-opportunities-title">Πρόσφατα σήματα για την επιχείρηση</h2></div>
         </div>
         <div className="home-opportunity-list">
-          {opportunities.slice(0, 3).map((item) => {
+          {opportunities.filter((item) => item.verdict !== "SKIP").slice(0, 3).map((item) => {
             const content = <>
-              <span className="home-fit">{Math.round(Number(item.score ?? 0))}</span>
+              <VerdictLabel verdict={item.verdict} />
               <span className="home-opportunity-copy"><strong>{item.title ?? "Χωρίς τίτλο"}</strong><small><Building2 size={13} /> {item.buyer_name ?? "Άγνωστος φορέας"}</small></span>
               <span className="home-opportunity-meta"><strong>{formatCurrency(item.amount)}</strong><small><Clock3 size={13} /> {item.deadline ? formatDate(item.deadline) : "χωρίς λήξη"}</small></span>
               <ChevronRight size={17} aria-hidden="true" />
@@ -2062,8 +2093,9 @@ export default function IntelligencePage() {
               <EmptyState title="Δεν υπάρχουν ακόμα ευκαιρίες για το προφίλ" detail={<IconLabel icon={Database}>Άλλαξε CPV/περιοχή ή επέκτεινε το διαθέσιμο dataset μήνα.</IconLabel>} />
             )}
             {opportunityMode === "radar" && !["saving", "scoring"].includes(profileUpdatePhase) && opportunities.length > 0 && (
-              <div className="opportunity-list compact-list-panel">
-                {opportunities.slice(0, 8).map((item) => (
+              <OpportunityList
+                opportunities={opportunities}
+                renderCard={(item) => (
                   <OpportunityCard
                     key={item.process_id}
                     item={item}
@@ -2072,8 +2104,8 @@ export default function IntelligencePage() {
                     onSave={() => void saveOpportunity(item)}
                     onFeedback={(label) => void setOpportunityFeedback(item, label)}
                   />
-                ))}
-              </div>
+                )}
+              />
             )}
             {opportunityMode === "signals" && procurementSignals.query.isLoading && <LoadingState label="Ανάγνωση πρώιμων σημάτων" />}
             {opportunityMode === "signals" && procurementSignals.query.isError && <ErrorState error={procurementSignals.query.error} title="Δεν είναι διαθέσιμα τα πρώιμα σήματα" />}

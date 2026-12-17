@@ -31,7 +31,6 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from services.analytics.bid_signals import (
     _MONTHLY_AWARDS_SQL,
-    DEFAULT_MIN_HISTORY_MONTHS,
     DEFAULT_MIN_SAMPLE,
     NON_COMPETITIVE,
     AwardedProcess,
@@ -46,6 +45,7 @@ from services.analytics.bid_signals import (
     value_shares,
     winner_shares,
 )
+from services.analytics.odds import FULL_HISTORY_MONTHS
 
 _CPV_PREFIX = re.compile(r"^[0-9]{2,8}$")
 _NUTS_PREFIX = re.compile(r"^EL[0-9A-Z]{0,3}$")
@@ -244,7 +244,7 @@ async def compute_cpv_market(
     years: int = 3,
     as_of: date | None = None,
     min_sample: int = DEFAULT_MIN_SAMPLE,
-    min_history_months: int = DEFAULT_MIN_HISTORY_MONTHS,
+    min_history_months: int = FULL_HISTORY_MONTHS,
 ) -> dict[str, Any]:
     cpv, region = validate_market_filters(cpv_prefix, nuts)
     as_of = as_of or date.today()

@@ -1,0 +1,133 @@
+"""How often a company new to the buyer wins a tender like this one.
+
+Two facts carry the answer: the share of comparable awards that went to
+suppliers the buyer had never used before, and the same share over everything
+this buyer awarded. Their average, lowered when one company keeps winning this
+buyer's comparable awards, ranks past tenders well (see
+docs/architecture/verdict.md).
+
+The raw average is not a chance: with a few months of awards loaded, old
+suppliers still look new. `odds_calibration.json` therefore says what really
+happened to past tenders with the same score and the same depth of history.
+It is written by `scripts/backtest_bid_signals.py --calibrate` from one half
+of the sample and checked on the other half. Without a calibration for the
+loaded depth there is no estimate.
+
+This is a base rate for newcomers as a group, not the reader's own chance.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+CALIBRATION_PATH = Path(__file__).with_name("odds_calibration.json")
+
+# Below LOCKED_BELOW newcomers practically never win; from OPEN_FROM at least
+# one tender in five goes to one.
+LOCKED_BELOW = 8.0
+OPEN_FROM = 20.0
+
+LONG_STREAK = 3
+_STREAK_FACTORS = ((4, 0.35), (LONG_STREAK, 0.5), (2, 0.8))
+SCORE_EDGES = (20.0, 30.0, 35.0, 40.0, 50.0, 60.0, 75.0, 101.0)
+MIN_BIN_TENDERS = 60
+FULL_HISTORY_MONTHS = 12
+_DEPTH_SLACK_MONTHS = 2
+
+
+@dataclass(frozen=True)
+class Odds:
+    score: float
+    newcomer_pct: float   # of past tenders in the same score band, won by a newcomer
+    tenders: int          # how many past tenders that band holds
+
+
+def odds_score(group_newcomer_pct: float, buyer_newcomer_pct: float | None, streak: int) -> float:
+    rates = [group_newcomer_pct] + ([buyer_newcomer_pct] if buyer_newcomer_pct is not None else [])
+    factor = next((factor for wins, factor in _STREAK_FACTORS if streak >= wins), 1.0)
+    return round(sum(rates) / len(rates) * factor, 2)
+
+
+def calibrate(samples: list[tuple[float, bool]]) -> list[dict[str, Any]]:
+    """Score bands with the observed newcomer share, never falling as the score rises.
+
+    Thin bands and bands that break the order are merged with their neighbour."""
+    bands: list[list[float]] = []  # [upper edge, tenders, newcomer wins]
+    lower = 0.0
+    for edge in SCORE_EDGES:
+        hits = [won for score, won in samples if lower <= score < edge]
+        bands.append([edge, len(hits), sum(hits)])
+        lower = edge
+    merged: list[list[float]] = []
+    for band in bands:
+        merged.append(band)
+        while len(merged) > 1 and (
+            merged[-2][1] < MIN_BIN_TENDERS
+            or merged[-2][2] * merged[-1][1] > merged[-1][2] * merged[-2][1]
+        ):
+            upper = merged.pop()
+            merged[-1] = [upper[0], merged[-1][1] + upper[1], merged[-1][2] + upper[2]]
+    if len(merged) > 1 and merged[-1][1] < MIN_BIN_TENDERS:
+        upper = merged.pop()
+        merged[-1] = [upper[0], merged[-1][1] + upper[1], merged[-1][2] + upper[2]]
+    return [
+        {"below": edge, "tenders": int(count), "newcomer_pct": round(100 * wins / count, 1)}
+        for edge, count, wins in merged if count
+    ]
+
+
+@lru_cache(maxsize=1)
+def load_calibration() -> tuple[dict[str, Any], ...]:
+    if not CALIBRATION_PATH.exists():
+        return ()
+    return tuple(json.loads(CALIBRATION_PATH.read_text(encoding="utf-8"))["entries"])
+
+
+def find_entry(
+    entries: tuple[dict[str, Any], ...], *, procedures: str, history_months: int,
+) -> dict[str, Any] | None:
+    """The deepest calibration that still describes this much history.
+
+    A short one is only valid near its own depth; from a year on, deeper
+    history no longer changes who counts as new."""
+    usable = [
+        entry for entry in entries
+        if entry["procedures"] == procedures and entry["min_history_months"] <= history_months
+        and (entry["max_history_months"] >= FULL_HISTORY_MONTHS
+             or history_months <= entry["max_history_months"] + _DEPTH_SLACK_MONTHS)
+    ]
+    return max(usable, key=lambda entry: entry["min_history_months"], default=None)
+
+
+def estimate(
+    *, group_newcomer_pct: float | None, buyer_newcomer_pct: float | None, streak: int,
+    procedures: str, history_months: int, entries: tuple[dict[str, Any], ...] | None = None,
+) -> Odds | None:
+    if group_newcomer_pct is None:
+        return None
+    entry = find_entry(
+        load_calibration() if entries is None else entries, procedures=procedures, history_months=history_months,
+    )
+    if entry is None:
+        return None
+    score = odds_score(group_newcomer_pct, buyer_newcomer_pct, streak)
+    band = next((band for band in entry["bands"] if score < band["below"]), entry["bands"][-1])
+    return Odds(score=score, newcomer_pct=band["newcomer_pct"], tenders=band["tenders"])
+
+
+def in_words(pct: float) -> str:
+    """A chance people can picture: "3 στους 100", "1 στους 4"."""
+    if pct < 1:
+        return "σχεδόν κανέναν"
+    if pct < 10:
+        return f"περίπου {pct:.0f} στους 100"
+    for share, words in ((87, "σχεδόν 9 στους 10"), (72, "περίπου 3 στους 4"), (62, "περίπου 2 στους 3"),
+                         (55, "περίπου 6 στους 10"), (45, "περίπου τους μισούς"), (38, "περίπου 4 στους 10"),
+                         (30, "περίπου 1 στους 3"), (23, "περίπου 1 στους 4"), (17, "περίπου 1 στους 5")):
+        if pct >= share:
+            return words
+    return "περίπου 1 στους 7" if pct >= 12.5 else "περίπου 1 στους 10"

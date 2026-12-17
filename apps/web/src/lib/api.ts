@@ -1487,6 +1487,9 @@ export interface OpportunityIntelligenceResponse {
   score_breakdown: Record<string, number | string | null>;
   evidence: Array<Record<string, unknown>>;
   pipeline_stage: string | null;
+  verdict: VerdictValue | null;
+  verdict_headline: string | null;
+  verdict_certainty: VerdictCertainty | null;
 }
 
 export interface SimilarContractResponse {

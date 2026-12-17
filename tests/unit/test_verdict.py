@@ -24,16 +24,18 @@ def facts(**changes) -> TenderFacts:
     return TenderFacts(**{**base, **changes})
 
 
-def signals(winnability: str, *, newcomer: float = 35.0, streak: int = 1, months: int = 30, group: int = 40,
+def signals(winnability: str, *, streak: int = 1, months: int = 30, group: int = 40,
             extra: list[Signal] | None = None) -> BidSignals:
+    chance = {"OPEN": 48.0, "CONTESTED": 13.0, "LOCKED": 3.0}[winnability]
     rows = [
         Signal("W-01", COMPUTABLE, "", 10, {"supplier_name": "ΑΛΦΑ ΑΕ", "streak": streak, "wins": streak}),
-        Signal("W-03", COMPUTABLE, "", group, {"newcomer_wins": 1, "newcomer_rate_pct": newcomer}),
+        Signal("W-03", COMPUTABLE, "", group, {"newcomer_wins": 1, "newcomer_rate_pct": 35.0}),
         *(extra or []),
     ]
     return BidSignals(
         process_id="p", as_of=date(2026, 12, 1), group="CPV 7731 · EL30", period_from=date(2023, 12, 1),
         group_size=group, winnability=winnability, winnability_reasons=["λόγος"], signals=rows, history_months=months,
+        newcomer_chance_pct=chance, newcomer_chance_tenders=300,
     )
 
 
@@ -48,7 +50,7 @@ def unknown(*, months: int = 4, group: int = 12, blocked: bool = True) -> BidSig
 def test_open_market_in_our_field_is_a_go() -> None:
     result = decide(facts(), signals("OPEN"))
     assert (result.verdict, result.decided_by, result.certainty) == ("GO", "GOOD_ODDS", "HIGH")
-    assert "35%" in result.headline
+    assert "περίπου τους μισούς" in result.headline
     assert result.recommendation == "BID"
 
 
@@ -61,15 +63,26 @@ def test_go_says_when_nobody_read_the_requirements_yet() -> None:
 
 
 def test_one_company_that_gets_everything_is_a_skip_and_is_named() -> None:
-    result = decide(facts(), signals("LOCKED", newcomer=8, streak=5))
-    assert (result.verdict, result.decided_by) == ("SKIP", "LOCKED_MARKET")
-    assert "ΑΛΦΑ ΑΕ" in result.headline and "5" in result.headline and "8%" in result.headline
+    result = decide(facts(), signals("LOCKED", streak=5))
+    assert (result.verdict, result.decided_by) == ("SKIP", "SAME_WINNER")
+    assert "ΑΛΦΑ ΑΕ" in result.headline and "5 τελευταίες" in result.headline and "3 στους 100" in result.headline
     assert result.recommendation == "NO_BID"
 
 
+def test_buyer_that_only_uses_known_suppliers_is_a_skip_without_blaming_one() -> None:
+    result = decide(facts(), signals("LOCKED"))
+    assert (result.verdict, result.decided_by) == ("SKIP", "CLOSED_TO_NEWCOMERS")
+    assert "ήδη ξέρει" in result.headline and "ΑΛΦΑ ΑΕ" not in result.headline
+
+
 def test_locked_market_is_a_skip_even_with_a_partner_gap() -> None:
-    result = decide(facts(requirements=(requirement("TECHNICAL", "MISSING"),)), signals("LOCKED", newcomer=8, streak=5))
+    result = decide(facts(requirements=(requirement("TECHNICAL", "MISSING"),)), signals("LOCKED"))
     assert result.verdict == "SKIP"
+
+
+def test_short_history_is_usable_but_never_certain() -> None:
+    assert decide(facts(), signals("OPEN", months=4)).certainty == "LOW"
+    assert decide(facts(), signals("LOCKED", months=4)).certainty == "MEDIUM"
 
 
 @pytest.mark.parametrize(("changes", "rule"), [
@@ -109,12 +122,11 @@ def test_too_large_or_too_far_means_partner() -> None:
     assert decide(facts(region_match=False), signals("OPEN")).decided_by == "OUT_OF_REGION"
 
 
-def test_contested_market_depends_on_how_often_newcomers_win() -> None:
-    assert decide(facts(), signals("CONTESTED", newcomer=25)).verdict == "GO"
-    weak = decide(facts(), signals("CONTESTED", newcomer=12, streak=4))
+def test_contested_market_needs_thought_and_names_a_long_streak() -> None:
+    weak = decide(facts(), signals("CONTESTED", streak=4))
     assert (weak.verdict, weak.decided_by) == ("CONSIDER", "WEAK_ODDS")
     assert "ΑΛΦΑ ΑΕ" in weak.headline
-    assert "ΑΛΦΑ ΑΕ" not in decide(facts(), signals("CONTESTED", newcomer=12, streak=1)).headline
+    assert "ΑΛΦΑ ΑΕ" not in decide(facts(), signals("CONTESTED")).headline
 
 
 def test_thin_history_never_becomes_a_go_or_a_skip() -> None:
@@ -135,8 +147,8 @@ def test_empty_profile_is_not_a_match() -> None:
 def test_little_time_left() -> None:
     soon = decide(facts(deadline=NOW + timedelta(days=3)), signals("OPEN"))
     assert (soon.verdict, soon.decided_by) == ("CONSIDER", "LITTLE_TIME")
-    assert "μένουν 3 ημέρες" in soon.headline
-    assert "μένει 1 ημέρα" in decide(facts(deadline=NOW + timedelta(days=1)), signals("OPEN")).headline
+    assert "Μένουν 3 ημέρες" in soon.headline
+    assert "Μένει 1 ημέρα" in decide(facts(deadline=NOW + timedelta(days=1)), signals("OPEN")).headline
 
 
 def test_the_five_answers_are_always_there_and_admit_what_is_missing() -> None:

@@ -16,6 +16,7 @@ from services.analytics.bid_signals import (
     newcomer_wins,
     winner_shares,
 )
+from services.analytics.odds import Odds
 
 BUYER = uuid.uuid4()
 A, B, C, D, E = (uuid.uuid4() for _ in range(5))
@@ -50,14 +51,19 @@ def test_synthetic_buyer_four_wins_by_a_and_one_newcomer():
 
 
 def test_winnability_bands():
-    assert classify_winnability(incumbent_run=4, newcomer_rate=10, top_share=70, distinct_winners=3)[0] == LOCKED
-    assert classify_winnability(incumbent_run=1, newcomer_rate=40, top_share=20, distinct_winners=8)[0] == OPEN
-    assert classify_winnability(incumbent_run=2, newcomer_rate=20, top_share=40, distinct_winners=4)[0] == CONTESTED
-    assert classify_winnability(incumbent_run=0, newcomer_rate=None, top_share=None, distinct_winners=0)[0] == UNKNOWN
+    def band(pct, **changes):
+        odds = Odds(score=0, newcomer_pct=pct, tenders=200) if pct is not None else None
+        return classify_winnability(odds, **{"incumbent": "ACME ΑΕ", "streak": 1, "history_months": 14, **changes})
+
+    assert [band(pct)[0] for pct in (3.0, 8.0, 19.9, 20.0, None)] == [LOCKED, CONTESTED, CONTESTED, OPEN, UNKNOWN]
+    assert "200" in band(3.0)[1][0] and "3 στους 100" in band(3.0)[1][0]
+    assert "ACME ΑΕ" not in " ".join(band(3.0)[1])
+    assert "4 τελευταίες" in " ".join(band(3.0, streak=4)[1]) and "ACME ΑΕ" in " ".join(band(3.0, streak=4)[1])
+    assert "4 μηνών" in band(30.0, history_months=4)[1][-1]
 
 
 def test_small_groups_report_insufficient_data_instead_of_numbers():
-    signals, band, _ = build_signals(target={"submission_window_days": 10}, group=[award(1, A), award(2, B)],
+    signals, band, _, _ = build_signals(target={"submission_window_days": 10}, group=[award(1, A), award(2, B)],
                                      buyer_history=[], buyer_comparable=[], first_award_by_pair={}, names={})
     by_code = {signal.code: signal for signal in signals}
     assert by_code["W-02"].status == INSUFFICIENT_DATA and "δείγμα 2" in by_code["W-02"].explanation
@@ -74,16 +80,17 @@ def test_full_signal_set_on_an_open_market():
     ]
     first = {(item.buyer_entity_id, item.supplier_ids[0]): item.awarded_on for item in group}
     history = [award(i, s, payment_delay_days=50) for i, s in enumerate([A, B, C, D, E])]
-    signals, band, reasons = build_signals(
+    signals, band, reasons, odds = build_signals(
         target={"submission_window_days": 8}, group=group, buyer_history=history, buyer_comparable=history[:2],
-        first_award_by_pair=first, names={A: "ACME ΑΕ"},
+        first_award_by_pair=first, names={A: "ACME ΑΕ"}, history_months=12,
     )
     by_code = {signal.code: signal for signal in signals}
     assert all(by_code[code].status == COMPUTABLE for code in ("W-01", "W-02", "W-03", "W-04", "B-01", "B-03", "P-01", "T-01"))
     assert by_code["W-03"].value["newcomer_rate_pct"] == 100.0
     assert by_code["T-01"].value["unusually_short"] is True
     assert by_code["P-01"].value["median"] > 10
-    assert band == OPEN and "νέοι προμηθευτές" in reasons[0]
+    # The label needs a calibration for this depth; the facts do not.
+    assert (band == UNKNOWN) is (odds is None) and reasons
     assert "ACME ΑΕ" in by_code["W-02"].explanation
 
 
@@ -99,12 +106,12 @@ def test_covered_months_stop_at_the_first_thin_month():
 def test_short_history_gives_unknown_instead_of_a_misleading_open_market():
     group = [award(i, s, buyer=uuid.uuid4()) for i, s in enumerate([A, B, C, D, E, A])]
     first = {(item.buyer_entity_id, item.supplier_ids[0]): item.awarded_on for item in group}
-    signals, band, reasons = build_signals(
+    signals, band, reasons, odds = build_signals(
         target={}, group=group, buyer_history=[], buyer_comparable=[], first_award_by_pair=first, names={},
-        history_months=3,
+        history_months=2,
     )
     by_code = {signal.code: signal for signal in signals}
-    assert band == UNKNOWN and "3 μήνες" in reasons[0]
+    assert band == UNKNOWN and odds is None and "2 μήνες" in reasons[0]
     assert by_code["W-03"].status == INSUFFICIENT_DATA
     assert by_code["W-02"].status == COMPUTABLE  # facts about the visible awards stay available
 
@@ -114,7 +121,7 @@ def test_names_and_bad_windows_are_cleaned_for_display():
 
     assert display_name("ΚΟΡΚΙΔΑΣ,,ΑΝΔΡΕΑΣ,ΓΕΩΡΓΙΟΣ") == "ΚΟΡΚΙΔΑΣ ΑΝΔΡΕΑΣ ΓΕΩΡΓΙΟΣ"
     group = [award(i, s, buyer=uuid.uuid4(), window_days=20) for i, s in enumerate([A, B, C, D, E])]
-    signals, _, _ = build_signals(target={"submission_window_days": -14}, group=group, buyer_history=[],
+    signals, _, _, _ = build_signals(target={"submission_window_days": -14}, group=group, buyer_history=[],
                                   buyer_comparable=[], first_award_by_pair={}, names={})
     t01 = next(signal for signal in signals if signal.code == "T-01")
     assert t01.status == INSUFFICIENT_DATA and "-14" not in t01.explanation
@@ -154,7 +161,7 @@ def test_repeat_direct_awards_and_buyer_signals():
                [(10, True, False), (12, True, True), (8, True, False), (15, True, False), (11, True, False),
                 (30, False, False)]]
     first = {(BUYER, A): date(2025, 1, 1), (BUYER, B): date(2026, 1, 4), (BUYER, C): date(2026, 1, 5)}
-    signals, _, _ = build_signals(target={}, group=[], buyer_history=history, buyer_comparable=[],
+    signals, _, _, _ = build_signals(target={}, group=[], buyer_history=history, buyer_comparable=[],
                                   first_award_by_pair=first, names={A: "ACME ΑΕ"}, buyer_tenders=tenders)
     by_code = {signal.code: signal for signal in signals}
     assert "απευθείας ανάθεση 67%" in by_code["B-02"].explanation and "ACME ΑΕ (3 από 4" in by_code["B-02"].explanation
@@ -162,7 +169,7 @@ def test_repeat_direct_awards_and_buyer_signals():
     assert (by_code["B-05"].value["cancelled"], by_code["B-05"].sample) == (1, 5)  # the unknown one is excluded
     assert by_code["B-06"].value["buyer_median_days"] == 11.5  # all six windows count
     assert by_code["B-07"].value["newcomer_wins"] == 2  # B and C won here for the first time
-    short, _, _ = build_signals(target={}, group=[], buyer_history=history, buyer_comparable=[],
+    short, _, _, _ = build_signals(target={}, group=[], buyer_history=history, buyer_comparable=[],
                                 first_award_by_pair=first, names={}, buyer_tenders=tenders, history_months=2)
     assert next(s for s in short if s.code == "B-07").status == INSUFFICIENT_DATA
 
@@ -181,7 +188,7 @@ def test_money_shares_credit_single_winners_and_keep_consortium_value_unallocate
 def test_buyer_concentration_leads_with_money_not_counts():
     # Ten small awards to A, one large award to B: B gets the money.
     history = [award(i, A, value_net=Decimal("2000")) for i in range(10)] + [award(20, B, value_net=Decimal("500000"))]
-    signals, _, _ = build_signals(target={}, group=[], buyer_history=history, buyer_comparable=[],
+    signals, _, _, _ = build_signals(target={}, group=[], buyer_history=history, buyer_comparable=[],
                                   first_award_by_pair={}, names={A: "Small ΟΕ", B: "Big ΑΕ"})
     b01 = next(signal for signal in signals if signal.code == "B-01")
     assert b01.explanation.startswith("Ο φορέας έδωσε το 96% της αξίας") and "Big ΑΕ: 500.000 €" in b01.explanation
@@ -228,7 +235,7 @@ def test_likely_competitors_carry_their_regional_rating():
     group = [award(i, s, buyer=uuid.uuid4()) for i, s in enumerate([A, A, B, C, D, E])]
     regions = {A: CompanyRegion(A, declared_nuts="EL431", website="https://acme.gr", awards=4, awards_in_region=3,
                                 certifications=("ISO 9001",), website_verified=True, media_mentions=3, media_disputes=1)}
-    signals, _, _ = build_signals(target={"nuts_code": "EL431"}, group=group, buyer_history=[award(50, A)],
+    signals, _, _, _ = build_signals(target={"nuts_code": "EL431"}, group=group, buyer_history=[award(50, A)],
                                   buyer_comparable=[], first_award_by_pair={}, names={A: "ACME ΑΕ"},
                                   competitor_regions=regions)
     top = next(s for s in signals if s.code == "W-06").value["competitors"][0]

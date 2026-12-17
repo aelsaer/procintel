@@ -1592,6 +1592,18 @@ opportunity_scores = sa.Table(
     sa.Column("computed_at", sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.func.now()),
 )
 
+tender_verdicts = sa.Table(
+    "tender_verdicts",
+    metadata,
+    sa.Column("tenant_id", UUID(as_uuid=True), sa.ForeignKey("tenants.id"), primary_key=True),
+    sa.Column("process_id", UUID(as_uuid=True), sa.ForeignKey("procurement_processes.id"), primary_key=True),
+    sa.Column("verdict", sa.Text, nullable=False),
+    sa.Column("headline", sa.Text, nullable=False),
+    sa.Column("decided_by", sa.Text, nullable=False),
+    sa.Column("certainty", sa.Text, nullable=False),
+    sa.Column("computed_at", sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.func.now()),
+)
+
 webhook_deliveries = sa.Table(
     "webhook_deliveries",
     metadata,

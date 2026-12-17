@@ -1,0 +1,93 @@
+# Bid or skip: the verdict
+
+Every tender gets one of four answers and one sentence that explains it:
+**Go**, **Go with partner**, **Consider** or **Skip**. Below it, five questions
+are answered one by one: can I bid, can I win, at what price, is the buyer worth
+it, who will I face.
+
+| Part | Where |
+|---|---|
+| Rules, wording, the five answers | `services/product/verdict.py` (pure) |
+| Facts for one tender and workspace; stored list verdicts | `services/product/tender_decision.py` |
+| Market facts as of the tender's date | `services/analytics/bid_signals.py` |
+| Newcomer odds and their calibration | `services/analytics/odds.py`, `odds_calibration.json` |
+| Backtest and calibration run | `scripts/backtest_bid_signals.py` |
+| API | `GET /v1/bid-reports/{id}/verdict` (not metered), `verdict` in the bid report, `verdict*` in `/v1/intelligence/opportunities` |
+| Screen | `apps/web/src/components/tender-verdict.tsx`: top of the tender page, the report, and the list |
+
+## The rules
+
+The first rule that applies decides. `decided_by` names it.
+
+| Verdict | When |
+|---|---|
+| Skip | deadline passed; cancelled; already awarded |
+| Skip | not the profile's field; below its minimum amount; a missing legal or eligibility condition, which a partner cannot cover |
+| Consider | the latest notice says the deadline passed but another current notice is still open |
+| Consider | too little to compare with: `NO_HISTORY`, certainty low |
+| **Skip** | newcomers win fewer than 8% of tenders that looked like this one. `SAME_WINNER` when one company took the buyer's last three or more comparable awards (it is named), otherwise `CLOSED_TO_NEWCOMERS` |
+| Consider | newcomers win 8–20% |
+| Consider | fewer than 5 days left; another missing requirement; a profile without CPV codes or keywords |
+| Go with partner | above the profile's maximum amount; a missing financial, technical or certificate requirement (Law 4412/2016, art. 78); outside the profile's regions |
+| Go | none of the above. When nobody has checked the requirements yet, the sentence says to do that first |
+
+A tender marked relevant by the owner counts as their field whatever its CPV.
+
+## The odds
+
+"Newcomer" means a company with no earlier award from this buyer. Two rates are
+averaged: newcomers' share of the comparison group (W-03) and of everything this
+buyer awarded (B-07). The average drops when the same company won the buyer's
+last 2, 3 or 4 comparable awards (× 0.8, 0.5, 0.35).
+
+Tenders are compared with tenders and direct awards with direct awards. About
+84% of awards are direct, and mixing them in made the estimate worse: on the
+same 500 December tenders, separating them moved newcomer wins from 40% to 43%
+where the verdict was Go, and from 13% (4 of 30) to 0 of 53 where it was not.
+
+The average is a score, not a chance. With a few months of awards loaded, old
+suppliers still look new. `odds_calibration.json` maps score bands to what
+happened to past tenders with the same depth of history. Half of the sample
+sets the bands and the other half checks them; both are in the file.
+
+A calibration made on less than a year of history is valid only up to two months
+beyond its depth. After that the verdict falls back to `NO_HISTORY` until the
+calibration is run again:
+
+```bash
+for kind in COMPETITIVE DIRECT; do
+  python scripts/backtest_bid_signals.py --since 2026-11-15 --until 2026-12-15 \
+    --limit 3000 --procedures $kind --calibrate
+done
+```
+
+Choose a period at the recent end of the loaded history, then rebuild the
+images: the file ships with the code.
+
+## What it does not say
+
+- The odds describe newcomers as a group. They are not the reader's own chance
+  and do not know how good the reader's offer is.
+- With under 12 months of history, "new" means no award in those months. The
+  sentence under "Can I win?" says so, and a Go is marked low certainty. A Skip
+  is safer: newcomers hardly win even under this loose definition.
+- A buyer whose winners are all known suppliers may simply have had no new
+  bidders. The verdict states what happened, never why.
+- If the reader already supplies this buyer, the odds do not apply to them. The
+  profile does not hold the company's ΑΦΜ yet, so the app cannot tell.
+- The requirements are only as good as the checklist. Reading them from the
+  tender documents is the next step.
+
+## Stored verdicts
+
+`tender_verdicts` holds the verdict of up to 300 best-scored open tenders per
+workspace. It is rewritten after each scoring run. The tender page always
+computes its own, so the list can lag until the next run.
+
+## Speed of the list
+
+`/v1/intelligence/opportunities` took 16 s on 800,000 acts. It now narrows to
+the workspace first, states the quality gate as a join
+(`services/analytics/quality_gate.py`, the same rule as
+`procintel_act_is_analytics_eligible`, compared act by act in a test), and looks
+up finished tenders per process. The worst case tested takes under 2 s.

@@ -3914,7 +3914,7 @@ a.compact-row:hover {
 
 .opportunity-card {
   display: grid;
-  grid-template-columns: 4.2rem minmax(0, 1fr) auto;
+  grid-template-columns: 8.5rem minmax(0, 1fr) auto;
   align-items: center;
   gap: 0.9rem;
   min-height: 7.2rem;
@@ -3942,35 +3942,6 @@ a.compact-row:hover {
   border-color: #9ab1cf;
   box-shadow: 0 10px 26px rgba(39, 93, 168, 0.11);
   transform: translateY(-1px);
-}
-
-.opportunity-score {
-  display: grid;
-  place-items: center;
-  width: 3.8rem;
-  height: 3.8rem;
-  border: 1px solid #a9d5c8;
-  border-radius: 8px;
-  background: var(--green-soft);
-  color: var(--green);
-}
-
-.opportunity-score strong,
-.opportunity-score span {
-  display: block;
-  line-height: 1;
-}
-
-.opportunity-score strong {
-  font-size: 1.25rem;
-  font-weight: 900;
-}
-
-.opportunity-score span {
-  margin-top: 0.2rem;
-  font-size: 0.72rem;
-  font-weight: 850;
-  text-transform: uppercase;
 }
 
 .opportunity-main {
@@ -5231,7 +5202,7 @@ a.compact-row:hover {
   }
 
   .opportunity-card {
-    grid-template-columns: 3.8rem minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
     align-items: start;
   }
 
@@ -5655,16 +5626,6 @@ body {
 
 .opportunity-card {
   min-height: 6.35rem;
-}
-
-.opportunity-score {
-  width: 3.35rem;
-  height: 3.35rem;
-  border-color: #c7eadf;
-}
-
-.opportunity-score strong {
-  font-size: 1.12rem;
 }
 
 .chat-log {
@@ -6462,7 +6423,7 @@ body {
 
 .home-opportunity-row {
   display: grid;
-  grid-template-columns: 2.4rem minmax(0, 1fr) minmax(150px, auto) 1.4rem;
+  grid-template-columns: 8.5rem minmax(0, 1fr) minmax(150px, auto) 1.4rem;
   align-items: center;
   gap: 0.75rem;
   min-height: 4.4rem;
@@ -6473,19 +6434,6 @@ body {
 
 a.home-opportunity-row:hover {
   background: #f8faf9;
-}
-
-.home-fit {
-  display: inline-grid;
-  place-items: center;
-  width: 2.25rem;
-  height: 2.25rem;
-  border: 1px solid #a9cebe;
-  border-radius: 6px;
-  background: #edf6f1;
-  color: #145c47;
-  font-size: 0.78rem;
-  font-weight: 900;
 }
 
 .home-opportunity-copy,
@@ -7035,17 +6983,23 @@ a.home-opportunity-row:hover {
   }
 
   .home-opportunity-row {
-    grid-template-columns: 2.4rem minmax(0, 1fr) 1.3rem;
+    grid-template-columns: minmax(0, 1fr) 1.3rem;
+  }
+
+  .home-opportunity-row > .verdict-label {
+    grid-column: 1 / -1;
+    justify-self: start;
   }
 
   .opportunity-card .opportunity-actions {
-    grid-column: 2;
+    grid-column: 1;
     justify-self: start;
     margin-left: 0;
   }
 
   .home-opportunity-meta {
-    grid-column: 2;
+    grid-column: 1;
+    grid-row: 3;
     text-align: left;
   }
 
@@ -9178,6 +9132,47 @@ a.competition-person:hover {
   margin: 0;
   color: var(--muted);
   font-size: 12px;
+}
+
+.verdict-label {
+  display: inline-block;
+  padding: 0.3rem 0.55rem;
+  border-radius: 5px;
+  color: var(--amber);
+  background: var(--amber-soft);
+  font-size: 0.78rem;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.verdict-label.verdict-go,
+.verdict-label.verdict-go_with_partner {
+  color: var(--green);
+  background: var(--green-soft);
+}
+
+.verdict-label.verdict-skip {
+  color: var(--red);
+  background: var(--red-soft);
+}
+
+.verdict-label.is-pending {
+  color: var(--muted);
+  background: var(--surface-soft);
+}
+
+.opportunity-why {
+  max-width: 78ch;
+  margin: 0.3rem 0 0;
+  color: var(--foreground);
+  font-size: 0.86rem;
+  line-height: 1.45;
+}
+
+.opportunity-list-note {
+  margin: 0;
+  padding: 0.9rem;
+  color: var(--muted);
 }
 
 /* Bid or skip: the first thing on a tender page */

@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
 from packages.domain.tables import opportunity_score_jobs
 from packages.tenancy import all_tenant_ids, tenant_session
+from services.product.tender_decision import refresh_verdicts
 
 from .opportunity_scoring import OpportunityScoreRun, score_opportunities_for_tenant
 
@@ -30,6 +31,7 @@ async def process_next_scoring_job(conn: AsyncConnection) -> OpportunityScoreRun
     await conn.commit()
     try:
         result = await score_opportunities_for_tenant(conn, tenant_id=row.tenant_id)
+        await refresh_verdicts(conn, row.tenant_id)
     except Exception as exc:
         await conn.rollback()
         await conn.execute(opportunity_score_jobs.update().where(
@@ -68,6 +70,7 @@ async def process_scoring_job_for_tenant(
     await conn.commit()
     try:
         result = await score_opportunities_for_tenant(conn, tenant_id=tenant_id)
+        await refresh_verdicts(conn, tenant_id)
     except Exception as exc:
         await conn.rollback()
         await conn.execute(

@@ -68,6 +68,7 @@ from services.intelligence.eu_benchmarking import (
     refresh_eu_benchmark_snapshots,
 )
 from services.product.document_tools import evaluate_all_phrase_monitors
+from services.product.tender_decision import refresh_verdicts
 from services.search_index.catalog import reindex_catalogs
 from services.search_index.config import OpenSearchConfig
 from services.web_intel.daily import DailyWebIntelBudgets, run_daily_web_intel
@@ -475,6 +476,7 @@ async def _run_once(
                 try:
                     tenant_ids = await all_tenant_ids(conn)
                     total_scores = 0
+                    total_verdicts = 0
                     scored_tenants = 0
                     for tenant_id in tenant_ids:
                         async with tenant_session(conn, tenant_id):
@@ -486,9 +488,10 @@ async def _run_once(
                                 tenant_id=tenant_id,
                                 lookback_days=scoring_lookback_days,
                             )
+                            total_verdicts += await refresh_verdicts(conn, tenant_id)
                         total_scores += score_result.scores_written
                         scored_tenants += 1
-                    print(f"tenant opportunity scoring: tenants={scored_tenants} scores={total_scores}")
+                    print(f"tenant opportunity scoring: tenants={scored_tenants} scores={total_scores} verdicts={total_verdicts}")
                 except Exception as exc:  # noqa: BLE001 - delivery must still run
                     await conn.rollback()
                     print(f"tenant opportunity scoring: FAILED -> {type(exc).__name__}: {exc}")

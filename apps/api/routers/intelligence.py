@@ -82,6 +82,10 @@ class OpportunityIntelligenceResponse(BaseModel):
     score_breakdown: dict[str, Decimal | None]
     evidence: list[dict[str, Any]]
     pipeline_stage: str | None
+    # Bid or skip as of the last scoring run; the tender page has the live one.
+    verdict: str | None = None
+    verdict_headline: str | None = None
+    verdict_certainty: str | None = None
 
 
 class RelationshipNode(BaseModel):
@@ -434,7 +438,11 @@ async def tenant_opportunities(
                    score.total_score, score.cpv_company_fit_score, score.buyer_affinity_score,
                    score.timing_score, score.competitive_attractiveness_score,
                    score.contract_value_fit_score, score.data_confidence_score, score.evidence,
-                   pipe.stage AS pipeline_stage
+                   pipe.stage AS pipeline_stage,
+                   stored.verdict, stored.headline AS verdict_headline, stored.certainty AS verdict_certainty,
+                   CASE stored.verdict
+                       WHEN 'GO' THEN 0 WHEN 'GO_WITH_PARTNER' THEN 1 WHEN 'SKIP' THEN 3 ELSE 2
+                   END AS verdict_order
             FROM act_summary acts
             JOIN procurement_processes pp ON pp.id = acts.process_id
             LEFT JOIN business_profiles profile
@@ -447,6 +455,9 @@ async def tenant_opportunities(
             LEFT JOIN opportunity_pipeline_items pipe
                 ON pipe.process_id = pp.id
                AND pipe.tenant_id = CAST(:tenant_id AS uuid)
+            LEFT JOIN tender_verdicts stored
+                ON stored.process_id = pp.id
+               AND stored.tenant_id = CAST(:tenant_id AS uuid)
             LEFT JOIN opportunity_relevance_feedback feedback
                 ON feedback.process_id = pp.id
                AND feedback.tenant_id = CAST(:tenant_id AS uuid)
@@ -476,7 +487,7 @@ async def tenant_opportunities(
                       AND {_OPPORTUNITY_TITLE_SEARCH_SQL} ~* ALL(CAST(:token_patterns AS TEXT[]))
                   )
               )
-            ORDER BY score.total_score DESC NULLS LAST, acts.last_event_date DESC NULLS LAST, pp.id
+            ORDER BY verdict_order, score.total_score DESC NULLS LAST, acts.last_event_date DESC NULLS LAST, pp.id
             LIMIT :limit
         )
         SELECT candidate.*,
@@ -517,7 +528,8 @@ async def tenant_opportunities(
             WHERE a.process_id = candidate.process_id
               AND {eligible_act_sql("a")}
         ) locations ON TRUE
-        ORDER BY candidate.total_score DESC NULLS LAST, candidate.last_event_date DESC NULLS LAST, candidate.process_id
+        ORDER BY candidate.verdict_order, candidate.total_score DESC NULLS LAST,
+                 candidate.last_event_date DESC NULLS LAST, candidate.process_id
         """
     ), {
         "tenant_id": str(tenant_id),
@@ -554,6 +566,7 @@ async def tenant_opportunities(
                 "effect": "Opportunity remains visible while tenant scoring is prepared",
             }],
             pipeline_stage=row.pipeline_stage,
+            verdict=row.verdict, verdict_headline=row.verdict_headline, verdict_certainty=row.verdict_certainty,
         ))
     return results
 

@@ -8,7 +8,10 @@ comparison group, period and sample size; a sample below the minimum returns
 
 The comparison group widens step by step until it holds enough awarded
 processes: same 4-digit CPV and NUTS-2 region, then the same CPV nationwide,
-then the same CPV division (2 digits) in the region.
+then the same CPV division (2 digits) in the region. A tender is compared with
+tenders and a direct-award invitation with direct awards, because most awards
+are direct and nobody competes for those; only when no step holds enough of
+the same kind do all procedures count, and the group says so.
 
 These are statements of fact about past awards. They carry no judgement about
 why a market is concentrated and never attribute motives.
@@ -29,22 +32,31 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from .odds import FULL_HISTORY_MONTHS, LOCKED_BELOW, LONG_STREAK, OPEN_FROM, Odds, estimate, in_words
 from .web_presence import load_web_presence
 
 COMPUTABLE = "COMPUTABLE"
 INSUFFICIENT_DATA = "INSUFFICIENT_DATA"
 DEFAULT_YEARS = 3
 DEFAULT_MIN_SAMPLE = 5
-# Newcomer rates and the verdict need enough history: with only a few months
-# loaded, every winner looks like a newcomer. The 1 December 2026 backtest on a
-# three-month dataset called 80% of markets "open" for exactly that reason.
-DEFAULT_MIN_HISTORY_MONTHS = 12
+# With only a few months loaded, old suppliers still look new, so a raw newcomer
+# rate says too much. Rates are shown from three months on, always with their
+# period; the verdict uses them only through the tested calibration in odds.py.
+DEFAULT_MIN_HISTORY_MONTHS = 3
 COVERED_MONTH_SHARE = 0.25
 
 OPEN = "OPEN"
 CONTESTED = "CONTESTED"
 LOCKED = "LOCKED"
 UNKNOWN = "UNKNOWN"
+
+# Which awards the comparison group holds.
+COMPETITIVE_GROUP, DIRECT_GROUP, MIXED_GROUP = "COMPETITIVE", "DIRECT", "ALL"
+GROUP_PROCEDURE_LABELS = {
+    COMPETITIVE_GROUP: "διαγωνισμοί",
+    DIRECT_GROUP: "απευθείας αναθέσεις",
+    MIXED_GROUP: "όλες οι διαδικασίες",
+}
 
 
 @dataclass(frozen=True)
@@ -134,6 +146,11 @@ class BidSignals:
     history_months: int = 0
     group_cpv: str | None = None   # CPV prefix of the comparison group (for the market page)
     group_nuts: str | None = None  # NUTS prefix of the comparison group, if any
+    group_procedures: str = MIXED_GROUP  # COMPETITIVE, DIRECT or ALL
+    # What happened to past tenders that looked like this one (odds.py).
+    newcomer_chance_pct: float | None = None
+    newcomer_chance_tenders: int = 0
+    newcomer_score: float | None = None
 
     def as_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -235,6 +252,11 @@ def procedure_category(label: str | None) -> str | None:
     if "κλειστή" in text or "restricted" in text:
         return "RESTRICTED"
     return "OTHER"
+
+
+def procedure_group(label: str | None) -> str:
+    """Tender or direct award. Without a stated procedure a notice is a tender."""
+    return DIRECT_GROUP if procedure_category(label) in NON_COMPETITIVE else COMPETITIVE_GROUP
 
 
 def likely_competitors(
@@ -391,30 +413,30 @@ def winner_shares(group: list[AwardedProcess]) -> tuple[int, uuid.UUID | None, f
 
 
 def classify_winnability(
-    *,
-    incumbent_run: int,
-    newcomer_rate: float | None,
-    top_share: float | None,
-    distinct_winners: int,
+    odds: Odds | None, *, incumbent: str | None, streak: int, history_months: int,
 ) -> tuple[str, list[str]]:
-    """OPEN / CONTESTED / LOCKED from base rates, with the reasons that decided it."""
-    if newcomer_rate is None or top_share is None:
+    """OPEN, CONTESTED or LOCKED for a company new to this buyer, and why."""
+    if odds is None:
         return UNKNOWN, ["Δεν υπάρχουν αρκετές συγκρίσιμες αναθέσεις για εκτίμηση του ανταγωνισμού."]
-    if incumbent_run >= 3 and newcomer_rate < 15 and top_share >= 60:
-        return LOCKED, [
-            f"Ο ίδιος ανάδοχος κέρδισε τις {incumbent_run} τελευταίες συγκρίσιμες αναθέσεις του φορέα, "
-            f"ο μεγαλύτερος ανάδοχος έχει το {top_share:.0f}% των αναθέσεων και οι νέοι προμηθευτές "
-            f"κερδίζουν μόλις το {newcomer_rate:.0f}%."
-        ]
-    if newcomer_rate >= 30 and distinct_winners >= 5:
-        return OPEN, [
-            f"Ανοιχτή αγορά: {distinct_winners} διαφορετικοί ανάδοχοι και οι νέοι προμηθευτές "
-            f"κερδίζουν το {newcomer_rate:.0f}% των συγκρίσιμων αναθέσεων."
-        ]
-    return CONTESTED, [
-        f"Ανταγωνιστική αγορά με {distinct_winners} αναδόχους· οι νέοι προμηθευτές κερδίζουν το "
-        f"{newcomer_rate:.0f}% των συγκρίσιμων αναθέσεων."
-    ]
+    chance = (
+        f"Σε {odds.tenders} παλιότερους διαγωνισμούς με παρόμοια εικόνα, εταιρείες νέες για τον φορέα "
+        f"κέρδισαν {in_words(odds.newcomer_pct)}."
+    )
+    if odds.newcomer_pct < LOCKED_BELOW:
+        band, reason = LOCKED, f"Σχεδόν κλειστή πόρτα για νέο προμηθευτή. {chance}"
+    elif odds.newcomer_pct < OPEN_FROM:
+        band, reason = CONTESTED, f"Δύσκολο για νέο προμηθευτή. {chance}"
+    else:
+        band, reason = OPEN, f"Ανοιχτό σε νέους προμηθευτές. {chance}"
+    reasons = [reason]
+    if incumbent and streak >= LONG_STREAK:
+        reasons.append(f"Τις {streak} τελευταίες παρόμοιες αναθέσεις του φορέα τις πήρε ο ίδιος: {incumbent}.")
+    if history_months < FULL_HISTORY_MONTHS:
+        reasons.append(
+            f"Η εκτίμηση βασίζεται σε ιστορικό {history_months} μηνών· «νέα» σημαίνει χωρίς ανάθεση από τον φορέα "
+            "σε αυτό το διάστημα."
+        )
+    return band, reasons
 
 
 def _insufficient(code: str, sample: int, minimum: int) -> Signal:
@@ -446,7 +468,8 @@ def build_signals(
     min_history_months: int = DEFAULT_MIN_HISTORY_MONTHS,
     buyer_tenders: list[TenderRecord] | None = None,
     competitor_regions: dict[uuid.UUID, CompanyRegion] | None = None,
-) -> tuple[list[Signal], str, list[str]]:
+    procedures: str = COMPETITIVE_GROUP,
+) -> tuple[list[Signal], str, list[str], Odds | None]:
     """All signals for one tender from already-selected rows. Pure; no I/O."""
     signals: list[Signal] = []
 
@@ -478,13 +501,12 @@ def build_signals(
         f"Το φορτωμένο ιστορικό αναθέσεων {covered}· "
         f"χρειάζονται τουλάχιστον {min_history_months} για αξιόπιστη εκτίμηση."
     )
+    since = f" στους {history_months} μήνες ιστορικού" if history_months < FULL_HISTORY_MONTHS else ""
     if len(group) < min_sample:
         signals.append(_insufficient("W-02", len(group), min_sample))
         signals.append(_insufficient("W-03", len(group), min_sample))
-        top_share_value: float | None = None
     else:
         money = value_shares(group)
-        top_share_value = max(top_share, money.top_share_pct) if money.total > 0 else top_share
         money_text = (
             f" Σε αξία, ο μεγαλύτερος ({name(money.top_supplier)}) πήρε το {money.top_share_pct:.0f}% "
             f"({euros(money.top_value)} από {euros(money.total)}"
@@ -510,7 +532,7 @@ def build_signals(
             newcomer_rate = percent(newcomers, len(group))
             signals.append(Signal(
                 "W-03", COMPUTABLE,
-                f"Νέοι προμηθευτές (χωρίς προηγούμενη ανάθεση από τον ίδιο φορέα) κέρδισαν "
+                f"Νέοι προμηθευτές (χωρίς προηγούμενη ανάθεση από τον ίδιο φορέα{since}) κέρδισαν "
                 f"{newcomers} από {len(group)} ({newcomer_rate:.0f}%).",
                 len(group),
                 {"newcomer_wins": newcomers, "newcomer_rate_pct": newcomer_rate},
@@ -711,6 +733,7 @@ def build_signals(
         ))
 
     # B-07 newcomer-friendliness of this buyer across all its awards.
+    buyer_rate: float | None = None
     if short_history:
         signals.append(Signal("B-07", INSUFFICIENT_DATA, history_note, len(buyer_history),
                               {"history_months": history_months}))
@@ -718,31 +741,30 @@ def build_signals(
         signals.append(_insufficient("B-07", len(buyer_history), min_sample))
     else:
         newcomers = newcomer_wins(buyer_history, first_award_by_pair)
-        rate = percent(newcomers, len(buyer_history))
+        rate = buyer_rate = percent(newcomers, len(buyer_history))
         signals.append(Signal(
             "B-07", COMPUTABLE,
-            f"Σε αυτόν τον φορέα, νέοι προμηθευτές κέρδισαν {newcomers} από {len(buyer_history)} "
+            f"Σε αυτόν τον φορέα, νέοι προμηθευτές{since} κέρδισαν {newcomers} από {len(buyer_history)} "
             f"αναθέσεις ({rate:.0f}%).",
             len(buyer_history),
             {"newcomer_wins": newcomers, "newcomer_rate_pct": rate},
         ))
 
     if short_history:
-        return signals, UNKNOWN, [history_note]
+        return signals, UNKNOWN, [history_note], None
+    odds = estimate(group_newcomer_pct=newcomer_rate, buyer_newcomer_pct=buyer_rate, streak=run,
+                    procedures=procedures, history_months=history_months)
     winnability, reasons = classify_winnability(
-        incumbent_run=run,
-        newcomer_rate=newcomer_rate,
-        top_share=top_share_value,
-        distinct_winners=distinct,
+        odds, incumbent=name(incumbent) if incumbent else None, streak=run, history_months=history_months,
     )
-    return signals, winnability, reasons
+    return signals, winnability, reasons, odds
 
 
 # --- database access ---------------------------------------------------------
 
 _TARGET_SQL = sa.text(
     """
-    SELECT process_id, buyer_entity_id, cpv_prefix_4, nuts_code, submission_window_days,
+    SELECT process_id, buyer_entity_id, cpv_prefix_4, nuts_code, submission_window_days, procedure_type,
            COALESCE(notice_published_on, first_award_on, first_contract_on) AS reference_date
     FROM process_rollups WHERE process_id = :process_id
     """
@@ -914,11 +936,24 @@ async def compute_bid_signals(
     group_label = "χωρίς CPV"
     group_cpv: str | None = None
     group_nuts: str | None = None
+    own_kind = procedure_group(target["procedure_type"])
+    group_procedures = own_kind
+    steps: list[list[AwardedProcess]] = []
     for label, condition, params, ladder_cpv, ladder_nuts in ladder:
-        group = await _awarded(conn, condition, {**base, **params})
+        everything = await _awarded(conn, condition, {**base, **params})
+        steps.append(everything)
+        group = [item for item in everything if procedure_group(item.procedure_type) == own_kind]
         group_label, group_cpv, group_nuts = label, ladder_cpv, ladder_nuts
         if len(group) >= min_sample:
             break
+    else:
+        for (label, _, _, ladder_cpv, ladder_nuts), everything in zip(ladder, steps):
+            if len(everything) >= min_sample:
+                group, group_procedures = everything, MIXED_GROUP
+                group_label, group_cpv, group_nuts = label, ladder_cpv, ladder_nuts
+                break
+    if ladder:
+        group_label = f"{group_label} · {GROUP_PROCEDURE_LABELS[group_procedures]}"
 
     buyer = target["buyer_entity_id"]
     buyer_history: list[AwardedProcess] = []
@@ -975,14 +1010,17 @@ async def compute_bid_signals(
     monthly = (await conn.execute(_MONTHLY_AWARDS_SQL)).all()
     history_months = covered_months_before(as_of, {row.month: row.awards for row in monthly})
 
-    signals, winnability, reasons = build_signals(
+    signals, winnability, reasons, odds = build_signals(
         target=target, group=group, buyer_history=buyer_history, buyer_comparable=buyer_comparable,
         first_award_by_pair=first_award_by_pair, names=names, min_sample=min_sample,
         history_months=history_months, min_history_months=min_history_months,
-        buyer_tenders=buyer_tenders, competitor_regions=competitor_regions,
+        buyer_tenders=buyer_tenders, competitor_regions=competitor_regions, procedures=own_kind,
     )
     return BidSignals(
         process_id=str(process_id), as_of=as_of, group=group_label, period_from=period_from,
         group_size=len(group), winnability=winnability, winnability_reasons=reasons, signals=signals,
         history_months=history_months, group_cpv=group_cpv, group_nuts=group_nuts,
+        group_procedures=group_procedures,
+        newcomer_chance_pct=odds.newcomer_pct if odds else None, newcomer_chance_tenders=odds.tenders if odds else 0,
+        newcomer_score=odds.score if odds else None,
     )

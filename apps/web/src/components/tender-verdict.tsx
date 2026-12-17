@@ -25,6 +25,12 @@ const TONE_TEXT: Record<VerdictTone, string> = {
   UNKNOWN: "άγνωστο ακόμη",
 };
 
+/** The verdict in a list: two or three words, coloured like the full card. */
+export function VerdictLabel({ verdict }: { verdict: VerdictValue | null }) {
+  if (!verdict) return <span className="verdict-label is-pending">Σε εξέταση</span>;
+  return <span className={`verdict-label verdict-${verdict.toLowerCase()}`}>{VERDICT[verdict].label}</span>;
+}
+
 /** Bid or skip, the sentence that explains it, and the owner's questions answered one by one. */
 export function VerdictCard({ data }: { data: TenderVerdict }) {
   const verdict = VERDICT[data.verdict];

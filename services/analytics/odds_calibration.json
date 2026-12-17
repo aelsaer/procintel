@@ -1,0 +1,117 @@
+{
+  "entries": [
+    {
+      "procedures": "COMPETITIVE",
+      "min_history_months": 3,
+      "max_history_months": 4,
+      "awarded_from": "2026-11-15",
+      "awarded_until": "2026-12-15",
+      "computed_on": "2026-12-17",
+      "seed": "procintel-backtest",
+      "bands": [
+        {
+          "below": 30.0,
+          "tenders": 313,
+          "newcomer_pct": 4.2,
+          "check_tenders": 267,
+          "check_newcomer_pct": 2.6
+        },
+        {
+          "below": 35.0,
+          "tenders": 98,
+          "newcomer_pct": 10.2,
+          "check_tenders": 101,
+          "check_newcomer_pct": 15.8
+        },
+        {
+          "below": 40.0,
+          "tenders": 90,
+          "newcomer_pct": 16.7,
+          "check_tenders": 85,
+          "check_newcomer_pct": 10.6
+        },
+        {
+          "below": 50.0,
+          "tenders": 180,
+          "newcomer_pct": 30.0,
+          "check_tenders": 152,
+          "check_newcomer_pct": 27.0
+        },
+        {
+          "below": 60.0,
+          "tenders": 168,
+          "newcomer_pct": 37.5,
+          "check_tenders": 196,
+          "check_newcomer_pct": 39.8
+        },
+        {
+          "below": 75.0,
+          "tenders": 359,
+          "newcomer_pct": 52.4,
+          "check_tenders": 389,
+          "check_newcomer_pct": 56.0
+        },
+        {
+          "below": 101.0,
+          "tenders": 321,
+          "newcomer_pct": 69.5,
+          "check_tenders": 280,
+          "check_newcomer_pct": 72.5
+        }
+      ]
+    },
+    {
+      "procedures": "DIRECT",
+      "min_history_months": 3,
+      "max_history_months": 4,
+      "awarded_from": "2026-11-15",
+      "awarded_until": "2026-12-15",
+      "computed_on": "2026-12-17",
+      "seed": "procintel-backtest",
+      "bands": [
+        {
+          "below": 20.0,
+          "tenders": 104,
+          "newcomer_pct": 4.8,
+          "check_tenders": 110,
+          "check_newcomer_pct": 3.6
+        },
+        {
+          "below": 35.0,
+          "tenders": 163,
+          "newcomer_pct": 7.4,
+          "check_tenders": 176,
+          "check_newcomer_pct": 5.7
+        },
+        {
+          "below": 50.0,
+          "tenders": 181,
+          "newcomer_pct": 22.1,
+          "check_tenders": 140,
+          "check_newcomer_pct": 24.3
+        },
+        {
+          "below": 60.0,
+          "tenders": 186,
+          "newcomer_pct": 39.2,
+          "check_tenders": 207,
+          "check_newcomer_pct": 42.5
+        },
+        {
+          "below": 75.0,
+          "tenders": 430,
+          "newcomer_pct": 55.8,
+          "check_tenders": 429,
+          "check_newcomer_pct": 58.5
+        },
+        {
+          "below": 101.0,
+          "tenders": 446,
+          "newcomer_pct": 70.6,
+          "check_tenders": 427,
+          "check_newcomer_pct": 73.3
+        }
+      ]
+    }
+  ]
+}
