@@ -25,6 +25,7 @@ import { ProcessDocumentTools } from "@/components/process-document-tools";
 import { DocumentIntelligence } from "@/components/document-intelligence";
 import { PublicationSources, TenderSummarySection } from "@/components/tender-publication";
 import { BidReportPanel } from "@/components/bid-report-panel";
+import { TenderVerdictSection } from "@/components/tender-verdict";
 import { LotPrices } from "@/components/lot-prices";
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -261,6 +262,7 @@ export default function ProcessPage({ params }: { params: Promise<{ id: string }
         </div>
       </PageHeader>
       {reportOpen && <BidReportPanel processId={id} onClose={() => setReportOpen(false)} />}
+      <TenderVerdictSection processId={id} />
 
       <div className="metric-grid">
         <MetricCard label="Εκτίμηση" value={formatAmount(process.estimated_value, process.currency)} icon={Landmark} />

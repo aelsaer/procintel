@@ -126,6 +126,7 @@ MARKET_READINESS_PATHS = {
     "/v1/onboarding/complete",
     "/v1/bid-reports/{process_id}",
     "/v1/bid-reports/{process_id}/pdf",
+    "/v1/bid-reports/{process_id}/verdict",
     "/v1/buyers/{buyer_id}/decision-makers",
     "/v1/decision-makers/watches",
     "/v1/decision-makers/{decision_maker_id}/watch",

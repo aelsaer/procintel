@@ -318,10 +318,16 @@ test("European analytics consumes the shared date and CPV scope", async ({ page 
 
 test("committee report, proposal production, and daily document tools are reachable", async ({ page, request }) => {
   await page.goto(`/processes/${PROCESS_ID}`);
+  const verdict = page.getByRole("region", { name: "Να συμμετάσχω;" });
+  await expect(verdict.locator(".tender-verdict-label")).toHaveText(/^(Ναι, προχωρήστε|Ναι, με συνεργάτη|Θέλει σκέψη|Όχι, προσπεράστε)$/);
+  await expect(verdict.locator(".tender-verdict-headline")).not.toBeEmpty();
+  for (const question of ["Μπορώ να συμμετάσχω;", "Μπορώ να κερδίσω;", "Σε τι τιμή;", "Αξίζει ο φορέας;", "Ποιους θα αντιμετωπίσω;"]) {
+    await expect(verdict.getByText(question)).toBeVisible();
+  }
   await page.getByRole("button", { name: "BID / NO-BID" }).click();
   const report = page.getByRole("dialog", { name: "BID / NO-BID" });
   await expect(report).toBeVisible();
-  await expect(report.getByText("confidence")).toBeVisible();
+  await expect(report.getByRole("region", { name: "Να συμμετάσχω;" })).toBeVisible();
   await expect(report.getByRole("heading", { name: "Κίνδυνοι και blockers" })).toBeVisible();
   await expect(report.getByRole("heading", { name: "Υποχρεωτικές απαιτήσεις" })).toBeVisible();
   await expect(report.getByRole("heading", { name: "Incumbent και ανταγωνιστές" })).toBeVisible();

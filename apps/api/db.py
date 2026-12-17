@@ -41,6 +41,9 @@ def get_engine() -> AsyncEngine:
             _to_asyncpg_url(database_url),
             pool_pre_ping=True,
             pool_recycle=1800,
+            # Compiling a plan took 6 of the 16 seconds of the opportunities
+            # list; page queries never run long enough to earn that back.
+            connect_args={"server_settings": {"jit": "off"}},
         )
     return _engines[key]
 

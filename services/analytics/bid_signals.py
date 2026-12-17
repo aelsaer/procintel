@@ -470,8 +470,12 @@ def build_signals(
     distinct, top, top_share, hhi = winner_shares(group)
     newcomer_rate: float | None = None
     short_history = history_months < min_history_months
+    covered = (
+        f"καλύπτει μόνο {history_months} {'μήνα' if history_months == 1 else 'μήνες'} πριν από τον διαγωνισμό"
+        if history_months else "δεν καλύπτει τους μήνες πριν από τον διαγωνισμό"
+    )
     history_note = (
-        f"Το φορτωμένο ιστορικό αναθέσεων καλύπτει μόνο {history_months} μήνες πριν από τον διαγωνισμό· "
+        f"Το φορτωμένο ιστορικό αναθέσεων {covered}· "
         f"χρειάζονται τουλάχιστον {min_history_months} για αξιόπιστη εκτίμηση."
     )
     if len(group) < min_sample:

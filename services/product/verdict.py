@@ -1,0 +1,424 @@
+"""The verdict of a tender: Go, Go with partner, Consider or Skip.
+
+The reader is an SME owner who wants to know, in one sentence, whether this
+tender deserves their time and money. The rules below are read top to bottom
+and the first one that applies decides. They use facts only: the published
+tender, the company's own profile and requirements list, and what happened in
+comparable past awards. Nothing here is a prediction of a win.
+
+When the award history is too thin, the verdict is Consider and the sentence
+says what is missing. It never guesses.
+
+Thresholds live in `Thresholds` and are checked against past tenders with
+`scripts/backtest_bid_signals.py`.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any, Iterable
+
+from services.alerts.evaluate import rule_matches
+from services.analytics.bid_signals import (
+    COMPUTABLE,
+    CONTESTED,
+    LOCKED,
+    OPEN,
+    UNKNOWN,
+    BidSignals,
+    euros,
+)
+
+GO = "GO"
+GO_WITH_PARTNER = "GO_WITH_PARTNER"
+CONSIDER = "CONSIDER"
+SKIP = "SKIP"
+
+# INFO: a known fact that is neither good nor bad news. NEUTRAL: not known yet.
+GOOD, WARN, BAD, INFO, NEUTRAL = "GOOD", "WARN", "BAD", "INFO", "UNKNOWN"
+HIGH, MEDIUM, LOW = "HIGH", "MEDIUM", "LOW"
+
+# The older three-way value kept for saved bid workspaces and API clients.
+RECOMMENDATION = {GO: "BID", GO_WITH_PARTNER: "CONDITIONAL", CONSIDER: "CONDITIONAL", SKIP: "NO_BID"}
+
+# What another company can bring in a joint bid or by lending its capacity
+# (Law 4412/2016, art. 78). Exclusion grounds and legal standing it cannot.
+PARTNER_CAN_COVER = {"FINANCIAL", "TECHNICAL", "CERTIFICATE"}
+PARTNER_CANNOT_COVER = {"ELIGIBILITY", "LEGAL"}
+
+
+@dataclass(frozen=True)
+class Thresholds:
+    go_newcomer_rate: float = 20.0      # contested market: newcomers win at least this share
+    long_streak: int = 3                # incumbent wins in a row that call for caution
+    min_days_to_prepare: int = 5
+    slow_payment_days: float = 120.0
+    high_cancellation_pct: float = 30.0
+    dominant_supplier_pct: float = 50.0
+    solid_history_months: int = 24
+    solid_group_size: int = 30
+
+
+DEFAULT_THRESHOLDS = Thresholds()
+
+
+@dataclass(frozen=True)
+class TenderFacts:
+    now: datetime
+    deadline: datetime | None = None       # stated by the latest notice
+    last_deadline: datetime | None = None  # the latest one any of its notices states
+    cancelled: bool = False
+    awarded: bool = False
+    awarded_to: str | None = None
+    awarded_on: date | None = None
+    budget: Decimal | None = None
+    field_match: bool | None = None     # None: the profile names no CPV or keyword
+    region_match: bool | None = None    # None: no region in the profile or the tender
+    amount_min: Decimal | None = None
+    amount_max: Decimal | None = None
+    # requirement_type, title, status, mandatory; UNREVIEWED means nobody looked yet
+    requirements: tuple[dict[str, Any], ...] = ()
+
+
+@dataclass(frozen=True)
+class Answer:
+    key: str
+    question: str
+    answer: str
+    tone: str
+
+
+@dataclass(frozen=True)
+class Verdict:
+    verdict: str
+    headline: str
+    decided_by: str
+    certainty: str
+    answers: list[Answer] = field(default_factory=list)
+    partner_for: list[str] = field(default_factory=list)
+
+    @property
+    def recommendation(self) -> str:
+        return RECOMMENDATION[self.verdict]
+
+    def as_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+# --- company profile versus tender -------------------------------------------
+
+
+def profile_fit(
+    profile: dict[str, Any] | None, *, title: str | None, cpv_codes: Iterable[str],
+    nuts_codes: Iterable[str], location_names: Iterable[str],
+) -> tuple[bool | None, bool | None]:
+    """(is it our kind of work, is it our region); None when it cannot be told.
+
+    The same matching the opportunity list uses, asked one question at a time
+    so the verdict can name the reason."""
+    if not profile:
+        return None, None
+    context = {
+        "title": title, "cpv_codes": list(cpv_codes), "nuts_codes": list(nuts_codes),
+        "location_names": list(location_names),
+    }
+    field_match: bool | None = None
+    if profile.get("cpv_prefixes") or profile.get("keywords"):
+        field_match = rule_matches({
+            key: profile.get(key) for key in (
+                "cpv_prefixes", "keywords", "excluded_cpv_prefixes", "excluded_keywords", "taxonomy_match_mode",
+            )
+        }, context)
+    region_match: bool | None = None
+    region = {"nuts_codes": profile.get("nuts_codes") or [], "municipality": profile.get("municipality")}
+    if (region["nuts_codes"] and context["nuts_codes"]) or (region["municipality"] and context["location_names"]):
+        region_match = rule_matches(region, context)
+    return field_match, region_match
+
+
+# --- reading the signals -----------------------------------------------------
+
+
+def _values(signals: BidSignals | None) -> dict[str, dict[str, Any]]:
+    if signals is None:
+        return {}
+    return {signal.code: signal.value for signal in signals.signals if signal.status == COMPUTABLE}
+
+
+def _explanation(signals: BidSignals | None, code: str) -> str | None:
+    if signals is None:
+        return None
+    return next((s.explanation for s in signals.signals if s.code == code and s.status == COMPUTABLE), None)
+
+
+def _names(items: list[str], limit: int = 3) -> str:
+    shown = ", ".join(items[:limit])
+    return f"{shown} και {len(items) - limit} ακόμη" if len(items) > limit else shown
+
+
+def _titles(requirements: Iterable[dict[str, Any]]) -> list[str]:
+    return [str(requirement.get("title") or "απαίτηση χωρίς τίτλο") for requirement in requirements]
+
+
+def _gaps(facts: TenderFacts) -> list[dict[str, Any]]:
+    return [r for r in facts.requirements if r.get("mandatory") and r.get("status") in {"MISSING", "PARTIAL"}]
+
+
+def _unread(facts: TenderFacts) -> bool:
+    """Nobody has yet confirmed that the company meets what the tender asks."""
+    mandatory = [r for r in facts.requirements if r.get("mandatory")]
+    return not mandatory or any(r.get("status") == "UNREVIEWED" for r in mandatory)
+
+
+def _history_too_short(signals: BidSignals) -> bool:
+    """True when only the short award history keeps the odds unknown."""
+    return any(signal.code == "W-03" and "history_months" in signal.value for signal in signals.signals)
+
+
+# --- the five questions the brief answers ------------------------------------
+
+
+def _can_i_bid(facts: TenderFacts) -> Answer:
+    question = "Μπορώ να συμμετάσχω;"
+    notes: list[str] = []
+    tone = GOOD
+    if facts.field_match is False:
+        notes.append("Δεν ταιριάζει με τους κωδικούς CPV και τις λέξεις του προφίλ σας.")
+        tone = BAD
+    elif facts.field_match:
+        notes.append("Είναι στο αντικείμενό σας.")
+    if facts.region_match is False:
+        notes.append("Είναι εκτός των περιοχών του προφίλ σας.")
+        tone = BAD if tone == BAD else WARN
+    gaps = _gaps(facts)
+    if gaps:
+        notes.append(f"Δεν καλύπτετε: {_names(_titles(gaps))}.")
+        tone = BAD
+    elif _unread(facts):
+        notes.append("Οι απαιτήσεις της διακήρυξης δεν έχουν ελεγχθεί ακόμη.")
+        tone = BAD if tone == BAD else (WARN if tone == WARN else NEUTRAL)
+    else:
+        notes.append("Καλύπτετε όλες τις υποχρεωτικές απαιτήσεις που έχουν καταγραφεί.")
+    return Answer("can_bid", question, " ".join(notes), tone)
+
+
+def _can_i_win(signals: BidSignals | None) -> Answer:
+    question = "Μπορώ να κερδίσω;"
+    if signals is None:
+        return Answer("can_win", question, "Δεν υπάρχουν στοιχεία για συγκρίσιμες αναθέσεις.", NEUTRAL)
+    tone = {OPEN: GOOD, CONTESTED: WARN, LOCKED: BAD}.get(signals.winnability, NEUTRAL)
+    return Answer("can_win", question, " ".join(signals.winnability_reasons), tone)
+
+
+def _at_what_price(facts: TenderFacts, signals: BidSignals | None) -> Answer:
+    question = "Σε τι τιμή;"
+    price = _values(signals).get("P-01")
+    if not price:
+        return Answer("price", question, "Δεν υπάρχουν αρκετές τιμές νικητών για σύγκριση.", NEUTRAL)
+    low, high = max(0.0, price["p25"]), max(0.0, price["p75"])
+    sample = next(s.sample for s in signals.signals if s.code == "P-01")
+    if high < 1:
+        text = f"Οι νικητές έδωσαν σχεδόν όλο τον προϋπολογισμό ({sample} διαγωνισμοί)."
+    else:
+        text = (
+            f"Οι νικητές έδωσαν συνήθως {low:.0f}–{high:.0f}% κάτω από τον προϋπολογισμό "
+            f"({sample} διαγωνισμοί)."
+        )
+        if facts.budget and facts.budget > 0:
+            budget = float(facts.budget)
+            text += f" Εδώ αυτό σημαίνει {euros(budget * (1 - high / 100))} έως {euros(budget * (1 - low / 100))}."
+    return Answer("price", question, text, INFO)
+
+
+def _is_the_buyer_worth_it(signals: BidSignals | None, limits: Thresholds) -> Answer:
+    question = "Αξίζει ο φορέας;"
+    values = _values(signals)
+    notes: list[str] = []
+    tone = GOOD
+    payment, cancelled, concentration = values.get("B-03"), values.get("B-05"), values.get("B-01")
+    if payment:
+        notes.append(f"Πληρώνει συνήθως σε {payment['buyer_median_days']:.0f} ημέρες από τη σύμβαση.")
+        if payment["buyer_median_days"] > limits.slow_payment_days:
+            tone = WARN
+    if cancelled:
+        notes.append(f"Ακυρώνει το {cancelled['rate_pct']:.0f}% των διαγωνισμών του.")
+        if cancelled["rate_pct"] >= limits.high_cancellation_pct:
+            tone = WARN
+    if concentration:
+        share = concentration.get("value_top_share_pct") or 0.0
+        supplier = concentration.get("value_top_supplier_name")
+        if not supplier or share < concentration["top_share_pct"]:
+            share, supplier = concentration["top_share_pct"], concentration["top_supplier_name"]
+            notes.append(f"Ο μεγαλύτερος ανάδοχός του, {supplier}, πήρε το {share:.0f}% των αναθέσεων.")
+        else:
+            notes.append(f"Ο μεγαλύτερος ανάδοχός του, {supplier}, πήρε το {share:.0f}% των χρημάτων.")
+        if share >= limits.dominant_supplier_pct:
+            tone = WARN
+    if not notes:
+        return Answer("buyer", question, "Δεν υπάρχουν αρκετά στοιχεία για πληρωμές, ακυρώσεις ή αναδόχους.", NEUTRAL)
+    if not payment:
+        notes.append("Δεν ξέρουμε ακόμη πόσο γρήγορα πληρώνει.")
+        tone = WARN if tone == WARN else NEUTRAL
+    return Answer("buyer", question, " ".join(notes), tone)
+
+
+def _who_will_i_face(signals: BidSignals | None) -> Answer:
+    question = "Ποιους θα αντιμετωπίσω;"
+    values = _values(signals)
+    rivals = (values.get("W-06") or {}).get("competitors") or []
+    if not rivals:
+        return Answer("rivals", question, "Δεν υπάρχουν αρκετές συγκρίσιμες αναθέσεις για να φανεί ποιοι κερδίζουν.", NEUTRAL)
+    repeat = [rival for rival in rivals if rival["wins"] >= 2]
+    listed = [
+        f"{rival['supplier_name']} ({rival['wins']} νίκες"
+        + (", έχει κερδίσει και εδώ)" if rival.get("won_at_buyer") else ")")
+        for rival in repeat[:3]
+    ]
+    if listed:
+        text = f"Κερδίζουν συχνότερα παρόμοιους διαγωνισμούς: {', '.join(listed)}."
+    else:
+        winners = ", ".join(str(rival["supplier_name"]) for rival in rivals[:3])
+        text = f"Κανείς δεν έχει κερδίσει παρόμοιο διαγωνισμό πάνω από μία φορά. Πρόσφατοι νικητές: {winners}."
+    bids = values.get("W-04")
+    if bids:
+        count = bids["median"]
+        text += f" Συνήθως {'κατατίθεται 1 προσφορά' if round(count) == 1 else f'κατατίθενται {count:.0f} προσφορές'}."
+    return Answer("rivals", question, text, INFO)
+
+
+# --- the decision ------------------------------------------------------------
+
+
+def decide(
+    facts: TenderFacts, signals: BidSignals | None, limits: Thresholds = DEFAULT_THRESHOLDS,
+) -> Verdict:
+    answers = [
+        _can_i_bid(facts),
+        _can_i_win(signals),
+        _at_what_price(facts, signals),
+        _is_the_buyer_worth_it(signals, limits),
+        _who_will_i_face(signals),
+    ]
+    unread = _unread(facts)
+    winnability = signals.winnability if signals is not None else UNKNOWN
+    solid = (
+        signals is not None and signals.history_months >= limits.solid_history_months
+        and signals.group_size >= limits.solid_group_size
+    )
+
+    def verdict(value: str, headline: str, rule: str, certainty: str, partner_for: list[str] | None = None) -> Verdict:
+        return Verdict(value, headline, rule, certainty, answers, partner_for or [])
+
+    # 1. Nothing left to bid for.
+    expired = facts.deadline is not None and facts.deadline < facts.now
+    still_open = facts.last_deadline is not None and facts.last_deadline >= facts.now
+    if expired and not still_open:
+        return verdict(SKIP, f"Η προθεσμία έληξε στις {facts.deadline:%d/%m/%Y}.", "DEADLINE_PASSED", HIGH)
+    if facts.cancelled:
+        return verdict(SKIP, "Ο διαγωνισμός έχει ακυρωθεί.", "CANCELLED", HIGH)
+    if facts.awarded:
+        winner = f" στην εταιρεία {facts.awarded_to}" if facts.awarded_to else ""
+        when = f" στις {facts.awarded_on:%d/%m/%Y}" if facts.awarded_on else ""
+        return verdict(SKIP, f"Έχει ήδη ανατεθεί{winner}{when}.", "ALREADY_AWARDED", HIGH)
+
+    # 2. Not for this company.
+    if facts.field_match is False:
+        return verdict(SKIP, "Δεν είναι στο αντικείμενό σας, σύμφωνα με το προφίλ σας.", "OUT_OF_FIELD", HIGH)
+    if facts.amount_min and facts.budget is not None and facts.budget < facts.amount_min:
+        return verdict(
+            SKIP, f"Είναι μικρότερος ({euros(facts.budget)}) από το ελάχιστο ποσό που έχετε ορίσει "
+            f"({euros(facts.amount_min)}).", "TOO_SMALL", HIGH,
+        )
+    gaps = _gaps(facts)
+    closed = [gap for gap in gaps if gap.get("requirement_type") in PARTNER_CANNOT_COVER and gap["status"] == "MISSING"]
+    if closed:
+        return verdict(
+            SKIP, f"Δεν πληροίτε υποχρεωτικό όρο που δεν καλύπτεται από συνεργάτη: {_names(_titles(closed), 2)}.",
+            "NOT_ELIGIBLE", HIGH,
+        )
+
+    if expired:
+        return verdict(
+            CONSIDER, f"Οι δημοσιεύσεις δεν συμφωνούν: η τελευταία λέει ότι η προθεσμία έληξε στις "
+            f"{facts.deadline:%d/%m/%Y}, άλλη ισχύει έως {facts.last_deadline:%d/%m/%Y}. Ρωτήστε τον φορέα.",
+            "DEADLINE_UNCLEAR", LOW,
+        )
+
+    # 3. One company keeps winning: do not spend money here.
+    values = _values(signals)
+    incumbent = values.get("W-01") or {}
+    newcomer = values.get("W-03") or {}
+    if winnability == LOCKED:
+        return verdict(
+            SKIP, f"Κερδίζει συνεχώς ο ίδιος: {incumbent.get('supplier_name', 'ο τωρινός ανάδοχος')} πήρε τις "
+            f"{incumbent.get('streak', 0)} τελευταίες παρόμοιες αναθέσεις του φορέα και νέοι προμηθευτές κερδίζουν "
+            f"μόνο το {newcomer.get('newcomer_rate_pct', 0):.0f}%.", "LOCKED_MARKET", HIGH if solid else MEDIUM,
+        )
+
+    # 4. Too little history to say anything about the odds.
+    if winnability == UNKNOWN:
+        months = signals.history_months if signals is not None else 0
+        if signals is None or not signals.group_size:
+            why = "δεν υπάρχουν παρόμοιες αναθέσεις για σύγκριση"
+        elif _history_too_short(signals) and not months:
+            why = "δεν έχει φορτωθεί το ιστορικό αναθέσεων πριν από αυτόν τον διαγωνισμό"
+        elif _history_too_short(signals):
+            why = f"υπάρχει ιστορικό αναθέσεων μόνο για {months} {'μήνα' if months == 1 else 'μήνες'}"
+        elif signals.group_size == 1:
+            why = "υπάρχει μόνο 1 παρόμοια ανάθεση για σύγκριση"
+        else:
+            why = f"υπάρχουν μόνο {signals.group_size} παρόμοιες αναθέσεις για σύγκριση"
+        return verdict(CONSIDER, f"Δεν μπορούμε ακόμη να κρίνουμε τις πιθανότητές σας: {why}.", "NO_HISTORY", LOW)
+
+    # 5. The odds are acceptable. What stands in the way?
+    rate = newcomer.get("newcomer_rate_pct", 0.0)
+    market = f"νέοι προμηθευτές κερδίζουν το {rate:.0f}% των παρόμοιων αναθέσεων"
+    certainty = MEDIUM if unread or not solid else HIGH
+    streak = int(incumbent.get("streak") or 0)
+    weak_odds = winnability == CONTESTED and rate < limits.go_newcomer_rate
+    if weak_odds:
+        why = (
+            f"{incumbent['supplier_name']} πήρε τις {streak} τελευταίες παρόμοιες αναθέσεις του φορέα και "
+            if streak >= limits.long_streak else ""
+        )
+        return verdict(
+            CONSIDER, f"Δύσκολος διαγωνισμός: {why}{market}. Αξίζει μόνο αν έχετε σαφές πλεονέκτημα.",
+            "WEAK_ODDS", certainty,
+        )
+    if facts.deadline is not None:
+        days = (facts.deadline - facts.now).days
+        if days < limits.min_days_to_prepare:
+            left = {0: "μένει λιγότερο από μία ημέρα", 1: "μένει 1 ημέρα"}.get(days, f"μένουν {days} ημέρες")
+            return verdict(
+                CONSIDER, f"Καλή αγορά ({market}), αλλά {left} για την προσφορά.", "LITTLE_TIME", certainty,
+            )
+    if facts.amount_max and facts.budget is not None and facts.budget > facts.amount_max:
+        return verdict(
+            GO_WITH_PARTNER, f"Καλή αγορά ({market}), αλλά ο προϋπολογισμός ({euros(facts.budget)}) ξεπερνά το μέγιστο "
+            f"που αναλαμβάνετε ({euros(facts.amount_max)}): πηγαίνετε με συνεργάτη.", "TOO_LARGE_ALONE", certainty,
+            ["μέγεθος σύμβασης"],
+        )
+    if gaps:
+        titles = _titles(gaps)
+        if all(gap.get("requirement_type") in PARTNER_CAN_COVER for gap in gaps):
+            return verdict(
+                GO_WITH_PARTNER, f"Καλή αγορά ({market}), αλλά χρειάζεστε συνεργάτη για: {_names(titles, 2)}.",
+                "PARTNER_FOR_GAP", certainty, titles,
+            )
+        return verdict(
+            CONSIDER, f"Καλή αγορά ({market}), αλλά σας λείπει: {_names(titles, 2)}.", "OPEN_GAP", certainty,
+        )
+    if facts.region_match is False:
+        return verdict(
+            GO_WITH_PARTNER, f"Καλή αγορά ({market}), αλλά είναι εκτός των περιοχών σας: αναζητήστε τοπικό συνεργάτη.",
+            "OUT_OF_REGION", certainty, ["τοπική παρουσία"],
+        )
+    if facts.field_match is None:
+        return verdict(
+            CONSIDER, f"Καλή αγορά ({market}), αλλά το προφίλ σας δεν λέει τι αναλαμβάνετε. Συμπληρώστε κωδικούς CPV.",
+            "NO_PROFILE", LOW,
+        )
+    check = " Πριν ξοδέψετε χρόνο, ελέγξτε τις απαιτήσεις της διακήρυξης." if unread else ""
+    return verdict(GO, f"Αξίζει να συμμετάσχετε: {market}.{check}", "GOOD_ODDS", certainty)

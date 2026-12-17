@@ -22,6 +22,7 @@ import {
   type BidWinnability,
 } from "@/lib/api";
 import { Badge, ErrorState, LoadingState, getErrorMessage } from "@/components/procurement-ui";
+import { VerdictCard } from "@/components/tender-verdict";
 import { formatAmount, formatDate } from "@/lib/format";
 
 function text(record: Record<string, unknown>, key: string, fallback = "—") {
@@ -93,12 +94,6 @@ function rivalWebBadges(rival: Record<string, unknown>) {
   return badges;
 }
 
-function recommendationTone(value: BidReportResponse["recommendation"]) {
-  if (value === "BID") return "green" as const;
-  if (value === "NO_BID") return "red" as const;
-  return "amber" as const;
-}
-
 export function BidReportPanel({
   processId,
   onClose,
@@ -152,27 +147,17 @@ export function BidReportPanel({
           {downloadError && <div className="form-error" role="alert">{downloadError}</div>}
           {data && (
             <>
-              <section className={`bid-report-verdict verdict-${data.recommendation.toLocaleLowerCase()}`}>
-                <div className="bid-report-verdict-score">
-                  <strong>{Math.round(data.confidence)}</strong>
-                  <span>confidence</span>
-                </div>
-                <div>
-                  <Badge tone={recommendationTone(data.recommendation)}>{data.recommendation.replace("_", " ")}</Badge>
-                  <h3>{data.title}</h3>
-                  <p>{data.buyer_name ?? "Μη ταυτοποιημένος φορέας"} · {formatAmount(data.budget === null ? null : Number(data.budget), data.currency)} · {formatDate(data.deadline)}</p>
-                </div>
-              </section>
-
-              <section className="bid-report-rationale">
-                {data.recommendation_reasons.map((reason) => <p key={reason}><ShieldCheck size={15} />{reason}</p>)}
-              </section>
+              <div className="bid-report-tender">
+                <h3>{data.title}</h3>
+                <p>{data.buyer_name ?? "Μη ταυτοποιημένος φορέας"} · {formatAmount(data.budget === null ? null : Number(data.budget), data.currency)} · {formatDate(data.deadline)}</p>
+              </div>
+              <VerdictCard data={data.verdict} />
 
               {data.bid_signals && (
                 <section className="bid-report-signals" aria-labelledby="bid-report-signals-title">
                   <header>
                     <BarChart3 size={16} />
-                    <h3 id="bid-report-signals-title">Μπορώ να κερδίσω;</h3>
+                    <h3 id="bid-report-signals-title">Τα στοιχεία πίσω από την εκτίμηση</h3>
                     <Badge tone={WINNABILITY[data.bid_signals.winnability].tone}>
                       {WINNABILITY[data.bid_signals.winnability].label}
                     </Badge>
@@ -240,16 +225,6 @@ export function BidReportPanel({
                   </ul>
                 </section>
               )}
-
-              <section className="bid-report-fit" aria-label="Παράγοντες καταλληλότητας">
-                {Object.entries(data.fit).map(([key, value]) => (
-                  <div key={key}>
-                    <span>{key}</span>
-                    <strong>{Math.round(value)}</strong>
-                    <i><b style={{ width: `${Math.max(2, value)}%` }} /></i>
-                  </div>
-                ))}
-              </section>
 
               <div className="bid-report-columns">
                 <section>

@@ -28,6 +28,7 @@ from packages.domain.tables import (
     procurement_acts,
 )
 
+from services.analytics.quality_gate import eligible_act_sql
 from services.analytics.risk_indicators import compute_risk_indicators
 from services.intelligence.tender_brief import links_for_display_identifier
 from services.intelligence.llm import generate_text
@@ -307,63 +308,62 @@ async def tenant_opportunities(
     tenant_id = tenant_uuid(user)
     token_patterns = query_token_patterns(q or "")
     lexical_prefilter = query_prefilter(q or "")
+    workspace = (await conn.execute(sa.text(
+        """
+        SELECT EXISTS (
+                   SELECT 1 FROM opportunity_scores score
+                   WHERE score.tenant_id = CAST(:tenant_id AS uuid)
+                     AND score.profile_version = COALESCE((
+                         SELECT profile.classification_version FROM business_profiles profile
+                         WHERE profile.tenant_id = CAST(:tenant_id AS uuid)
+                     ), 1)
+               ) AS has_scores,
+               EXISTS (
+                   SELECT 1 FROM business_profiles profile
+                   WHERE profile.tenant_id = CAST(:tenant_id AS uuid)
+                     AND (COALESCE(CARDINALITY(profile.cpv_prefixes), 0) > 0
+                          OR COALESCE(CARDINALITY(profile.keywords), 0) > 0)
+               ) AS has_taxonomy
+        """
+    ), {"tenant_id": str(tenant_id)})).one()
+    # Narrow to the processes this workspace can see before reading their acts.
+    if process_id is not None:
+        scope_sql = "a.process_id = CAST(:process_id AS uuid)"
+    elif workspace.has_scores:
+        scope_sql = """a.process_id IN (
+                  SELECT tenant_score.process_id
+                  FROM opportunity_scores tenant_score
+                  WHERE tenant_score.tenant_id = CAST(:tenant_id AS uuid)
+                    AND tenant_score.profile_version = COALESCE((
+                        SELECT tenant_profile.classification_version
+                        FROM business_profiles tenant_profile
+                        WHERE tenant_profile.tenant_id = CAST(:tenant_id AS uuid)
+                    ), 1)
+              )"""
+    elif workspace.has_taxonomy:
+        # The workspace said what it wants and scoring found nothing that fits.
+        return []
+    else:
+        scope_sql = "TRUE"
     rows = (await conn.execute(sa.text(
         f"""
-        -- Narrow to the processes this tenant can see before the per-act
-        -- eligibility checks: they are expensive, and a scored workspace
-        -- sees only its scored processes.
-        WITH scored AS MATERIALIZED (
-            SELECT tenant_score.process_id
-            FROM opportunity_scores tenant_score
-            WHERE tenant_score.tenant_id = CAST(:tenant_id AS uuid)
-              AND tenant_score.profile_version = COALESCE((
-                  SELECT tenant_profile.classification_version
-                  FROM business_profiles tenant_profile
-                  WHERE tenant_profile.tenant_id = CAST(:tenant_id AS uuid)
-              ), 1)
-        ),
-        open_act AS MATERIALIZED (
+        WITH open_act AS MATERIALIZED (
             SELECT a.id, a.process_id, a.amount_gross, a.amount_net,
                    a.publication_date, a.submission_date, a.decision_date,
                    MAX(a.submission_deadline) OVER (PARTITION BY a.process_id) AS process_deadline
             FROM procurement_acts a
-            WHERE a.is_current = TRUE
-              AND a.act_type IN ('REQUEST', 'APPROVED_REQUEST', 'NOTICE')
+            WHERE a.act_type IN ('REQUEST', 'APPROVED_REQUEST', 'NOTICE')
               AND a.process_id IS NOT NULL
-              AND CASE
-                  WHEN CAST(:process_id AS uuid) IS NOT NULL THEN a.process_id = CAST(:process_id AS uuid)
-                  WHEN EXISTS (SELECT 1 FROM scored) THEN a.process_id IN (SELECT scored.process_id FROM scored)
-                  ELSE TRUE
-              END
-              AND procintel_act_is_analytics_eligible(a.id)
+              AND {scope_sql}
+              AND {eligible_act_sql("a")}
         ),
-        act_summary AS (
+        open_process AS (
             SELECT a.process_id,
                    MAX(a.amount_gross) AS amount,
                    MAX(a.process_deadline) AS deadline,
                    MAX(COALESCE(a.publication_date, a.submission_date, a.decision_date)) AS last_event_date
             FROM open_act a
             WHERE (a.process_deadline IS NULL OR a.process_deadline >= CURRENT_TIMESTAMP)
-              AND NOT EXISTS (
-                  SELECT 1
-                  FROM procurement_acts completed
-                  WHERE completed.process_id = a.process_id
-                    AND completed.is_current = TRUE
-                    AND completed.act_type IN ('AWARD', 'CONTRACT', 'PAYMENT')
-                    AND procintel_act_is_analytics_eligible(completed.id)
-                    AND (
-                        COALESCE(
-                            completed.decision_date,
-                            completed.publication_date,
-                            completed.submission_date
-                        ) <= CURRENT_DATE
-                        OR COALESCE(
-                            completed.decision_date,
-                            completed.publication_date,
-                            completed.submission_date
-                        ) IS NULL
-                    )
-              )
               AND (
                   CAST(:date_from AS DATE) IS NULL
                   OR COALESCE(a.publication_date, a.submission_date, a.decision_date) >= CAST(:date_from AS DATE)
@@ -397,6 +397,34 @@ async def tenant_opportunities(
                   )
               )
             GROUP BY a.process_id
+        ),
+        act_summary AS (
+            -- LIMIT 1 keeps this a lookup per open process: written as NOT
+            -- EXISTS the planner reads every award, contract and payment.
+            -- "IS NULL" instead of NOT COALESCE makes it expect one row and
+            -- scan the whole process table for each hit.
+            SELECT open_process.*
+            FROM open_process
+            WHERE NOT COALESCE((
+                SELECT TRUE
+                FROM procurement_acts completed
+                WHERE completed.process_id = open_process.process_id
+                  AND completed.act_type IN ('AWARD', 'CONTRACT', 'PAYMENT')
+                  AND (
+                      COALESCE(
+                          completed.decision_date,
+                          completed.publication_date,
+                          completed.submission_date
+                      ) <= CURRENT_DATE
+                      OR COALESCE(
+                          completed.decision_date,
+                          completed.publication_date,
+                          completed.submission_date
+                      ) IS NULL
+                  )
+                  AND {eligible_act_sql("completed")}
+                LIMIT 1
+            ), FALSE)
         ),
         candidate AS (
             SELECT pp.id AS process_id, pp.title, pp.buyer_entity_id,
@@ -448,7 +476,7 @@ async def tenant_opportunities(
                       AND {_OPPORTUNITY_TITLE_SEARCH_SQL} ~* ALL(CAST(:token_patterns AS TEXT[]))
                   )
               )
-            ORDER BY score.total_score DESC NULLS LAST, acts.last_event_date DESC NULLS LAST
+            ORDER BY score.total_score DESC NULLS LAST, acts.last_event_date DESC NULLS LAST, pp.id
             LIMIT :limit
         )
         SELECT candidate.*,
@@ -462,16 +490,14 @@ async def tenant_opportunities(
             FROM procurement_acts a
             JOIN act_identifiers identifier ON identifier.act_id = a.id
             WHERE a.process_id = candidate.process_id
-              AND a.is_current = TRUE
-              AND procintel_act_is_analytics_eligible(a.id)
+              AND {eligible_act_sql("a")}
         ) identifiers ON TRUE
         LEFT JOIN LATERAL (
             SELECT ARRAY_REMOVE(ARRAY_AGG(DISTINCT cpv.cpv_code), NULL) AS cpv_codes
             FROM procurement_acts a
             JOIN act_cpv_codes cpv ON cpv.act_id = a.id
             WHERE a.process_id = candidate.process_id
-              AND a.is_current = TRUE
-              AND procintel_act_is_analytics_eligible(a.id)
+              AND {eligible_act_sql("a")}
         ) cpvs ON TRUE
         LEFT JOIN LATERAL (
             SELECT ARRAY_REMOVE(
@@ -489,10 +515,9 @@ async def tenant_opportunities(
             FROM procurement_acts a
             JOIN act_locations loc ON loc.act_id = a.id
             WHERE a.process_id = candidate.process_id
-              AND a.is_current = TRUE
-              AND procintel_act_is_analytics_eligible(a.id)
+              AND {eligible_act_sql("a")}
         ) locations ON TRUE
-        ORDER BY candidate.total_score DESC NULLS LAST, candidate.last_event_date DESC NULLS LAST
+        ORDER BY candidate.total_score DESC NULLS LAST, candidate.last_event_date DESC NULLS LAST, candidate.process_id
         """
     ), {
         "tenant_id": str(tenant_id),

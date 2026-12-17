@@ -14,15 +14,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from packages.auth.jwt_verifier import AuthenticatedUser
-from services.analytics.bid_signals import compute_bid_signals
+from services.analytics.bid_signals import BidSignals, compute_bid_signals
 from services.intelligence.tender_brief import links_for_display_identifier
-from services.product.bid_report import (
-    apply_winnability,
-    derive_recommendation,
-    recommended_actions,
-    render_bid_report_pdf,
-)
+from services.product.bid_report import recommended_actions, render_bid_report_pdf
 from services.product.entitlements import EntitlementLimitExceeded, consume_entitlement
+from services.product.tender_decision import load_tender_facts
+from services.product.verdict import Verdict, decide
 
 from ..auth import get_current_user
 from ..db import get_tenant_scoped_conn
@@ -31,13 +28,33 @@ from ..workspace import tenant_uuid
 router = APIRouter(prefix="/v1/bid-reports", tags=["bids"])
 
 
+class VerdictAnswer(BaseModel):
+    key: str
+    question: str
+    answer: str
+    tone: str
+
+
+class VerdictResponse(BaseModel):
+    """GO, GO_WITH_PARTNER, CONSIDER or SKIP, with the sentence that explains it."""
+
+    process_id: str
+    verdict: str
+    headline: str
+    decided_by: str
+    certainty: str
+    answers: list[VerdictAnswer]
+    partner_for: list[str] = Field(default_factory=list)
+
+
 class BidReportResponse(BaseModel):
     process_id: str
     public_id: str
     title: str
     generated_at: datetime
+    verdict: VerdictResponse
+    # The older three-way value (BID, CONDITIONAL, NO_BID), derived from the verdict.
     recommendation: str
-    confidence: float
     recommendation_reasons: list[str]
     opportunity_score: float
     data_confidence: float
@@ -58,12 +75,11 @@ class BidReportResponse(BaseModel):
     bid_signals: dict[str, Any] | None = None
 
 
-async def _build_report(
-    conn: AsyncConnection,
-    *,
-    process_id: uuid.UUID,
-    tenant_id: uuid.UUID,
-) -> BidReportResponse:
+def _verdict_response(process_id: uuid.UUID, verdict: Verdict) -> VerdictResponse:
+    return VerdictResponse(process_id=str(process_id), **verdict.as_dict())
+
+
+async def _load_core(conn: AsyncConnection, *, process_id: uuid.UUID, tenant_id: uuid.UUID) -> Any:
     core = (
         await conn.execute(
             sa.text(
@@ -82,7 +98,14 @@ async def _build_report(
                             act.publication_date,
                             act.submission_date,
                             act.decision_date
-                        ) DESC NULLS LAST
+                        ) DESC NULLS LAST,
+                        -- A correction published the same day has the later ΑΔΑΜ.
+                        (
+                            SELECT MAX(identifier.value_normalized)
+                            FROM act_identifiers identifier
+                            WHERE identifier.act_id = act.id AND identifier.scheme = 'ADAM'
+                        ) DESC NULLS LAST,
+                        act.id
                     LIMIT 1
                 ),
                 profile AS (
@@ -125,7 +148,12 @@ async def _build_report(
     ).mappings().first()
     if core is None:
         raise HTTPException(status_code=404, detail="procurement process not found")
+    return core
 
+
+async def _load_requirements(
+    conn: AsyncConnection, *, process_id: uuid.UUID, tenant_id: uuid.UUID,
+) -> list[dict[str, Any]]:
     requirement_rows = (
         await conn.execute(
             sa.text(
@@ -187,17 +215,33 @@ async def _build_report(
             )
         ).mappings().all()
 
-    requirements = [dict(row) for row in requirement_rows]
+    return [dict(row) for row in requirement_rows]
+
+
+async def _decide(
+    conn: AsyncConnection, *, core: Any, requirements: list[dict[str, Any]], process_id: uuid.UUID, tenant_id: uuid.UUID,
+) -> tuple[Verdict, BidSignals | None]:
+    facts = await load_tender_facts(
+        conn, process_id=process_id, tenant_id=tenant_id, title=core["title"], budget=core["budget"],
+        deadline=core["deadline"], requirements=requirements,
+    )
+    signals = await compute_bid_signals(conn, process_id)
+    return decide(facts, signals), signals
+
+
+async def _build_report(
+    conn: AsyncConnection,
+    *,
+    process_id: uuid.UUID,
+    tenant_id: uuid.UUID,
+) -> BidReportResponse:
+    core = await _load_core(conn, process_id=process_id, tenant_id=tenant_id)
+    requirements = await _load_requirements(conn, process_id=process_id, tenant_id=tenant_id)
     missing_requirements = [
         requirement
         for requirement in requirements
         if requirement["mandatory"]
         and requirement["status"] in {"MISSING", "PARTIAL", "UNREVIEWED"}
-    ]
-    hard_blockers = [
-        requirement
-        for requirement in requirements
-        if requirement["mandatory"] and requirement["status"] in {"MISSING", "PARTIAL"}
     ]
     missing_certificates = [
         requirement
@@ -317,21 +361,9 @@ async def _build_report(
     ).scalars().all()
 
     deadline = core["deadline"]
-    deadline_passed = deadline is not None and deadline < datetime.now(timezone.utc)
-    recommendation, confidence, recommendation_reasons = derive_recommendation(
-        opportunity_score=float(core["opportunity_score"]),
-        data_confidence=float(core["data_confidence"]),
-        mandatory_blockers=len(hard_blockers),
-        deadline_passed=deadline_passed,
+    verdict, signals = await _decide(
+        conn, core=core, requirements=requirements, process_id=process_id, tenant_id=tenant_id,
     )
-    signals = await compute_bid_signals(conn, process_id)
-    if signals is not None:
-        recommendation, recommendation_reasons = apply_winnability(
-            recommendation,
-            recommendation_reasons,
-            winnability=signals.winnability,
-            winnability_reasons=signals.winnability_reasons,
-        )
     fit = {
         "cpv": float(core["cpv_fit"]),
         "buyer": float(core["buyer_fit"]),
@@ -340,15 +372,6 @@ async def _build_report(
         "value": float(core["value_fit"]),
     }
     risks: list[dict[str, Any]] = []
-    for key, value in fit.items():
-        if value < 45:
-            risks.append(
-                {
-                    "code": f"LOW_{key.upper()}_FIT",
-                    "severity": "WARNING",
-                    "label": f"Χαμηλή επίδοση {key}: {value:.0f}/100",
-                }
-            )
     risks.extend(
         {
             "code": "MANDATORY_REQUIREMENT",
@@ -404,7 +427,8 @@ async def _build_report(
         for requirement in missing_certificates
     ]
     next_actions = recommended_actions(
-        recommendation=recommendation,
+        verdict=verdict.verdict,
+        partner_for=verdict.partner_for,
         missing_requirements=missing_requirements,
         missing_certificates=missing_certificates,
         deadline=deadline,
@@ -421,9 +445,9 @@ async def _build_report(
         public_id=core["public_id"],
         title=core["title"] or core["public_id"],
         generated_at=datetime.now(timezone.utc),
-        recommendation=recommendation,
-        confidence=confidence,
-        recommendation_reasons=recommendation_reasons,
+        verdict=_verdict_response(process_id, verdict),
+        recommendation=verdict.recommendation,
+        recommendation_reasons=[verdict.headline],
         opportunity_score=float(core["opportunity_score"]),
         data_confidence=float(core["data_confidence"]),
         buyer_name=core["buyer_name"],
@@ -471,6 +495,22 @@ async def get_bid_report(
         process_id=process_id,
         tenant_id=tenant_uuid(user),
     )
+
+
+@router.get("/{process_id}/verdict", response_model=VerdictResponse)
+async def get_verdict(
+    process_id: uuid.UUID,
+    conn: AsyncConnection = Depends(get_tenant_scoped_conn),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> VerdictResponse:
+    """The bid-or-skip answer alone, for the tender page. Not a metered report."""
+    tenant_id = tenant_uuid(user)
+    core = await _load_core(conn, process_id=process_id, tenant_id=tenant_id)
+    requirements = await _load_requirements(conn, process_id=process_id, tenant_id=tenant_id)
+    verdict, _ = await _decide(
+        conn, core=core, requirements=requirements, process_id=process_id, tenant_id=tenant_id,
+    )
+    return _verdict_response(process_id, verdict)
 
 
 @router.get("/{process_id}/pdf")

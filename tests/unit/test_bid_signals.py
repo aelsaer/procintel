@@ -87,24 +87,6 @@ def test_full_signal_set_on_an_open_market():
     assert "ACME ΑΕ" in by_code["W-02"].explanation
 
 
-def test_locked_market_turns_bid_into_conditional_with_the_numbers():
-    from services.product.bid_report import apply_winnability, _report_lines
-
-    recommendation, reasons = apply_winnability(
-        "BID", ["Η καταλληλότητα υπερβαίνει τα όρια."],
-        winnability=LOCKED, winnability_reasons=["Ο ίδιος ανάδοχος κέρδισε τις 4 τελευταίες."],
-    )
-    assert recommendation == "CONDITIONAL"
-    assert reasons[0].startswith("Χαμηλές πιθανότητες") and "4 τελευταίες" in reasons[0]
-    assert apply_winnability("BID", [], winnability=OPEN, winnability_reasons=["Ανοιχτή αγορά"]) == ("BID", ["Ανοιχτή αγορά"])
-    assert apply_winnability("NO_BID", [], winnability=LOCKED, winnability_reasons=["x"])[0] == "NO_BID"
-    lines = _report_lines({"title": "T", "winnability": LOCKED, "bid_signals": {
-        "group": "CPV 3021 · EL43", "group_size": 9, "period_from": "2023-03-01",
-        "signals": [{"code": "W-01", "explanation": "Τελευταίος ανάδοχος: ACME"}]}})
-    assert any(line.startswith("CAN I WIN? LOCKED (CPV 3021 · EL43, 9 comparable awards") for line in lines)
-    assert "- W-01: Τελευταίος ανάδοχος: ACME" in lines
-
-
 def test_covered_months_stop_at_the_first_thin_month():
     from services.analytics.bid_signals import covered_months_before
 

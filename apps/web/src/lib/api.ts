@@ -230,13 +230,28 @@ export interface BidWorkspace {
   activity: Array<Record<string, unknown>>;
 }
 
+export type VerdictValue = "GO" | "GO_WITH_PARTNER" | "CONSIDER" | "SKIP";
+export type VerdictCertainty = "HIGH" | "MEDIUM" | "LOW";
+export type VerdictTone = "GOOD" | "WARN" | "BAD" | "INFO" | "UNKNOWN";
+
+/** GET /v1/bid-reports/{id}/verdict — bid or skip, and why. */
+export interface TenderVerdict {
+  process_id: string;
+  verdict: VerdictValue;
+  headline: string;
+  decided_by: string;
+  certainty: VerdictCertainty;
+  answers: Array<{ key: string; question: string; answer: string; tone: VerdictTone }>;
+  partner_for: string[];
+}
+
 export interface BidReportResponse {
   process_id: string;
   public_id: string;
   title: string;
   generated_at: string;
+  verdict: TenderVerdict;
   recommendation: "BID" | "NO_BID" | "CONDITIONAL";
-  confidence: number;
   recommendation_reasons: string[];
   opportunity_score: number;
   data_confidence: number;

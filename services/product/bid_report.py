@@ -1,4 +1,4 @@
-"""Deterministic BID/NO-BID recommendation and portable PDF rendering."""
+"""Next actions and the portable PDF of the bid report (the verdict is in verdict.py)."""
 
 from __future__ import annotations
 
@@ -9,73 +9,30 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any, Iterable
 
-
-def derive_recommendation(
-    *,
-    opportunity_score: float,
-    data_confidence: float,
-    mandatory_blockers: int,
-    deadline_passed: bool,
-) -> tuple[str, float, list[str]]:
-    confidence = round(
-        max(0.0, min(100.0, opportunity_score * 0.65 + data_confidence * 0.35)),
-        1,
-    )
-    reasons: list[str] = []
-    if deadline_passed:
-        return "NO_BID", max(confidence, 95.0), ["Η προθεσμία υποβολής έχει παρέλθει."]
-    if mandatory_blockers:
-        reasons.append(
-            f"{mandatory_blockers} υποχρεωτικές απαιτήσεις δεν έχουν καλυφθεί."
-        )
-    if opportunity_score < 40:
-        reasons.append("Η συνολική επιχειρηματική καταλληλότητα είναι χαμηλή.")
-    if data_confidence < 55:
-        reasons.append("Η κάλυψη δεδομένων δεν επαρκεί για οριστική απόφαση.")
-
-    if mandatory_blockers >= 2 or opportunity_score < 35:
-        recommendation = "NO_BID"
-    elif mandatory_blockers or opportunity_score < 68 or data_confidence < 60:
-        recommendation = "CONDITIONAL"
-    else:
-        recommendation = "BID"
-
-    if not reasons:
-        reasons.append("Η καταλληλότητα και η κάλυψη δεδομένων υπερβαίνουν τα όρια.")
-    return recommendation, confidence, reasons
-
-
-def apply_winnability(
-    recommendation: str,
-    reasons: list[str],
-    *,
-    winnability: str | None,
-    winnability_reasons: list[str],
-) -> tuple[str, list[str]]:
-    """Fold the market base rates into the recommendation.
-
-    A locked market (a long-standing incumbent, few newcomer wins, one dominant
-    supplier) turns a BID into CONDITIONAL, so the SME does not spend money on
-    a tender that historically goes to the same company. The reasons always
-    say which numbers decided it."""
-    reasons = list(reasons)
-    if winnability == "LOCKED":
-        if recommendation == "BID":
-            recommendation = "CONDITIONAL"
-        reasons.insert(0, "Χαμηλές πιθανότητες για νέο προμηθευτή. " + " ".join(winnability_reasons))
-    elif winnability in {"OPEN", "CONTESTED"}:
-        reasons.extend(winnability_reasons)
-    return recommendation, reasons
+from .verdict import CONSIDER, GO_WITH_PARTNER, SKIP
 
 
 def recommended_actions(
     *,
-    recommendation: str,
+    verdict: str,
     missing_requirements: Iterable[dict[str, Any]],
     missing_certificates: Iterable[dict[str, Any]],
     deadline: datetime | None,
+    partner_for: Iterable[str] = (),
 ) -> list[dict[str, str]]:
+    """What to do now. A tender to skip gets no homework."""
+    if verdict == SKIP:
+        return [{
+            "type": "DECISION", "priority": "NORMAL",
+            "label": "Καταγράψτε ότι δεν συμμετέχετε και τον λόγο.",
+        }]
     actions: list[dict[str, str]] = []
+    if verdict == GO_WITH_PARTNER:
+        needs = ", ".join(partner_for)
+        actions.append({
+            "type": "PARTNER", "priority": "URGENT",
+            "label": f"Βρείτε συνεργάτη για: {needs}" if needs else "Βρείτε συνεργάτη",
+        })
     for requirement in list(missing_requirements)[:5]:
         actions.append(
             {
@@ -97,34 +54,33 @@ def recommended_actions(
             {
                 "type": "DEADLINE",
                 "priority": "HIGH",
-                "label": f"Επιβεβαίωση πλάνου υποβολής έως {deadline:%d/%m/%Y %H:%M}",
+                "label": f"Υποβολή προσφοράς έως {deadline:%d/%m/%Y %H:%M}",
             }
         )
-    if recommendation == "BID":
-        actions.append(
-            {
-                "type": "DECISION",
-                "priority": "NORMAL",
-                "label": "Έγκριση BID και ανάθεση ιδιοκτητών proposal.",
-            }
-        )
-    elif recommendation == "CONDITIONAL":
-        actions.append(
-            {
-                "type": "DECISION",
-                "priority": "HIGH",
-                "label": "Επανεξέταση απόφασης μετά την κάλυψη των blockers.",
-            }
-        )
-    else:
-        actions.append(
-            {
-                "type": "DECISION",
-                "priority": "NORMAL",
-                "label": "Καταγραφή NO-BID rationale για μελλοντική μάθηση.",
-            }
-        )
+    actions.append({
+        "type": "DECISION",
+        "priority": "HIGH" if verdict == CONSIDER else "NORMAL",
+        "label": (
+            "Διαβάστε τη διακήρυξη και αποφασίστε αν αξίζει."
+            if verdict == CONSIDER else "Ορίστε υπεύθυνο για τον φάκελο της προσφοράς."
+        ),
+    })
     return actions
+
+
+VERDICT_LABELS = {
+    "GO": "ΣΥΜΜΕΤΟΧΗ",
+    "GO_WITH_PARTNER": "ΣΥΜΜΕΤΟΧΗ ΜΕ ΣΥΝΕΡΓΑΤΗ",
+    "CONSIDER": "ΧΡΕΙΑΖΕΤΑΙ ΣΚΕΨΗ",
+    "SKIP": "ΟΧΙ",
+}
+CERTAINTY_LABELS = {"HIGH": "υψηλή", "MEDIUM": "μέτρια", "LOW": "χαμηλή"}
+
+
+def _capitals(value: str) -> str:
+    """Greek capitals carry no accent mark."""
+    bare = unicodedata.normalize("NFD", value.upper()).replace("\u0301", "")
+    return unicodedata.normalize("NFC", bare)
 
 
 def _ascii(value: Any) -> str:
@@ -172,35 +128,35 @@ def _basic_pdf(lines: Iterable[str]) -> bytes:
 
 
 def _report_lines(report: dict[str, Any]) -> list[str]:
+    verdict = report.get("verdict") or {}
     lines = [
-        "PROCINTEL - BID / NO-BID REPORT",
-        str(report.get("title") or "Procurement opportunity"),
-        f"Recommendation: {report.get('recommendation', '-')}",
-        f"Confidence: {report.get('confidence', 0)}%",
-        f"Buyer: {report.get('buyer_name') or '-'}",
-        f"Budget: {report.get('budget') or '-'} EUR",
-        f"Deadline: {report.get('deadline') or '-'}",
-        f"Geography: {', '.join(report.get('geography') or []) or '-'}",
-        "",
-        "DECISION RATIONALE",
+        "ΠΡΟΣΦΟΡΑ: ΝΑΙ Η ΟΧΙ;",
+        str(report.get("title") or "Διαγωνισμός"),
+        f"{VERDICT_LABELS.get(str(verdict.get('verdict')), '-')}: {verdict.get('headline') or '-'}",
+        f"Βεβαιότητα: {CERTAINTY_LABELS.get(str(verdict.get('certainty')), '-')}",
+        f"Φορέας: {report.get('buyer_name') or '-'}",
+        f"Προϋπολογισμός: {report.get('budget') or '-'} EUR",
+        f"Προθεσμία: {report.get('deadline') or '-'}",
+        f"Περιοχή: {', '.join(report.get('geography') or []) or '-'}",
     ]
-    lines.extend(f"- {item}" for item in report.get("recommendation_reasons") or [])
+    for answer in verdict.get("answers") or []:
+        lines.extend(["", _capitals(str(answer["question"])), str(answer["answer"])])
     signals = report.get("bid_signals") or {}
     if signals:
         lines.extend([
             "",
-            f"CAN I WIN? {report.get('winnability') or '-'} "
-            f"({signals.get('group', '-')}, {signals.get('group_size', 0)} comparable awards "
-            f"since {signals.get('period_from', '-')})",
+            "ΤΑ ΣΤΟΙΧΕΙΑ",
+            f"Ομάδα σύγκρισης: {signals.get('group', '-')}, {signals.get('group_size', 0)} αναθέσεις "
+            f"από {signals.get('period_from', '-')}",
         ])
-        lines.extend(f"- {signal['code']}: {signal['explanation']}" for signal in signals.get("signals") or [])
+        lines.extend(f"- {signal['explanation']}" for signal in signals.get("signals") or [])
     for heading, key in (
-        ("RISKS AND BLOCKERS", "risks"),
-        ("MANDATORY REQUIREMENTS", "mandatory_requirements"),
-        ("MISSING CERTIFICATES", "missing_certificates"),
-        ("INCUMBENT AND COMPETITORS", "competitors"),
-        ("RECOMMENDED NEXT ACTIONS", "next_actions"),
-        ("OFFICIAL EVIDENCE", "evidence"),
+        ("ΚΙΝΔΥΝΟΙ", "risks"),
+        ("ΥΠΟΧΡΕΩΤΙΚΕΣ ΑΠΑΙΤΗΣΕΙΣ", "mandatory_requirements"),
+        ("ΠΙΣΤΟΠΟΙΗΤΙΚΑ ΠΟΥ ΛΕΙΠΟΥΝ", "missing_certificates"),
+        ("ΣΥΜΜΕΤΕΧΟΝΤΕΣ", "competitors"),
+        ("ΕΠΟΜΕΝΕΣ ΕΝΕΡΓΕΙΕΣ", "next_actions"),
+        ("ΕΠΙΣΗΜΑ ΕΓΓΡΑΦΑ", "evidence"),
     ):
         lines.extend(["", heading])
         for item in report.get(key) or []:

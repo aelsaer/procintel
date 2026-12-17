@@ -9163,133 +9163,130 @@ a.competition-person:hover {
   padding: 16px 18px 28px;
 }
 
-.bid-report-verdict {
-  display: grid;
-  grid-template-columns: 74px minmax(0, 1fr);
-  gap: 16px;
-  align-items: center;
-  padding: 18px;
-  border: 1px solid #cad8d3;
-  border-left: 4px solid #3d806a;
-  border-radius: 6px;
-  background: #ffffff;
+.bid-report-tender {
+  padding: 2px 2px 12px;
 }
 
-.bid-report-verdict.verdict-no_bid {
-  border-color: #e0c7c7;
-  border-left-color: #ae4747;
-}
-
-.bid-report-verdict.verdict-conditional {
-  border-color: #e2d4b9;
-  border-left-color: #b17f31;
-}
-
-.bid-report-verdict-score {
-  width: 70px;
-  height: 70px;
-  display: grid;
-  place-items: center;
-  align-content: center;
-  border-radius: 50%;
-  color: #255f4c;
-  background: #e6f2ed;
-}
-
-.bid-report-verdict-score strong {
-  font-size: 25px;
-  line-height: 1;
-}
-
-.bid-report-verdict-score span {
-  margin-top: 4px;
-  font-size: 8px;
-  text-transform: uppercase;
-}
-
-.bid-report-verdict h3 {
-  margin: 8px 0 5px;
-  overflow: hidden;
-  color: #273841;
+.bid-report-tender h3 {
+  margin: 0 0 4px;
+  color: var(--foreground);
   font-size: 15px;
-  line-height: 1.3;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.35;
 }
 
-.bid-report-verdict p {
+.bid-report-tender p {
   margin: 0;
-  color: #6c7b83;
-  font-size: 10px;
+  color: var(--muted);
+  font-size: 12px;
 }
 
-.bid-report-rationale {
-  display: grid;
-  gap: 5px;
-  padding: 12px 2px;
+/* Bid or skip: the first thing on a tender page */
+.tender-verdict {
+  --verdict: var(--amber);
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-left: 5px solid var(--verdict);
+  border-radius: 7px;
+  background: var(--surface);
 }
 
-.bid-report-rationale p {
-  display: flex;
-  gap: 7px;
-  align-items: center;
+.tender-verdict.verdict-go,
+.tender-verdict.verdict-go_with_partner {
+  --verdict: var(--green);
+}
+
+.tender-verdict.verdict-skip {
+  --verdict: var(--red);
+}
+
+.tender-verdict.is-loading {
+  --verdict: var(--line);
+  color: var(--muted);
+}
+
+.tender-verdict.is-loading p {
   margin: 0;
-  color: #4d606a;
-  font-size: 11px;
 }
 
-.bid-report-rationale svg {
-  flex: 0 0 auto;
-  color: #3e806b;
-}
-
-.bid-report-fit {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 6px;
+.bid-report-body .tender-verdict {
   margin-bottom: 12px;
 }
 
-.bid-report-fit > div {
-  padding: 9px;
-  border: 1px solid #dbe2e5;
-  border-radius: 5px;
-  background: #ffffff;
+.tender-verdict > header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
 }
 
-.bid-report-fit span,
-.bid-report-fit strong {
-  display: block;
+.tender-verdict-label {
+  color: var(--verdict);
+  font-size: 21px;
+  line-height: 1.2;
 }
 
-.bid-report-fit span {
-  overflow: hidden;
-  color: #78878e;
-  font-size: 8px;
-  text-overflow: ellipsis;
-  text-transform: uppercase;
-  white-space: nowrap;
+.tender-verdict-headline {
+  max-width: 78ch;
+  margin: 6px 0 14px;
+  color: var(--foreground);
+  font-size: 15px;
+  line-height: 1.5;
 }
 
-.bid-report-fit strong {
-  margin-top: 4px;
-  color: #334851;
-  font-size: 14px;
+.tender-verdict dl {
+  display: grid;
+  margin: 0;
 }
 
-.bid-report-fit i {
-  height: 4px;
-  display: block;
-  margin-top: 6px;
-  overflow: hidden;
-  border-radius: 2px;
-  background: #e4e9eb;
+.tender-verdict dl > div {
+  --tone: var(--muted);
+  display: grid;
+  grid-template-columns: minmax(160px, 210px) minmax(0, 1fr);
+  gap: 4px 16px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
 }
 
-.bid-report-fit b {
-  height: 100%;
-  display: block;
-  background: #4a8a74;
+.tender-verdict dl > .tone-good { --tone: var(--green); }
+.tender-verdict dl > .tone-warn { --tone: #b17f31; }
+.tender-verdict dl > .tone-bad { --tone: var(--red); }
+.tender-verdict dl > .tone-info { --tone: var(--blue); }
+
+.tender-verdict dt {
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.tender-verdict dt i {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 8px;
+  border: 2px solid var(--tone);
+  border-radius: 50%;
+  background: var(--tone);
+}
+
+.tender-verdict dl > .tone-unknown dt i {
+  background: transparent;
+}
+
+.tender-verdict dd {
+  margin: 0;
+  color: var(--foreground);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.tender-verdict dl > .tone-unknown dd {
+  color: var(--muted);
+}
+
+@media (max-width: 640px) {
+  .tender-verdict dl > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .bid-report-signals {
@@ -9620,10 +9617,6 @@ a.competition-person:hover {
   .bid-report-columns,
   .bid-report-evidence > div {
     grid-template-columns: 1fr;
-  }
-
-  .bid-report-fit {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 
