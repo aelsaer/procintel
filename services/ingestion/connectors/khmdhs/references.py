@@ -23,10 +23,11 @@ import json
 import os
 import uuid
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from pathlib import Path
 
 import sqlalchemy as sa
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
 from .adamchain import _merge_process
@@ -36,7 +37,8 @@ from .normalize import extract_references
 LINK_METHOD = "KHMDHS_REFERENCE"
 CREATED_BY = "services.ingestion.connectors.khmdhs.references"
 MAX_MERGED_PROCESSES = 25  # more in one go points to a mistyped ΑΔΑΜ, not to one procurement
-CHUNK = 5000
+CHUNK = 1000
+DEADLOCK, SERIALIZATION_FAILURE = "40P01", "40001"
 
 # field -> (link type, True when the act itself is the source of the link).
 # Same types and directions as adamchain._link_chain.
@@ -102,6 +104,21 @@ def plan_groups(
     return [(sorted(acts), sorted(found)) for acts, found in members.values() if acts or len(found) > 1]
 
 
+async def _committed(conn: AsyncConnection, work: Callable[[], Awaitable[object]], *, attempts: int = 6) -> None:
+    """Run `work` and commit it, again if it lost a deadlock: a bulk load may
+    be updating the same acts."""
+    for attempt in range(1, attempts + 1):
+        try:
+            await work()
+            await conn.commit()
+            return
+        except DBAPIError as exc:
+            await conn.rollback()
+            if getattr(exc.orig, "sqlstate", None) not in {DEADLOCK, SERIALIZATION_FAILURE} or attempt == attempts:
+                raise
+            await asyncio.sleep(attempt)
+
+
 _PLACEHOLDERS = sa.text(
     """
     INSERT INTO act_references (act_id, adam, field)
@@ -154,7 +171,8 @@ async def link_acts(conn: AsyncConnection, *, dry_run: bool = False) -> Counter[
             totals["groups held back"] += 1
             continue
         if len(processes) > 1:
-            survivor = await _merge(conn, processes)
+            survivor = await _survivor(conn, processes)
+            await _committed(conn, lambda: _merge(conn, survivor, processes))
             totals["processes merged"] += len(processes) - 1
         elif processes:
             survivor = processes[0]
@@ -163,19 +181,16 @@ async def link_acts(conn: AsyncConnection, *, dry_run: bool = False) -> Counter[
             created.append(survivor)
         touched.add(survivor)
         assignments += [(act_id, survivor) for act_id in acts]
-    await conn.commit()
 
     created_set = set(created)
     for chunk in _chunks(assignments):
         fresh = sorted({process for _, process in chunk if process in created_set})
         created_set.difference_update(fresh)
-        await _write(conn, chunk, fresh)
-        await conn.commit()
+        await _committed(conn, lambda: _write(conn, chunk, fresh))
     totals["acts linked"] = len(assignments)
     totals["processes created"] = len(created)
     for chunk in _chunks(sorted(touched)):
-        await conn.execute(_SUMMARY, {"ids": chunk})
-        await conn.commit()
+        await _committed(conn, lambda: conn.execute(_SUMMARY, {"ids": chunk}))
     totals["links written"] = await write_links(conn)
     return totals
 
@@ -185,16 +200,20 @@ def _chunks(items: Sequence) -> Iterable[Sequence]:
         yield items[start:start + CHUNK]
 
 
-async def _merge(conn: AsyncConnection, processes: list[uuid.UUID]) -> uuid.UUID:
-    ranked = [row.id for row in await conn.execute(sa.text(
-        "SELECT id FROM procurement_processes WHERE id = ANY(:ids) ORDER BY first_observed_at NULLS LAST, id"
-    ), {"ids": processes})]
-    for other in ranked[1:]:
-        await _merge_process(
-            conn, survivor_id=ranked[0], merged_id=other, link_method=LINK_METHOD, performed_by=CREATED_BY,
-            reason="a ΚΗΜΔΗΣ record names acts of two previously separate processes",
-        )
-    return ranked[0]
+async def _survivor(conn: AsyncConnection, processes: list[uuid.UUID]) -> uuid.UUID:
+    """The process observed first keeps its identity, as in adamChain merges."""
+    return (await conn.execute(sa.text(
+        "SELECT id FROM procurement_processes WHERE id = ANY(:ids) ORDER BY first_observed_at NULLS LAST, id LIMIT 1"
+    ), {"ids": processes})).scalar_one()
+
+
+async def _merge(conn: AsyncConnection, survivor: uuid.UUID, processes: list[uuid.UUID]) -> None:
+    for other in processes:
+        if other != survivor:
+            await _merge_process(
+                conn, survivor_id=survivor, merged_id=other, link_method=LINK_METHOD, performed_by=CREATED_BY,
+                reason="a ΚΗΜΔΗΣ record names acts of two previously separate processes",
+            )
 
 
 async def _write(conn: AsyncConnection, assignments: Sequence[tuple[uuid.UUID, uuid.UUID]], fresh: list[uuid.UUID]) -> None:
@@ -335,6 +354,7 @@ async def read_references(conn: AsyncConnection, *, roots: Sequence[Path], limit
         ), {"after": after, "batch": 1000})).all()
         if not rows:
             break
+        found: list[tuple[uuid.UUID, list[tuple[str, str]]]] = []
         for row in rows:
             totals["acts seen"] += 1
             path = _payload(row.payload_uri, roots)
@@ -342,13 +362,19 @@ async def read_references(conn: AsyncConnection, *, roots: Sequence[Path], limit
                 totals["payload not here"] += 1
                 continue
             try:
-                found = extract_references(json.loads(path.read_text(encoding="utf-8")), resource=row.resource_type)
+                found.append((row.id, extract_references(
+                    json.loads(path.read_text(encoding="utf-8")), resource=row.resource_type)))
             except (ValueError, KeyError, TypeError):
                 totals["unreadable"] += 1
-                continue
-            await write_references(conn, act_id=row.id, references=found)
-            totals["acts read"] += 1
-        await conn.commit()
+        for start in range(0, len(found), 100):
+            part = found[start:start + 100]
+
+            async def store() -> None:
+                for act_id, references in part:
+                    await write_references(conn, act_id=act_id, references=references)
+
+            await _committed(conn, store)
+            totals["acts read"] += len(part)
         after = rows[-1].id
     return totals
 

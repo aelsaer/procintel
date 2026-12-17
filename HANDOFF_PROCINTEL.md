@@ -42,6 +42,12 @@ instead of switching databases.
   `catchup-<from>-<to>`, `history-<from>-<to>`). After a restart:
   `docker start procintel-load-a procintel-load-b procintel-load-c`.
   The PC sleeping pauses them: 17 hours were lost on 16-17 December.
+- Acts are grouped from their own references (`act_references`, migration 67).
+  First live run, 17 December: 200,413 acts in 7 minutes, 108,369 new
+  processes, 34 merges; 123,742 tenders now have a known winner and CPV.
+  `procintel-relink` repeats it and refreshes the marts every three hours
+  while the loading runs. **Remove that container when the scheduler starts**;
+  the daily run does the same.
 - TED for Greece is loaded to 15 December, and the queued ΓΕΜΗ lookups ran until
   the PC slept (about 700 left).
 - Competitor web data copied from `procintel_candidate_20261201` for the 122
