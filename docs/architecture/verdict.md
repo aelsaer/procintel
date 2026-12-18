@@ -96,6 +96,18 @@ Direct awards of the same period, 3,000 of them:
 | 50-60 | 34.7% of 277 | 36.6% of 268 |
 | 60 and up | 50.4% of 234 | 52.2% of 209 |
 
+Check on 2,000 other past awards per kind (seed `check-2`), judged for a
+company whose profile fits and that is new to the buyer:
+
+| Verdict | Tenders: newcomers won | Direct awards: newcomers won |
+|---|---|---|
+| Go | 34.6% of 942 | 32.3% of 1,364 |
+| Consider (weak odds) | 14.5% of 124 | 10.7% of 196 |
+| Skip | 4.2% of 934 | 2.5% of 439 |
+
+Where the reason was the same winner, that company won again 76% (tenders)
+and 72% (direct awards) of the time.
+
 With a full year loaded, newcomers won 19% of these tenders; with four months
 the same measure said about 40%, because suppliers of a year ago looked new.
 
