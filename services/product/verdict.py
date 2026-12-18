@@ -17,9 +17,10 @@ sentence says what is missing. It never guesses.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Iterable
+from zoneinfo import ZoneInfo
 
 from services.alerts.evaluate import rule_matches
 from services.analytics.bid_signals import (
@@ -32,6 +33,8 @@ from services.analytics.bid_signals import (
     euros,
 )
 from services.analytics.odds import FULL_HISTORY_MONTHS, LONG_STREAK, in_words
+
+_ATHENS = ZoneInfo("Europe/Athens")
 
 GO = "GO"
 GO_WITH_PARTNER = "GO_WITH_PARTNER"
@@ -170,6 +173,11 @@ def _unread(facts: TenderFacts) -> bool:
     """Nobody has yet confirmed that the company meets what the tender asks."""
     mandatory = [r for r in facts.requirements if r.get("mandatory")]
     return not mandatory or any(r.get("status") == "UNREVIEWED" for r in mandatory)
+
+
+def greek_day(moment: datetime) -> str:
+    """The date in Greece. A deadline at midnight is the end of the day before."""
+    return (moment.astimezone(_ATHENS) - timedelta(minutes=1)).strftime("%d/%m/%Y")
 
 
 def _history_too_short(signals: BidSignals) -> bool:
@@ -315,7 +323,7 @@ def decide(
     expired = facts.deadline is not None and facts.deadline < facts.now
     still_open = facts.last_deadline is not None and facts.last_deadline >= facts.now
     if expired and not still_open:
-        return verdict(SKIP, f"Η προθεσμία έληξε στις {facts.deadline:%d/%m/%Y}.", "DEADLINE_PASSED", HIGH)
+        return verdict(SKIP, f"Η προθεσμία έληξε στις {greek_day(facts.deadline)}.", "DEADLINE_PASSED", HIGH)
     if facts.cancelled:
         return verdict(SKIP, "Ο διαγωνισμός έχει ακυρωθεί.", "CANCELLED", HIGH)
     if facts.awarded:
@@ -342,7 +350,7 @@ def decide(
     if expired:
         return verdict(
             CONSIDER, f"Οι δημοσιεύσεις δεν συμφωνούν: η τελευταία λέει ότι η προθεσμία έληξε στις "
-            f"{facts.deadline:%d/%m/%Y}, άλλη ισχύει έως {facts.last_deadline:%d/%m/%Y}. Ρωτήστε τον φορέα.",
+            f"{greek_day(facts.deadline)}, άλλη ισχύει έως {greek_day(facts.last_deadline)}. Ρωτήστε τον φορέα.",
             "DEADLINE_UNCLEAR", LOW,
         )
 
@@ -350,7 +358,7 @@ def decide(
     incumbent = values.get("W-01") or {}
     streak = int(incumbent.get("streak") or 0)
     same_again = (
-        f"{incumbent['supplier_name']} πήρε τις {streak} τελευταίες παρόμοιες αναθέσεις του φορέα"
+        f"Τις τελευταίες {streak} φορές ο φορέας ανέθεσε κάτι παρόμοιο στον ίδιο, {incumbent['supplier_name']}"
         if streak >= LONG_STREAK else None
     )
 
@@ -384,18 +392,17 @@ def decide(
         MEDIUM if unread or not solid else HIGH
     )
     if winnability == CONTESTED:
-        why = f" Επίσης, {same_again}." if same_again else ""
+        why = f" {same_again}." if same_again else ""
         return verdict(
             CONSIDER, f"Δύσκολος διαγωνισμός: {chance}.{why} Αξίζει μόνο αν έχετε σαφές πλεονέκτημα.",
             "WEAK_ODDS", certainty,
         )
     market = f"Κατά τα άλλα είναι ανοιχτός: {chance}."
     if facts.deadline is not None:
-        days = (facts.deadline - facts.now).days
-        if days < limits.min_days_to_prepare:
-            left = {0: "μένει λιγότερο από μία ημέρα", 1: "μένει 1 ημέρα"}.get(days, f"μένουν {days} ημέρες")
+        if facts.deadline - facts.now < timedelta(days=limits.min_days_to_prepare):
             return verdict(
-                CONSIDER, f"{left[0].upper()}{left[1:]} για την προσφορά. {market}", "LITTLE_TIME", certainty,
+                CONSIDER, f"Λίγος χρόνος για την προσφορά: η προθεσμία λήγει στις {greek_day(facts.deadline)}. {market}",
+                "LITTLE_TIME", certainty,
             )
     if facts.amount_max and facts.budget is not None and facts.budget > facts.amount_max:
         return verdict(

@@ -31,6 +31,11 @@ def test_incumbent_streak_counts_the_unbroken_recent_run():
     history = [award(1, A), award(2, A), award(3, B), award(4, A), award(5, A), award(6, A)]
     assert incumbent_streak(history) == (A, 3, 5)
     assert incumbent_streak([]) == (None, 0, 0)
+    # One decision split into awards on the same day is one win in a row.
+    assert incumbent_streak([award(5, A), award(5, A), award(5, A)]) == (A, 1, 3)
+    # A day shared with another winner ends the run.
+    assert incumbent_streak([award(4, A), award(4, B), award(5, A), award(6, A)]) == (A, 2, 3)
+    assert incumbent_streak([award(6, A), award(6, B), award(5, A)])[1] == 0
 
 
 def test_newcomer_is_a_supplier_without_an_earlier_award_from_that_buyer():
@@ -58,7 +63,7 @@ def test_winnability_bands():
     assert [band(pct)[0] for pct in (3.0, 8.0, 19.9, 20.0, None)] == [LOCKED, CONTESTED, CONTESTED, OPEN, UNKNOWN]
     assert "200" in band(3.0)[1][0] and "3 στους 100" in band(3.0)[1][0]
     assert "ACME ΑΕ" not in " ".join(band(3.0)[1])
-    assert "4 τελευταίες" in " ".join(band(3.0, streak=4)[1]) and "ACME ΑΕ" in " ".join(band(3.0, streak=4)[1])
+    assert "τελευταίες 4 φορές" in " ".join(band(3.0, streak=4)[1]) and "ACME ΑΕ" in " ".join(band(3.0, streak=4)[1])
     assert "4 μηνών" in band(30.0, history_months=4)[1][-1]
 
 
@@ -95,12 +100,15 @@ def test_full_signal_set_on_an_open_market():
 
 
 def test_covered_months_stop_at_the_first_thin_month():
-    from services.analytics.bid_signals import covered_months_before
+    from services.analytics.bid_signals import covered_months_before, months_back
 
     counts = {date(2026, m, 1): 1000 for m in (6, 7, 8, 9)} | {date(2026, 5, 1): 50, date(2025, 1, 1): 900}
     assert covered_months_before(date(2026, 10, 15), counts) == 4  # Sep..Jun; May is a crawl gap
     assert covered_months_before(date(2026, 6, 2), counts) == 0
     assert covered_months_before(date(2026, 6, 2), {}) == 0
+    assert months_back(date(2026, 10, 15), 4) == date(2026, 6, 1)
+    assert [months_back(date(2026, 3, 31), months) for months in (0, 2, 3, 15)] == [
+        date(2026, 3, 1), date(2026, 1, 1), date(2025, 12, 1), date(2024, 12, 1)]
 
 
 def test_short_history_gives_unknown_instead_of_a_misleading_open_market():

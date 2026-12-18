@@ -25,7 +25,7 @@ The first rule that applies decides. `decided_by` names it.
 | Skip | not the profile's field; below its minimum amount; a missing legal or eligibility condition, which a partner cannot cover |
 | Consider | the latest notice says the deadline passed but another current notice is still open |
 | Consider | too little to compare with: `NO_HISTORY`, certainty low |
-| **Skip** | newcomers win fewer than 8% of tenders that looked like this one. `SAME_WINNER` when one company took the buyer's last three or more comparable awards (it is named), otherwise `CLOSED_TO_NEWCOMERS` |
+| **Skip** | newcomers win fewer than 8% of tenders that looked like this one. `SAME_WINNER` when the buyer gave something comparable to one company alone three or more times in a row (it is named), otherwise `CLOSED_TO_NEWCOMERS` |
 | Consider | newcomers win 8–20% |
 | Consider | fewer than 5 days left; another missing requirement; a profile without CPV codes or keywords |
 | Go with partner | above the profile's maximum amount; a missing financial, technical or certificate requirement (Law 4412/2016, art. 78); outside the profile's regions |
@@ -37,8 +37,11 @@ A tender marked relevant by the owner counts as their field whatever its CPV.
 
 "Newcomer" means a company with no earlier award from this buyer. Two rates are
 averaged: newcomers' share of the comparison group (W-03) and of everything this
-buyer awarded (B-07). The average drops when the same company won the buyer's
-last 2, 3 or 4 comparable awards (× 0.8, 0.5, 0.35).
+buyer awarded (B-07). The average drops when the buyer gave its comparable
+awards to the same company the last 2, 3 or 4 times (× 0.8, 0.5, 0.35). "Times"
+are award dates: one decision recorded as six awards on one day counts once, and
+a day shared with another winner ends the run. Awards where the buyer is entered
+as its own supplier (378 of 170,000) are ignored.
 
 Tenders are compared with tenders and direct awards with direct awards. About
 84% of awards are direct, and mixing them in made the estimate worse: on the
@@ -50,19 +53,50 @@ suppliers still look new. `odds_calibration.json` maps score bands to what
 happened to past tenders with the same depth of history. Half of the sample
 sets the bands and the other half checks them; both are in the file.
 
-A calibration made on less than a year of history is valid only up to two months
-beyond its depth. After that the verdict falls back to `NO_HISTORY` until the
-calibration is run again:
+A calibration made on less than a year of history is valid only at its own
+depth. While older years are loading, the signals keep using the newest months
+that the calibration describes (`usable_months`), so deeper history changes
+nothing until the calibration is run again. One made on a year or more stays
+valid as history grows. The file holds both: 3-4 months (17 December) and
+12-17 months (18 December):
 
 ```bash
 for kind in COMPETITIVE DIRECT; do
-  python scripts/backtest_bid_signals.py --since 2026-11-15 --until 2026-12-15 \
+  python scripts/backtest_bid_signals.py --since 2026-07-01 --until 2026-12-15 \
     --limit 3000 --procedures $kind --calibrate
 done
 ```
 
-Choose a period at the recent end of the loaded history, then rebuild the
-images: the file ships with the code.
+Choose a period whose awards have at least 12 months of history before them,
+then rebuild the images: the file ships with the code.
+
+Tenders awarded July to mid-December 2026, 3,000 of them, with 12-17 months of
+history (the "check" half never set the bands):
+
+| Score | Newcomers won, fit half | Check half |
+|---|---|---|
+| under 20 | 1.6% of 507 | 3.0% of 505 |
+| 20-30 | 7.0% of 215 | 8.5% of 200 |
+| 30-35 | 16.7% of 96 | 16.4% of 73 |
+| 35-40 | 24.2% of 99 | 20.7% of 116 |
+| 40-50 | 26.9% of 208 | 28.1% of 224 |
+| 50-60 | 37.4% of 203 | 32.4% of 204 |
+| 60 and up | 48.3% of 174 | 48.9% of 176 |
+
+Direct awards of the same period, 3,000 of them:
+
+| Score | Newcomers won, fit half | Check half |
+|---|---|---|
+| under 20 | 3.3% of 364 | 2.6% of 345 |
+| 20-30 | 8.8% of 125 | 9.9% of 151 |
+| 30-35 | 21.8% of 101 | 20.4% of 113 |
+| 35-40 | 23.2% of 112 | 17.9% of 117 |
+| 40-50 | 29.8% of 292 | 28.4% of 292 |
+| 50-60 | 34.7% of 277 | 36.6% of 268 |
+| 60 and up | 50.4% of 234 | 52.2% of 209 |
+
+With a full year loaded, newcomers won 19% of these tenders; with four months
+the same measure said about 40%, because suppliers of a year ago looked new.
 
 ## What it does not say
 

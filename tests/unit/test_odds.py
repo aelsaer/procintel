@@ -14,6 +14,7 @@ from services.analytics.odds import (
     in_words,
     load_calibration,
     odds_score,
+    usable_months,
 )
 
 
@@ -37,8 +38,7 @@ def test_estimate_reads_the_band_and_refuses_without_a_fitting_calibration() -> 
                         history_months=months, entries=(entry(3, 4),))
 
     assert (ask(4).newcomer_pct, ask(4).tenders) == (3.0, 400)
-    assert ask(6) is not None
-    assert ask(7) is None       # deeper history: old suppliers stop looking new, so it must be redone
+    assert ask(5) is None       # deeper history: old suppliers stop looking new, so it must be redone
     assert ask(2) is None
     assert ask(4, "DIRECT") is None
     assert ask(4, group=None) is None
@@ -49,6 +49,16 @@ def test_the_deepest_calibration_wins_and_a_full_year_stays_valid() -> None:
     assert find_entry(entries, procedures="COMPETITIVE", history_months=4) is entries[0]
     assert find_entry(entries, procedures="COMPETITIVE", history_months=12) is entries[1]
     assert find_entry(entries, procedures="COMPETITIVE", history_months=40) is entries[1]
+
+
+def test_growing_history_is_cut_to_what_was_calibrated() -> None:
+    def months(loaded: int, *entries: dict) -> int:
+        return usable_months(procedures="COMPETITIVE", history_months=loaded, entries=entries)
+
+    assert [months(loaded, entry(3, 4)) for loaded in (2, 3, 4, 5, 17)] == [2, 3, 4, 4, 4]
+    assert [months(loaded, entry(3, 4), entry(12, 13)) for loaded in (4, 11, 12, 40)] == [4, 4, 12, 40]
+    assert months(9) == 9                                   # nothing calibrated: no estimate, nothing hidden
+    assert months(9, entry(3, 4, "DIRECT")) == 9
 
 
 def test_calibration_merges_thin_and_out_of_order_bands() -> None:

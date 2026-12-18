@@ -4,7 +4,8 @@
 For a reproducible sample of awarded processes, compute the signals as of each
 award date (only earlier awards are visible) and compare with the outcome:
 
-* newcomer won: no actual winner had an earlier award from that buyer;
+* newcomer won: no actual winner had an earlier award from that buyer in the
+  months the signals looked at;
 * incumbent kept it: the W-01 incumbent is among the actual winners.
 
 The verdict is judged for a company whose profile fits, that meets the
@@ -71,6 +72,7 @@ _PRIOR_WINNERS = sa.text(
     SELECT DISTINCT supplier_id
     FROM process_rollups, unnest(supplier_entity_ids) AS supplier_id
     WHERE buyer_entity_id = :buyer AND COALESCE(first_award_on, first_contract_on) < :as_of
+      AND COALESCE(first_award_on, first_contract_on) >= :new_since
     """
 )
 CONNECTIONS = 5
@@ -110,12 +112,13 @@ async def _evaluate(engine: AsyncEngine, row: Any, args: argparse.Namespace) -> 
     async with engine.connect() as conn:
         signals = await compute_bid_signals(
             conn, row.process_id, as_of=row.awarded_on, min_sample=args.min_sample,
-            min_history_months=args.min_history_months,
+            min_history_months=args.min_history_months, all_history=args.calibrate,
         )
         if signals is None:
             return None
         prior = {r.supplier_id for r in (await conn.execute(
-            _PRIOR_WINNERS, {"buyer": row.buyer_entity_id, "as_of": row.awarded_on})).all()}
+            _PRIOR_WINNERS, {"buyer": row.buyer_entity_id, "as_of": row.awarded_on,
+                             "new_since": signals.new_since or date.min})).all()}
     values = {signal.code: signal.value for signal in signals.signals if signal.status == COMPUTABLE}
     group_rate = values.get("W-03", {}).get("newcomer_rate_pct")
     incumbent = values.get("W-01", {}).get("supplier_id")

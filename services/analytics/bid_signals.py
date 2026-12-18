@@ -32,7 +32,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from .odds import FULL_HISTORY_MONTHS, LOCKED_BELOW, LONG_STREAK, OPEN_FROM, Odds, estimate, in_words
+from .odds import FULL_HISTORY_MONTHS, LOCKED_BELOW, LONG_STREAK, OPEN_FROM, Odds, estimate, in_words, usable_months
 from .web_presence import load_web_presence
 
 COMPUTABLE = "COMPUTABLE"
@@ -151,11 +151,13 @@ class BidSignals:
     newcomer_chance_pct: float | None = None
     newcomer_chance_tenders: int = 0
     newcomer_score: float | None = None
+    new_since: date | None = None  # awards before this day do not count; None: all loaded awards count
 
     def as_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data["as_of"] = self.as_of.isoformat()
         data["period_from"] = self.period_from.isoformat()
+        data["new_since"] = self.new_since.isoformat() if self.new_since else None
         return data
 
 
@@ -199,6 +201,12 @@ def quantiles(values: list[float]) -> dict[str, float]:
         return {"p25": only, "median": only, "p75": only, "min": only, "max": only}
     p25, median, p75 = statistics.quantiles(ordered, n=4, method="inclusive")
     return {"p25": p25, "median": median, "p75": p75, "min": ordered[0], "max": ordered[-1]}
+
+
+def months_back(day: date, months: int) -> date:
+    """First day of the month `months` before the month of `day`."""
+    index = day.year * 12 + day.month - 1 - months
+    return date(index // 12, index % 12 + 1, 1)
 
 
 def covered_months_before(as_of: date, monthly_awards: dict[date, int], *, share: float = COVERED_MONTH_SHARE) -> int:
@@ -365,20 +373,32 @@ def repeat_direct_awards(history: list[AwardedProcess]) -> tuple[uuid.UUID | Non
 
 
 def incumbent_streak(history: list[AwardedProcess]) -> tuple[uuid.UUID | None, int, int]:
-    """Latest winner, its unbroken run of most recent wins, and its total wins.
+    """Latest winner, how many award dates in a row went only to it, and its total wins.
 
-    `history` is the buyer's comparable awards, any order."""
-    ordered = sorted((item for item in history if item.supplier_ids), key=lambda item: item.awarded_on, reverse=True)
-    if not ordered:
+    Dates, not records: one decision split into six awards on the same day is
+    one win in a row. `history` is the buyer's comparable awards, any order."""
+    by_day: dict[date, list[AwardedProcess]] = {}
+    for item in history:
+        if item.supplier_ids:
+            by_day.setdefault(item.awarded_on, []).append(item)
+    if not by_day:
         return None, 0, 0
-    latest = ordered[0].supplier_ids[0]
-    streak = 0
-    for item in ordered:
-        if latest not in item.supplier_ids:
-            break
-        streak += 1
-    total = sum(1 for item in ordered if latest in item.supplier_ids)
-    return latest, streak, total
+    days = sorted(by_day, reverse=True)
+
+    def streak(supplier: uuid.UUID) -> int:
+        count = 0
+        for day in days:
+            if any(supplier not in item.supplier_ids for item in by_day[day]):
+                break
+            count += 1
+        return count
+
+    wins = Counter(supplier for items in by_day.values() for item in items for supplier in set(item.supplier_ids))
+    latest = max(
+        {supplier for item in by_day[days[0]] for supplier in item.supplier_ids},
+        key=lambda supplier: (streak(supplier), wins[supplier], str(supplier)),
+    )
+    return latest, streak(latest), wins[latest]
 
 
 def newcomer_wins(
@@ -430,7 +450,7 @@ def classify_winnability(
         band, reason = OPEN, f"Ανοιχτό σε νέους προμηθευτές. {chance}"
     reasons = [reason]
     if incumbent and streak >= LONG_STREAK:
-        reasons.append(f"Τις {streak} τελευταίες παρόμοιες αναθέσεις του φορέα τις πήρε ο ίδιος: {incumbent}.")
+        reasons.append(f"Τις τελευταίες {streak} φορές ο φορέας ανέθεσε κάτι παρόμοιο στον ίδιο: {incumbent}.")
     if history_months < FULL_HISTORY_MONTHS:
         reasons.append(
             f"Η εκτίμηση βασίζεται σε ιστορικό {history_months} μηνών· «νέα» σημαίνει χωρίς ανάθεση από τον φορέα "
@@ -484,7 +504,7 @@ def build_signals(
         signals.append(Signal(
             "W-01", COMPUTABLE,
             f"Τελευταίος ανάδοχος του φορέα σε αυτό το αντικείμενο: {name(incumbent)} "
-            f"(νίκες στη σειρά: {run} · συνολικά: {total} από {len(buyer_comparable)}).",
+            f"(φορές στη σειρά: {run} · αναθέσεις συνολικά: {total} από {len(buyer_comparable)}).",
             len(buyer_comparable),
             {"supplier_id": str(incumbent), "supplier_name": name(incumbent), "streak": run, "wins": total},
         ))
@@ -799,7 +819,8 @@ def _row_to_awarded(row: Any) -> AwardedProcess:
         process_id=row.process_id,
         buyer_entity_id=row.buyer_entity_id,
         awarded_on=row.awarded_on,
-        supplier_ids=tuple(row.supplier_entity_ids or ()),
+        # Some buyers enter themselves as the supplier; that is not a winner.
+        supplier_ids=tuple(s for s in row.supplier_entity_ids or () if s != row.buyer_entity_id),
         max_bids=row.max_bids_submitted,
         discount=row.award_discount_ratio,
         window_days=row.submission_window_days,
@@ -901,7 +922,7 @@ async def _competitor_regions(
 
 async def _awarded(conn: AsyncConnection, condition: str, params: dict[str, Any]) -> list[AwardedProcess]:
     rows = (await conn.execute(sa.text(_AWARDED_SQL.format(condition=condition)), params)).all()
-    return [_row_to_awarded(row) for row in rows]
+    return [item for item in map(_row_to_awarded, rows) if item.supplier_ids]
 
 
 async def compute_bid_signals(
@@ -912,13 +933,24 @@ async def compute_bid_signals(
     years: int = DEFAULT_YEARS,
     min_sample: int = DEFAULT_MIN_SAMPLE,
     min_history_months: int = DEFAULT_MIN_HISTORY_MONTHS,
+    all_history: bool = False,
 ) -> BidSignals | None:
+    """Signals for one process as of a date.
+
+    Only well-covered months count, and only as many as the newcomer odds were
+    calibrated for; `all_history` drops that second limit (to calibrate)."""
     target_row = (await conn.execute(_TARGET_SQL, {"process_id": process_id})).mappings().first()
     if target_row is None:
         return None
     target = dict(target_row)
     as_of = as_of or target["reference_date"] or date.today()
-    period_from = as_of - timedelta(days=365 * years)
+    own_kind = procedure_group(target["procedure_type"])
+    monthly = (await conn.execute(_MONTHLY_AWARDS_SQL)).all()
+    history_months = covered_months_before(as_of, {row.month: row.awards for row in monthly})
+    if not all_history:
+        history_months = usable_months(procedures=own_kind, history_months=history_months)
+    new_since = months_back(as_of, history_months) if history_months >= min_history_months else None
+    period_from = max(as_of - timedelta(days=365 * years), new_since or date.min)
     base = {"process_id": process_id, "as_of": as_of, "period_from": period_from}
     cpv4 = target["cpv_prefix_4"]
     nuts2 = (target["nuts_code"] or "")[:4] or None
@@ -936,7 +968,6 @@ async def compute_bid_signals(
     group_label = "χωρίς CPV"
     group_cpv: str | None = None
     group_nuts: str | None = None
-    own_kind = procedure_group(target["procedure_type"])
     group_procedures = own_kind
     steps: list[list[AwardedProcess]] = []
     for label, condition, params, ladder_cpv, ladder_nuts in ladder:
@@ -984,9 +1015,10 @@ async def compute_bid_signals(
             SELECT buyer_entity_id, supplier_id, min(COALESCE(first_award_on, first_contract_on)) AS first_on
             FROM process_rollups, unnest(supplier_entity_ids) AS supplier_id
             WHERE buyer_entity_id = ANY(:buyers) AND COALESCE(first_award_on, first_contract_on) < :as_of
+              AND COALESCE(first_award_on, first_contract_on) >= :new_since
             GROUP BY 1, 2
             """
-        ), {"buyers": buyers, "as_of": as_of})).all()
+        ), {"buyers": buyers, "as_of": as_of, "new_since": new_since or date.min})).all()
         first_award_by_pair = {(row.buyer_entity_id, row.supplier_id): row.first_on for row in rows}
 
     supplier_ids = {s for item in group + buyer_history for s in item.supplier_ids}
@@ -1007,9 +1039,6 @@ async def compute_bid_signals(
         competitor_regions = await _competitor_regions(conn, rival_ids, nuts2=nuts2, as_of=as_of,
                                                        period_from=period_from)
 
-    monthly = (await conn.execute(_MONTHLY_AWARDS_SQL)).all()
-    history_months = covered_months_before(as_of, {row.month: row.awards for row in monthly})
-
     signals, winnability, reasons, odds = build_signals(
         target=target, group=group, buyer_history=buyer_history, buyer_comparable=buyer_comparable,
         first_award_by_pair=first_award_by_pair, names=names, min_sample=min_sample,
@@ -1022,5 +1051,5 @@ async def compute_bid_signals(
         history_months=history_months, group_cpv=group_cpv, group_nuts=group_nuts,
         group_procedures=group_procedures,
         newcomer_chance_pct=odds.newcomer_pct if odds else None, newcomer_chance_tenders=odds.tenders if odds else 0,
-        newcomer_score=odds.score if odds else None,
+        newcomer_score=odds.score if odds else None, new_since=new_since,
     )

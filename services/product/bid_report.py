@@ -8,6 +8,7 @@ from datetime import datetime
 from io import BytesIO
 from pathlib import Path
 from typing import Any, Iterable
+from zoneinfo import ZoneInfo
 
 from .verdict import CONSIDER, GO_WITH_PARTNER, SKIP
 
@@ -54,7 +55,7 @@ def recommended_actions(
             {
                 "type": "DEADLINE",
                 "priority": "HIGH",
-                "label": f"Υποβολή προσφοράς έως {deadline:%d/%m/%Y %H:%M}",
+                "label": f"Υποβολή προσφοράς έως {deadline.astimezone(_ATHENS):%d/%m/%Y %H:%M}",
             }
         )
     actions.append({
@@ -68,6 +69,7 @@ def recommended_actions(
     return actions
 
 
+_ATHENS = ZoneInfo("Europe/Athens")
 VERDICT_LABELS = {
     "GO": "ΣΥΜΜΕΤΟΧΗ",
     "GO_WITH_PARTNER": "ΣΥΜΜΕΤΟΧΗ ΜΕ ΣΥΝΕΡΓΑΤΗ",

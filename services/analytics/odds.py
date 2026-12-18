@@ -36,7 +36,6 @@ _STREAK_FACTORS = ((4, 0.35), (LONG_STREAK, 0.5), (2, 0.8))
 SCORE_EDGES = (20.0, 30.0, 35.0, 40.0, 50.0, 60.0, 75.0, 101.0)
 MIN_BIN_TENDERS = 60
 FULL_HISTORY_MONTHS = 12
-_DEPTH_SLACK_MONTHS = 2
 
 
 @dataclass(frozen=True)
@@ -90,17 +89,31 @@ def load_calibration() -> tuple[dict[str, Any], ...]:
 def find_entry(
     entries: tuple[dict[str, Any], ...], *, procedures: str, history_months: int,
 ) -> dict[str, Any] | None:
-    """The deepest calibration that still describes this much history.
+    """The deepest calibration that describes this much history.
 
-    A short one is only valid near its own depth; from a year on, deeper
-    history no longer changes who counts as new."""
+    One made on less than a year is valid only at its own depth; from a year
+    on, deeper history hardly changes who counts as new."""
     usable = [
         entry for entry in entries
         if entry["procedures"] == procedures and entry["min_history_months"] <= history_months
-        and (entry["max_history_months"] >= FULL_HISTORY_MONTHS
-             or history_months <= entry["max_history_months"] + _DEPTH_SLACK_MONTHS)
+        and (entry["max_history_months"] >= FULL_HISTORY_MONTHS or history_months <= entry["max_history_months"])
     ]
     return max(usable, key=lambda entry: entry["min_history_months"], default=None)
+
+
+def usable_months(
+    *, procedures: str, history_months: int, entries: tuple[dict[str, Any], ...] | None = None,
+) -> int:
+    """How many of the loaded months to look at: as many as a calibration describes.
+
+    History grows while older years are loading. Until the next calibration run
+    the newest months that the last one describes are used, not more."""
+    entries = load_calibration() if entries is None else entries
+    if find_entry(entries, procedures=procedures, history_months=history_months):
+        return history_months
+    return max((entry["max_history_months"] for entry in entries
+                if entry["procedures"] == procedures and entry["max_history_months"] < history_months),
+               default=history_months)
 
 
 def estimate(

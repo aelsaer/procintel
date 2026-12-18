@@ -8,7 +8,7 @@ from decimal import Decimal
 import pytest
 
 from services.analytics.bid_signals import COMPUTABLE, INSUFFICIENT_DATA, BidSignals, Signal
-from services.product.verdict import TenderFacts, decide, profile_fit
+from services.product.verdict import TenderFacts, decide, greek_day, profile_fit
 
 NOW = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
 OPEN_DEADLINE = NOW + timedelta(days=20)
@@ -65,7 +65,7 @@ def test_go_says_when_nobody_read_the_requirements_yet() -> None:
 def test_one_company_that_gets_everything_is_a_skip_and_is_named() -> None:
     result = decide(facts(), signals("LOCKED", streak=5))
     assert (result.verdict, result.decided_by) == ("SKIP", "SAME_WINNER")
-    assert "ΑΛΦΑ ΑΕ" in result.headline and "5 τελευταίες" in result.headline and "3 στους 100" in result.headline
+    assert "ΑΛΦΑ ΑΕ" in result.headline and "τελευταίες 5 φορές" in result.headline and "3 στους 100" in result.headline
     assert result.recommendation == "NO_BID"
 
 
@@ -147,8 +147,14 @@ def test_empty_profile_is_not_a_match() -> None:
 def test_little_time_left() -> None:
     soon = decide(facts(deadline=NOW + timedelta(days=3)), signals("OPEN"))
     assert (soon.verdict, soon.decided_by) == ("CONSIDER", "LITTLE_TIME")
-    assert "Μένουν 3 ημέρες" in soon.headline
-    assert "Μένει 1 ημέρα" in decide(facts(deadline=NOW + timedelta(days=1)), signals("OPEN")).headline
+    assert "λήγει στις 20/12/2026" in soon.headline
+    assert decide(facts(deadline=NOW + timedelta(days=5)), signals("OPEN")).verdict == "GO"
+
+
+def test_dates_are_shown_as_people_in_greece_read_them() -> None:
+    assert greek_day(datetime(2026, 12, 30, 22, 0, tzinfo=timezone.utc)) == "30/12/2026"  # midnight ends the 30th
+    assert greek_day(datetime(2026, 12, 30, 23, 30, tzinfo=timezone.utc)) == "31/12/2026"
+    assert greek_day(datetime(2026, 7, 22, 12, 0, tzinfo=timezone.utc)) == "22/07/2026"
 
 
 def test_the_five_answers_are_always_there_and_admit_what_is_missing() -> None:
