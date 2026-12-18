@@ -101,6 +101,9 @@ Found on the way, to fix:
   compared row by row with the old queries:
   - tender page, Competitors tab: 52-98 s, now 1-4 s;
   - map, clicking a region: 1-3 minutes, now 5-18 s.
+  - tender page itself (`procurement_360` view): 20-120 s, now under 1 s.
+    The view grouped all 1.7 million act identifiers for each page; it now
+    reads only the tender's own. Applied to the live database on 18 December.
   Still slow: map points (`/v1/analytics/locations`, 12-17 s), the region list
   without a region (about 20 s), `/v1/analytics/opportunities` (14 s). Most of
   their time is reading every act from disk; precomputed tables would fix it.

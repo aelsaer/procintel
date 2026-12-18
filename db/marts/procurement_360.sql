@@ -21,18 +21,7 @@
 -- enough for MVP" stance in §10-11).
 
 CREATE OR REPLACE VIEW procurement_360 AS
-WITH act_identifiers_by_act AS (
-    SELECT
-        act_id,
-        jsonb_object_agg(scheme, values_for_scheme) AS identifiers
-    FROM (
-        SELECT act_id, scheme, jsonb_agg(DISTINCT value_normalized) AS values_for_scheme
-        FROM act_identifiers
-        GROUP BY act_id, scheme
-    ) grouped
-    GROUP BY act_id
-),
-
+WITH
 -- This CTE is referenced by both the final row and lifecycle confidence.
 -- Force inlining so a process_id predicate reaches ix_acts_process instead of
 -- materializing every act and identifier in the database for one detail page.
@@ -66,7 +55,17 @@ acts_agg AS NOT MATERIALIZED (
         ) AS acts,
         array_agg(DISTINCT a.id) AS act_ids
     FROM procurement_acts a
-    LEFT JOIN act_identifiers_by_act aib ON aib.act_id = a.id
+    -- Per act, not a database-wide grouping: the planner guessed 200 rows for
+    -- that and grouped all 1.7 million identifiers for one detail page.
+    LEFT JOIN LATERAL (
+        SELECT jsonb_object_agg(scheme, values_for_scheme) AS identifiers
+        FROM (
+            SELECT scheme, jsonb_agg(DISTINCT value_normalized) AS values_for_scheme
+            FROM act_identifiers
+            WHERE act_identifiers.act_id = a.id
+            GROUP BY scheme
+        ) grouped
+    ) aib ON TRUE
     WHERE a.process_id IS NOT NULL
     GROUP BY a.process_id
 ),
