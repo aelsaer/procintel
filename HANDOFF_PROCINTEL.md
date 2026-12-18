@@ -42,11 +42,25 @@ instead of switching databases.
   `catchup-<from>-<to>`, `history-<from>-<to>`). After a restart:
   `docker start procintel-load-a procintel-load-b procintel-load-c`.
   The PC sleeping pauses them: 17 hours were lost on 16-17 December.
+  State on 18 December, 11:00: steps 1 and 2 done (one award day of
+  July-August 2025 left to retry); step 3 running. A network outage at 16:35
+  on 17 December failed about 1,000 request and payment days; the later
+  rounds retry them.
+- After a Windows restart: start Docker Desktop, then
+  `docker start docker-postgres-1 docker-opensearch-1 docker-keycloak-postgres-1 docker-keycloak-1`,
+  wait for Postgres to be healthy (crash recovery took 30 s on 18 December),
+  restart api, job-worker and platform-maintenance, and only then start the
+  loading containers. Started earlier, they fail every day while the database
+  recovers and use up their retries.
 - Acts are grouped from their own references (`act_references`, migration 67).
   First live run, 17 December: 200,413 acts in 7 minutes, 108,369 new
   processes, 34 merges; 123,742 tenders now have a known winner and CPV.
   `procintel-relink` repeats it and refreshes the marts every three hours
-  while the loading runs. **Remove that container when the scheduler starts**;
+  while the loading runs. Run of 18 December: 250,272 acts linked, 60,897 new
+  processes, 747 merges in 11.5 minutes. `process_rollups` then failed to
+  refresh on a contract claiming 1,000,000,000,000 bids; bid counts over four
+  digits are now ignored, and the view was rebuilt (519,817 processes; awards
+  from July 2025 to December 2026, every month well covered). **Remove that container when the scheduler starts**;
   the daily run does the same.
 - TED for Greece is loaded to 15 December, and the queued ΓΕΜΗ lookups ran until
   the PC slept (about 700 left).
@@ -69,13 +83,30 @@ When the workers have finished, in this order:
    `TED/ALL/GR` in `source_cursors`.
 6. Start `ingestion-scheduler` (daily at 02:30, ΜΕΦ off).
 7. The scheduler can start once steps 1 and 3 of the loading are done; older
-   history may still be loading then. The verdict needs 12 well-covered months
-   of awards before a tender.
-8. Run `python -m services.competitors.bidder_scan` once the new award
+   history may still be loading then.
+8. Recalibrate the newcomer odds (`scripts/backtest_bid_signals.py --calibrate`,
+   commands in `docs/architecture/verdict.md`) whenever the loaded awards reach
+   further back, at the latest when July 2025 is in. Until then the verdict uses
+   only the newest months the last calibration covered. The file ships with the
+   code: rebuild api, web, job-worker, platform-maintenance and the scheduler,
+   then re-score.
+9. Run `python -m services.competitors.bidder_scan` once the new award
    decisions are downloaded and linked to their tenders. Until then "who beats
    whom" rests on the 7,000 decisions loaded by August.
 
 Found on the way, to fix:
+
+- Screens that slowed down as the database doubled (1.6 million acts), timed
+  on 17-18 December while the loaders ran. Fixed on 18 December, results
+  compared row by row with the old queries:
+  - tender page, Competitors tab: 52-98 s, now 1-4 s;
+  - map, clicking a region: 1-3 minutes, now 5-18 s.
+  Still slow: map points (`/v1/analytics/locations`, 12-17 s), the region list
+  without a region (about 20 s), `/v1/analytics/opportunities` (14 s). Most of
+  their time is reading every act from disk; precomputed tables would fix it.
+- The Competitors tab's "likely competitors" counts any supplier of the buyer,
+  so the Ministry of Finance or ΕΛΤΑ can appear for a cleaning tender. The bid
+  report's "who will I face" (bid_signals) does not have this problem.
 
 - Entity `00000000-0000-0000-0000-000000000202` is left over from demo data: it
   holds ΔΕΗ's ΑΦΜ (090000045) but is named "ΑΛΦΑ ΚΑΘΑΡΙΣΜΟΙ ΙΚΕ", so ΔΕΗ's

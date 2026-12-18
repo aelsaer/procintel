@@ -117,7 +117,7 @@ export function EuropeanIntelligence({ profile }: { profile: BusinessScope }) {
               {countries.map((country) => (
                 <article key={country.code} className="europe-country-row">
                   <div className="europe-country-name"><strong>{country.name}</strong><small>{country.code}</small></div>
-                  <div className="europe-volume-track" aria-label={`${country.notices} notices`}>
+                  <div className="europe-volume-track" role="img" aria-label={`${country.notices} notices`}>
                     <span style={{ width: `${Math.max((country.notices / maxNotices) * 100, 3)}%` }} />
                   </div>
                   <strong>{country.notices.toLocaleString("el-GR")}</strong>

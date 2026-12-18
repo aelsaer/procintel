@@ -972,56 +972,68 @@ async def get_process_competition(
     ]
     excluded_ids = [row.entity_id for row in known_rows if row.entity_id]
 
+    # Tenders of the same buyer or the same CPV market are found first, through
+    # their indexes; only their suppliers are counted.
+    cpv_prefix = process.primary_cpv_code[:3] if process.primary_cpv_code else None
+    cpv_next = f"{int(cpv_prefix) + 1:03d}" if cpv_prefix and cpv_prefix.isdigit() and cpv_prefix != "999" else None
     likely_rows = (
         await conn.execute(
             sa.text(
                 """
-                WITH supplier_history AS (
-                    SELECT ap.entity_id, e.canonical_name, vat.value_normalized AS afm,
+                WITH cpv_processes AS (
+                    SELECT p.id FROM procurement_processes p
+                    WHERE p.primary_cpv_code >= CAST(:cpv_prefix AS TEXT)
+                      AND p.primary_cpv_code < CAST(:cpv_next AS TEXT)
+                      AND p.primary_cpv_code LIKE CAST(:cpv_like AS TEXT)
+                    UNION
+                    SELECT ca.process_id FROM act_cpv_codes cc
+                    JOIN procurement_acts ca ON ca.id = cc.act_id
+                    WHERE cc.cpv_code LIKE CAST(:cpv_like AS TEXT) AND ca.process_id IS NOT NULL
+                ), scoped AS (
+                    SELECT id, BOOL_OR(same_buyer) AS same_buyer, BOOL_OR(same_cpv) AS same_cpv
+                    FROM (
+                        SELECT id, TRUE AS same_buyer, FALSE AS same_cpv FROM procurement_processes
+                        WHERE buyer_entity_id = CAST(:buyer_id AS UUID)
+                        UNION ALL
+                        SELECT id, FALSE, TRUE FROM cpv_processes
+                    ) matched
+                    WHERE id <> :pid
+                    GROUP BY id
+                ), supplier_history AS (
+                    SELECT ap.entity_id,
                            COUNT(DISTINCT a.process_id) AS award_count,
                            MAX(COALESCE(a.decision_date, a.publication_date, a.submission_date)) AS last_activity,
-                           BOOL_OR(p.buyer_entity_id = CAST(:buyer_id AS UUID)) AS same_buyer,
-                           BOOL_OR(
-                               CAST(:cpv_prefix AS TEXT) IS NOT NULL AND (
-                                   COALESCE(p.primary_cpv_code, '') LIKE CAST(:cpv_like AS TEXT)
-                                   OR EXISTS (
-                                       SELECT 1 FROM procurement_acts ca JOIN act_cpv_codes cc ON cc.act_id = ca.id
-                                       WHERE ca.process_id = p.id AND cc.cpv_code LIKE CAST(:cpv_like AS TEXT)
-                                   )
-                               )
-                           ) AS same_cpv
-                    FROM act_parties ap
-                    JOIN procurement_acts a ON a.id = ap.act_id
-                    JOIN procurement_processes p ON p.id = a.process_id
-                    JOIN entities e ON e.id = ap.entity_id
-                    LEFT JOIN LATERAL (
-                        SELECT value_normalized FROM entity_identifiers
-                        WHERE entity_id = ap.entity_id AND scheme = 'AFM' AND is_current = TRUE LIMIT 1
-                    ) vat ON TRUE
-                    WHERE ap.party_role IN ('SUPPLIER', 'CONTRACTOR')
-                      AND a.process_id <> :pid
-                      AND (CAST(:buyer_id AS UUID) IS NOT NULL OR CAST(:cpv_prefix AS TEXT) IS NOT NULL)
-                      AND (
-                          p.buyer_entity_id = CAST(:buyer_id AS UUID)
-                          OR COALESCE(p.primary_cpv_code, '') LIKE CAST(:cpv_like AS TEXT)
-                          OR EXISTS (
-                              SELECT 1 FROM procurement_acts ca JOIN act_cpv_codes cc ON cc.act_id = ca.id
-                              WHERE ca.process_id = p.id AND cc.cpv_code LIKE CAST(:cpv_like AS TEXT)
-                          )
-                      )
-                      AND NOT (ap.entity_id = ANY(CAST(:excluded_ids AS UUID[])))
-                    GROUP BY ap.entity_id, e.canonical_name, vat.value_normalized
+                           BOOL_OR(scoped.same_buyer) AS same_buyer,
+                           BOOL_OR(scoped.same_cpv) AS same_cpv
+                    FROM scoped
+                    JOIN procurement_acts a ON a.process_id = scoped.id
+                    JOIN act_parties ap ON ap.act_id = a.id AND ap.party_role IN ('SUPPLIER', 'CONTRACTOR')
+                    WHERE NOT (ap.entity_id = ANY(CAST(:excluded_ids AS UUID[])))
+                    GROUP BY ap.entity_id
+                    ORDER BY (BOOL_OR(scoped.same_buyer)::INT + BOOL_OR(scoped.same_cpv)::INT) DESC,
+                             COUNT(DISTINCT a.process_id) DESC,
+                             MAX(COALESCE(a.decision_date, a.publication_date, a.submission_date)) DESC NULLS LAST,
+                             ap.entity_id
+                    LIMIT 8
                 )
-                SELECT * FROM supplier_history
-                ORDER BY (same_buyer::INT + same_cpv::INT) DESC, award_count DESC, last_activity DESC NULLS LAST
-                LIMIT 8
+                SELECT history.entity_id, e.canonical_name, vat.value_normalized AS afm, history.award_count,
+                       history.last_activity, history.same_buyer, history.same_cpv
+                FROM supplier_history history
+                JOIN entities e ON e.id = history.entity_id
+                LEFT JOIN LATERAL (
+                    SELECT value_normalized FROM entity_identifiers
+                    WHERE entity_id = history.entity_id AND scheme = 'AFM' AND is_current = TRUE LIMIT 1
+                ) vat ON TRUE
+                ORDER BY (history.same_buyer::INT + history.same_cpv::INT) DESC, history.award_count DESC,
+                         history.last_activity DESC NULLS LAST, history.entity_id
                 """
             ),
             {
                 "pid": pid,
                 "buyer_id": process.buyer_entity_id,
-                "cpv_prefix": process.primary_cpv_code[:3] if process.primary_cpv_code else None,
-                "cpv_like": f"{process.primary_cpv_code[:3]}%" if process.primary_cpv_code else None,
+                "cpv_prefix": cpv_prefix,
+                "cpv_next": cpv_next,
+                "cpv_like": f"{cpv_prefix}%" if cpv_prefix else None,
                 "excluded_ids": excluded_ids,
             },
         )

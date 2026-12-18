@@ -17,6 +17,7 @@ import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncConnection
+from services.analytics.quality_gate import eligible_act_sql
 from services.data_quality.completeness import collect_source_completeness
 from services.ingestion.connectors.inspire.selected_layers import (
     SELECTED_INSPIRE_LAYERS,
@@ -1438,10 +1439,58 @@ async def region_activity(
     types like `/opportunities`, since a region click is about browsing
     everything recorded there (contracts included), not just open bids."""
     act_type_list = [value.strip().upper() for value in (act_types or "").split(",") if value.strip()]
+    # A clicked region starts from its own locations instead of every act.
+    source = (
+        "FROM (SELECT DISTINCT act_id FROM act_locations WHERE UPPER(nuts_code) LIKE CAST(:nuts_like AS TEXT)) region_acts"
+        " JOIN procurement_acts a ON a.id = region_acts.act_id"
+        if nuts_code else "FROM procurement_acts a"
+    )
     rows = (
         await conn.execute(
             sa.text(
-                """
+                f"""
+                WITH picked AS (
+                    SELECT a.id
+                    {source}
+                    WHERE a.is_current = TRUE
+                      AND {eligible_act_sql('a')}
+                      AND (CARDINALITY(CAST(:act_types AS TEXT[])) = 0 OR a.act_type = ANY(CAST(:act_types AS TEXT[])))
+                      AND (CAST(:date_from AS DATE) IS NULL OR COALESCE(a.decision_date, a.publication_date, a.submission_date) >= CAST(:date_from AS DATE))
+                      AND (CAST(:date_to AS DATE) IS NULL OR COALESCE(a.decision_date, a.publication_date, a.submission_date) <= CAST(:date_to AS DATE))
+                      AND (CAST(:amount_min AS NUMERIC) IS NULL OR COALESCE(a.amount_gross, a.amount_net, 0) >= CAST(:amount_min AS NUMERIC))
+                      AND procintel_taxonomy_match(
+                          a.id,
+                          a.title,
+                          CAST(:cpv_likes AS TEXT[]),
+                          CAST(:keyword_patterns AS TEXT[]),
+                          CAST(:taxonomy_match_all AS BOOLEAN)
+                      )
+                      AND (
+                          CAST(:nuts_code AS TEXT) IS NULL
+                          OR EXISTS (
+                              SELECT 1
+                              FROM act_locations aloc_filter
+                              WHERE aloc_filter.act_id = a.id
+                                AND UPPER(aloc_filter.nuts_code) LIKE CAST(:nuts_like AS TEXT)
+                          )
+                      )
+                      AND (
+                          CAST(:municipality_like AS TEXT) IS NULL
+                          OR EXISTS (
+                              SELECT 1 FROM act_locations municipality_loc
+                              WHERE municipality_loc.act_id = a.id
+                                AND (
+                                    municipality_loc.municipality_name ILIKE CAST(:municipality_like AS TEXT)
+                                    OR municipality_loc.place_text ILIKE CAST(:municipality_like AS TEXT)
+                                )
+                          )
+                      )
+                    ORDER BY
+                        COALESCE(a.decision_date, a.publication_date, a.submission_date) DESC NULLS LAST,
+                        a.amount_gross DESC NULLS LAST,
+                        a.id
+                    LIMIT :limit
+                )
                 SELECT
                     a.id AS act_id,
                     a.process_id,
@@ -1468,7 +1517,8 @@ async def region_activity(
                         ),
                         ARRAY[]::TEXT[]
                     ) AS location_labels
-                FROM procurement_acts a
+                FROM picked
+                JOIN procurement_acts a ON a.id = picked.id
                 LEFT JOIN procurement_processes p ON p.id = a.process_id
                 LEFT JOIN entities process_buyer ON process_buyer.id = p.buyer_entity_id
                 LEFT JOIN LATERAL (
@@ -1482,39 +1532,6 @@ async def region_activity(
                 ) act_buyer ON TRUE
                 LEFT JOIN act_cpv_codes acpv ON acpv.act_id = a.id
                 LEFT JOIN act_locations aloc ON aloc.act_id = a.id
-                WHERE a.is_current = TRUE
-                  AND procintel_act_is_analytics_eligible(a.id)
-                  AND (CARDINALITY(CAST(:act_types AS TEXT[])) = 0 OR a.act_type = ANY(CAST(:act_types AS TEXT[])))
-                  AND (CAST(:date_from AS DATE) IS NULL OR COALESCE(a.decision_date, a.publication_date, a.submission_date) >= CAST(:date_from AS DATE))
-                  AND (CAST(:date_to AS DATE) IS NULL OR COALESCE(a.decision_date, a.publication_date, a.submission_date) <= CAST(:date_to AS DATE))
-                  AND (CAST(:amount_min AS NUMERIC) IS NULL OR COALESCE(a.amount_gross, a.amount_net, 0) >= CAST(:amount_min AS NUMERIC))
-                  AND procintel_taxonomy_match(
-                      a.id,
-                      a.title,
-                      CAST(:cpv_likes AS TEXT[]),
-                      CAST(:keyword_patterns AS TEXT[]),
-                      CAST(:taxonomy_match_all AS BOOLEAN)
-                  )
-                  AND (
-                      CAST(:nuts_code AS TEXT) IS NULL
-                      OR EXISTS (
-                          SELECT 1
-                          FROM act_locations aloc_filter
-                          WHERE aloc_filter.act_id = a.id
-                            AND UPPER(aloc_filter.nuts_code) LIKE CAST(:nuts_like AS TEXT)
-                      )
-                  )
-                  AND (
-                      CAST(:municipality_like AS TEXT) IS NULL
-                      OR EXISTS (
-                          SELECT 1 FROM act_locations municipality_loc
-                          WHERE municipality_loc.act_id = a.id
-                            AND (
-                                municipality_loc.municipality_name ILIKE CAST(:municipality_like AS TEXT)
-                                OR municipality_loc.place_text ILIKE CAST(:municipality_like AS TEXT)
-                            )
-                      )
-                  )
                 GROUP BY
                     a.id,
                     a.process_id,
@@ -1532,8 +1549,7 @@ async def region_activity(
                     COALESCE(a.decision_date, a.publication_date, a.submission_date) DESC NULLS LAST,
                     a.amount_gross DESC NULLS LAST,
                     a.id
-                LIMIT :limit
-                """
+                                """
             ),
             {
                 "act_types": act_type_list,

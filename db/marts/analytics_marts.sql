@@ -531,7 +531,8 @@ facts AS (
         (array_agg(t.amount_net ORDER BY t.submission_date NULLS LAST)
             FILTER (WHERE t.act_type = 'CONTRACT' AND t.amount_net IS NOT NULL))[1] AS first_contract_value_net,
         sum(t.amount_net) FILTER (WHERE t.act_type = 'PAYMENT') AS paid_value_net,
-        max(CASE WHEN (t.source_details->>'max_bids_submitted') ~ '^[0-9]+$'
+        -- A bid count of five digits or more is a typo in the source (amounts typed there).
+        max(CASE WHEN (t.source_details->>'max_bids_submitted') ~ '^[0-9]{1,4}$'
                  THEN (t.source_details->>'max_bids_submitted')::INTEGER END)
             FILTER (WHERE t.act_type = 'CONTRACT') AS max_bids_submitted,
         -- Cancellation is known only for records processed with the field.
