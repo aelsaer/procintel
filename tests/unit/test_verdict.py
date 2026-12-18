@@ -220,3 +220,16 @@ def test_profile_fit_answers_field_and_region_separately() -> None:
     assert fit(PROFILE, nuts=()) == (True, None)
     assert fit({**PROFILE, "cpv_prefixes": []}) == (None, True)
     assert fit(None) == (None, None)
+
+
+def test_profile_fit_reads_only_the_main_code_of_a_budget_request() -> None:
+    codes = ("03100000-2", "09211000-1", "15800000-6", "30192000-1", "44111000-1", "77312000-6")
+
+    def fit(main):
+        return profile_fit(
+            PROFILE, title="ΠΡΩΤΟΓΕΝΕΣ ΣΤΟ ΕΡΓΟ ΑΝΥΠΕΠ 2027", cpv_codes=codes, main_cpv_codes=main,
+            nuts_codes=("EL303",), location_names=(),
+        )
+
+    assert fit(("03100000-2",)) == (False, True)
+    assert fit(("77312000-6",)) == (True, True)

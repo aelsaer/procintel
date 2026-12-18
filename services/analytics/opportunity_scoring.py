@@ -26,7 +26,7 @@ from packages.domain.tables import (
     opportunity_relevance_feedback,
     opportunity_scores,
 )
-from services.alerts.evaluate import rule_matches
+from services.alerts.evaluate import field_cpv_codes, rule_matches
 from services.search_index.lexical import (
     lexical_query_matches,
     query_concept_pattern,
@@ -169,8 +169,8 @@ def _score_candidate(
 ) -> dict[str, Any]:
     cpv_prefixes = _as_list(filters.get("cpv_prefix")) + _as_list(filters.get("cpv_prefixes"))
     cpv_matched = any(
-        str(code).startswith(str(prefix))
-        for code in context.get("cpv_codes", [])
+        code.startswith(str(prefix))
+        for code in field_cpv_codes(context)
         for prefix in cpv_prefixes
     )
     keywords = _as_list(filters.get("keyword")) + _as_list(filters.get("keywords"))
@@ -374,6 +374,7 @@ async def _load_candidates(
             candidate.latest_act_date,
             COALESCE(act_stats.act_count, 0) AS act_count,
             COALESCE(cpv.cpv_codes, ARRAY[]::TEXT[]) AS cpv_codes,
+            COALESCE(cpv.main_cpv_codes, ARRAY[]::TEXT[]) AS main_cpv_codes,
             COALESCE(location.nuts_codes, ARRAY[]::TEXT[]) AS nuts_codes,
             COALESCE(location.location_names, ARRAY[]::TEXT[]) AS location_names,
             COALESCE(supplier.supplier_count, 0) AS supplier_count
@@ -389,7 +390,10 @@ async def _load_candidates(
               AND procintel_act_is_analytics_eligible(act.id)
         ) act_stats ON TRUE
         LEFT JOIN LATERAL (
-            SELECT ARRAY_AGG(DISTINCT code.cpv_code ORDER BY code.cpv_code) AS cpv_codes
+            SELECT
+                ARRAY_AGG(DISTINCT code.cpv_code ORDER BY code.cpv_code) AS cpv_codes,
+                ARRAY_AGG(DISTINCT code.cpv_code ORDER BY code.cpv_code)
+                    FILTER (WHERE code.is_primary) AS main_cpv_codes
             FROM procurement_acts act
             JOIN act_cpv_codes code ON code.act_id = act.id
             WHERE act.process_id = candidate.process_id
@@ -509,6 +513,7 @@ async def score_opportunities_for_tenant(
             "supplier_id": None,
             "amount_gross": candidate.amount_gross,
             "cpv_codes": candidate.cpv_codes or [],
+            "main_cpv_codes": candidate.main_cpv_codes or [],
             "nuts_codes": candidate.nuts_codes or [],
             "location_names": candidate.location_names or [],
             "act_count": candidate.act_count,

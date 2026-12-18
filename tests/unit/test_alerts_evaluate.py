@@ -1,6 +1,6 @@
 from decimal import Decimal
 
-from services.alerts.evaluate import _EVENT_TYPES_BY_ACT_TYPE, material_change_hash, rule_matches
+from services.alerts.evaluate import _EVENT_TYPES_BY_ACT_TYPE, field_cpv_codes, material_change_hash, rule_matches
 
 
 def test_event_type_mapping_covers_expected_act_types():
@@ -177,6 +177,57 @@ def test_explicit_any_mode_accepts_exact_cpv_without_literal_keyword():
     }
 
     assert rule_matches(filters, context) is True
+
+
+# A budget request: one main code, then a line for everything it may buy.
+BUDGET_REQUEST_CODES = ["03100000-2", "09211000-1", "15800000-6", "30192000-1", "44111000-1", "77312000-6"]
+
+
+def test_field_codes_keep_every_code_of_a_narrow_record():
+    supply_and_install = ["34928400-2", "37535200-9", "45236250-7"]
+    context = {"cpv_codes": supply_and_install, "main_cpv_codes": ["34928400-2"]}
+
+    assert field_cpv_codes(context) == supply_and_install
+
+
+def test_field_codes_of_a_broad_record_are_its_main_codes():
+    context = {"cpv_codes": BUDGET_REQUEST_CODES, "main_cpv_codes": ["03100000-2"]}
+
+    assert field_cpv_codes(context) == ["03100000-2"]
+    assert field_cpv_codes({"cpv_codes": BUDGET_REQUEST_CODES}) == BUDGET_REQUEST_CODES
+    assert field_cpv_codes({"cpv_codes": BUDGET_REQUEST_CODES, "main_cpv_codes": []}) == []
+
+
+def test_field_codes_of_a_broad_record_keep_the_main_codes_group():
+    stationery = ["22800000-8", "30192124-6", "30197630-1", "39162100-6", "44831300-7"]
+    context = {"cpv_codes": stationery, "main_cpv_codes": ["30192124-6"]}
+
+    assert field_cpv_codes(context) == ["30192124-6", "30197630-1"]
+
+
+def test_broad_record_matches_a_cpv_profile_only_on_its_main_code_or_title():
+    filters = {"cpv_prefixes": ["77312000"], "keywords": ["αποψιλ"], "taxonomy_match_mode": "ANY"}
+    base = {"nuts_codes": [], "buyer_id": None, "supplier_id": None, "amount_gross": Decimal("5000")}
+    budget = {**base, "cpv_codes": BUDGET_REQUEST_CODES, "title": "ΠΡΩΤΟΓΕΝΕΣ ΑΙΤΗΜΑ ΔΑΠΑΝΩΝ 2027"}
+
+    assert rule_matches(filters, {**budget, "main_cpv_codes": ["03100000-2"]}) is False
+    assert rule_matches(filters, {**budget, "main_cpv_codes": ["77312000-6"]}) is True
+    assert rule_matches(filters, {**budget, "main_cpv_codes": ["03100000-2"], "title": "Αποψίλωση και προμήθειες"}) is True
+    # Without main codes (older callers) every code still counts.
+    assert rule_matches(filters, budget) is True
+
+
+def test_keyword_precise_profile_reads_only_main_codes_of_a_broad_record():
+    filters = {"cpv_prefixes": ["72", "38221000"], "keywords": ["GIS"], "taxonomy_match_mode": "KEYWORD_REQUIRED"}
+    context = {
+        "cpv_codes": ["03100000-2", "15800000-6", "30192000-1", "38221000-0"],
+        "main_cpv_codes": ["03100000-2"],
+        "nuts_codes": [], "buyer_id": None, "supplier_id": None, "amount_gross": Decimal("5000"),
+        "title": "ΑΙΤΗΜΑ ΕΓΚΡΙΣΗΣ ΠΡΟΫΠΟΛΟΓΙΣΜΟΥ",
+    }
+
+    assert rule_matches(filters, context) is False
+    assert rule_matches(filters, {**context, "main_cpv_codes": ["38221000-0"]}) is True
 
 
 def test_rule_matches_buyer_and_supplier_id():

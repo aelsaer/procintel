@@ -147,6 +147,27 @@ def test_title_fallback_does_not_claim_a_perfect_cpv_match():
     assert {"signal": "taxonomy_match_method", "value": "TITLE_KEYWORD_FALLBACK"} in score["evidence"]
 
 
+def test_minor_code_of_a_broad_record_is_not_a_cpv_match():
+    score = _score_candidate(
+        rule_name="Vegetation profile",
+        filters={"cpv_prefixes": ["77312000"], "keywords": ["αποψιλ"], "taxonomy_match_any": True},
+        context={
+            "title": "Αποψίλωση και λοιπές δαπάνες 2027",
+            "buyer_id": None,
+            "cpv_codes": ["03100000-2", "15800000-6", "30192000-1", "44111000-1", "77312000-6"],
+            "main_cpv_codes": ["03100000-2"],
+            "nuts_codes": [],
+            "amount_gross": Decimal("1000"),
+            "act_count": 1,
+        },
+        latest_act_date=date.today(),
+        supplier_count=0,
+        as_of=date.today(),
+    )
+
+    assert {"signal": "taxonomy_match_method", "value": "TITLE_KEYWORD_FALLBACK"} in score["evidence"]
+
+
 def test_digest_due_logic_respects_local_time_and_weekday():
     athens = ZoneInfo("Europe/Athens")
     monday = datetime(2026, 7, 20, 8, 5, tzinfo=athens)

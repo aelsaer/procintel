@@ -117,17 +117,21 @@ class Verdict:
 def profile_fit(
     profile: dict[str, Any] | None, *, title: str | None, cpv_codes: Iterable[str],
     nuts_codes: Iterable[str], location_names: Iterable[str],
+    main_cpv_codes: Iterable[str] | None = None,
 ) -> tuple[bool | None, bool | None]:
     """(is it our kind of work, is it our region); None when it cannot be told.
 
     The same matching the opportunity list uses, asked one question at a time
-    so the verdict can name the reason."""
+    so the verdict can name the reason. With `main_cpv_codes`, a tender whose
+    codes span many CPV divisions is ours only when one of its main codes is."""
     if not profile:
         return None, None
-    context = {
+    context: dict[str, Any] = {
         "title": title, "cpv_codes": list(cpv_codes), "nuts_codes": list(nuts_codes),
         "location_names": list(location_names),
     }
+    if main_cpv_codes is not None:
+        context["main_cpv_codes"] = list(main_cpv_codes)
     field_match: bool | None = None
     if profile.get("cpv_prefixes") or profile.get("keywords"):
         field_match = rule_matches({

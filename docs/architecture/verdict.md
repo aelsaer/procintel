@@ -34,6 +34,19 @@ The first rule that applies decides. `decided_by` names it.
 
 A tender marked relevant by the owner counts as their field whatever its CPV.
 
+"The profile's field" uses the same matching as the opportunity list and alerts
+(`rule_matches` and `field_cpv_codes` in `services/alerts/evaluate.py`): a CPV
+code of the profile, or one of its words in the title. A tender whose codes span
+four or more CPV divisions (the first two digits) is a list of everything it may
+buy: a budget request such as "ΠΡΩΤΟΓΕΝΕΣ ΑΙΤΗΜΑ ΔΑΠΑΝΩΝ 2027" with 40–200 codes,
+a year's running costs, a festival. For those, only the main codes count (the
+one code each record marks as main) and the codes in the same CPV group (first
+three digits) as a main code. A title word still counts. Checked on the open
+tenders of 18 Dec 2026 with six sample profiles: 0–31 per profile dropped out,
+nearly all budget requests, research-project spending lists and event spending;
+a stationery tender (copy paper) and an electrical call (heating works) stayed in
+because of the group rule.
+
 ## The odds
 
 "Newcomer" means a company with no earlier award from this buyer. Two rates are

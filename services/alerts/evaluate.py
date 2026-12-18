@@ -39,7 +39,9 @@ changed-fields) combination delivers at most once.
 
 Filter matching (`rule_matches`) covers CPV prefixes, title keywords, NUTS,
 municipality, buyer/supplier ids and amount ranges, aligned with the
-business-profile shape used by the product.
+business-profile shape used by the product. A record whose CPV codes span
+many divisions matches a CPV filter only on its main codes; see
+`field_cpv_codes`.
 """
 
 from __future__ import annotations
@@ -75,6 +77,11 @@ _EVENT_TYPES_BY_ACT_TYPE: dict[str, tuple[str, str]] = {
 
 EXPIRING_CONTRACT_WINDOW_DAYS = 30
 
+# A record whose CPV codes reach this many divisions (the first two digits) is
+# a list of everything it might buy: a budget request, a year's purchases, a
+# festival. Supply plus installation plus upkeep stays below it.
+BROAD_RECORD_CPV_DIVISIONS = 4
+
 
 def material_change_hash(payload: dict[str, Any]) -> str:
     canonical = json.dumps(payload, sort_keys=True, default=str)
@@ -97,6 +104,26 @@ def _normalize_text(value: str | None) -> str:
     decomposed = unicodedata.normalize("NFD", value.casefold())
     accentless = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
     return re.sub(r"[^a-z0-9α-ω]+", " ", accentless).strip()
+
+
+def field_cpv_codes(context: dict[str, Any]) -> list[str]:
+    """The CPV codes that say what a record is about.
+
+    Most records list a few codes and all of them count. A record whose codes
+    span `BROAD_RECORD_CPV_DIVISIONS` or more divisions names every line it
+    might buy, so only its main codes (the one each act marks as primary)
+    count, together with its codes in the same CPV group (first three digits)
+    as a main code: copy paper in a stationery tender, heating works in an
+    electrical one. A context without `main_cpv_codes` keeps all its codes."""
+    codes = [str(code) for code in context.get("cpv_codes") or []]
+    main_codes = context.get("main_cpv_codes")
+    if main_codes is None:
+        return codes
+    if len({code[:2] for code in codes}) < BROAD_RECORD_CPV_DIVISIONS:
+        return codes
+    main = [str(code) for code in main_codes]
+    main_groups = {code[:3] for code in main}
+    return list(dict.fromkeys([*main, *(code for code in codes if code[:3] in main_groups)]))
 
 
 def _keyword_matches(keyword: str, title: str) -> bool:
@@ -201,8 +228,9 @@ def rule_matches(filters: dict[str, Any], context: dict[str, Any]) -> bool:
         return False
 
     cpv_prefixes = [str(v) for v in (_as_list(filters.get("cpv_prefix")) + _as_list(filters.get("cpv_prefixes")))]
+    field_codes = field_cpv_codes(context)
     cpv_matches = bool(cpv_prefixes) and any(
-        str(c).startswith(prefix) for c in context.get("cpv_codes", []) for prefix in cpv_prefixes
+        code.startswith(prefix) for code in field_codes for prefix in cpv_prefixes
     )
 
     nuts_filters = [str(v).upper() for v in (_as_list(filters.get("nuts_code")) + _as_list(filters.get("nuts_codes")))]
@@ -229,8 +257,8 @@ def rule_matches(filters: dict[str, Any], context: dict[str, Any]) -> bool:
             has_keywords=bool(keywords),
         )
         exact_cpv_matches = bool(exact_cpvs) and any(
-            str(code).startswith(prefix)
-            for code in context.get("cpv_codes", [])
+            code.startswith(prefix)
+            for code in field_codes
             for prefix in exact_cpvs
         )
         if keywords and not (keyword_matches or exact_cpv_matches):
@@ -278,7 +306,9 @@ def rule_matches(filters: dict[str, Any], context: dict[str, Any]) -> bool:
 async def _load_act_context(conn: AsyncConnection, act_id: uuid.UUID) -> dict[str, Any]:
     act_row = (await conn.execute(select(procurement_acts).where(procurement_acts.c.id == act_id))).first()
     cpv_rows = (
-        await conn.execute(select(act_cpv_codes.c.cpv_code).where(act_cpv_codes.c.act_id == act_id))
+        await conn.execute(
+            select(act_cpv_codes.c.cpv_code, act_cpv_codes.c.is_primary).where(act_cpv_codes.c.act_id == act_id)
+        )
     ).all()
     location_rows = (
         await conn.execute(
@@ -306,6 +336,7 @@ async def _load_act_context(conn: AsyncConnection, act_id: uuid.UUID) -> dict[st
     )
     return {
         "cpv_codes": [row.cpv_code for row in cpv_rows],
+        "main_cpv_codes": [row.cpv_code for row in cpv_rows if row.is_primary],
         "nuts_codes": [row.nuts_code for row in location_rows if row.nuts_code],
         "location_names": list(dict.fromkeys(
             value

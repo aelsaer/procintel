@@ -47,6 +47,8 @@ _TENDER = sa.text(
     SELECT
         (SELECT ARRAY_AGG(DISTINCT code.cpv_code)
            FROM act JOIN act_cpv_codes code ON code.act_id = act.id) AS cpv_codes,
+        (SELECT ARRAY_AGG(DISTINCT code.cpv_code)
+           FROM act JOIN act_cpv_codes code ON code.act_id = act.id AND code.is_primary) AS main_cpv_codes,
         (SELECT ARRAY_AGG(DISTINCT place.nuts_code) FILTER (WHERE place.nuts_code IS NOT NULL)
            FROM act JOIN act_locations place ON place.act_id = act.id) AS nuts_codes,
         (SELECT ARRAY_REMOVE(ARRAY_AGG(DISTINCT COALESCE(
@@ -90,7 +92,8 @@ async def load_tender_facts(
         )
     tender = (await conn.execute(_TENDER, {"process_id": str(process_id)})).mappings().one()
     field_match, region_match = profile_fit(
-        profile, title=title, cpv_codes=tender["cpv_codes"] or (), nuts_codes=tender["nuts_codes"] or (),
+        profile, title=title, cpv_codes=tender["cpv_codes"] or (),
+        main_cpv_codes=tender["main_cpv_codes"] or (), nuts_codes=tender["nuts_codes"] or (),
         location_names=tender["location_names"] or (),
     )
     if profile is not None and profile["feedback"] == "RELEVANT":
