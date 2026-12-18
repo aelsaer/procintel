@@ -27,6 +27,14 @@ instead of switching databases.
 - Migrations 63-65 applied, marts rebuilt, api/web/job-worker/maintenance
   redeployed with the code on branch `bid-intelligence-dec-2026`. Old container
   file systems: `~/procintel-backups/containers-20261216/`.
+- Migration 69 (index on act type and date) was built on the live database
+  with `CREATE INDEX CONCURRENTLY` on 18 December, 7 s, and recorded in
+  `schema_migrations`; the file itself uses plain `CREATE INDEX IF NOT EXISTS`.
+  It serves the "coming up" list (`docs/architecture/coming-up.md`).
+- A sudden Windows restart on 18 December, 22:52, stopped everything. The
+  database recovered on its own; start Docker Desktop, then postgres,
+  opensearch and keycloak, then restart api, job-worker, platform-maintenance
+  and web, then the loaders and `procintel-relink`.
 - **Trigger switched off for the bulk load; must be switched on again:**
   `ALTER TABLE procurement_acts ENABLE TRIGGER trg_procurement_act_score_queue;`
   It queues a re-score of every workspace per inserted act, which serialises

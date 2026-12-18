@@ -544,3 +544,15 @@ test("API failures and empty results have actionable UI states", async ({ page }
   await page.getByRole("button", { name: "Έλεγχος" }).click();
   await expect(page.getByText("Δεν υπάρχει στα φορτωμένα δεδομένα")).toBeVisible();
 });
+
+test("home shows what may be signed again soon, with how often that happens", async ({ page }) => {
+  await page.goto("/");
+  const section = page.locator("section.coming-up");
+  await expect(section.getByRole("heading", { name: "Μπορεί να ξαναγίνουν τους επόμενους 3 μήνες" })).toBeVisible({ timeout: 60_000 });
+  const rows = section.locator(".home-opportunity-row");
+  await expect(rows.first().or(section.getByText("Καμία ετήσια σύμβαση"))).toBeVisible({ timeout: 60_000 });
+  if (await rows.count()) {
+    await expect(rows.first()).toContainText("Προηγούμενη σύμβαση");
+    await expect(section.locator(".coming-up-basis")).toContainText("ξαναϋπογράφηκε");
+  }
+});

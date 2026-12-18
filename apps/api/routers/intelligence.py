@@ -8,6 +8,8 @@ import datetime as dt
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
+from dataclasses import asdict
+from zoneinfo import ZoneInfo
 
 import sqlalchemy as sa
 import httpx
@@ -28,6 +30,7 @@ from packages.domain.tables import (
     procurement_acts,
 )
 
+from services.analytics.coming_up import coming_up_for_tenant
 from services.analytics.quality_gate import eligible_act_sql
 from services.analytics.risk_indicators import compute_risk_indicators
 from services.intelligence.tender_brief import links_for_display_identifier
@@ -1217,6 +1220,45 @@ async def supplier_intelligence(supplier_id: str, conn: AsyncConnection = Depend
             "funding_provider_participation",
         ],
     }
+
+
+class ComingUpResponse(BaseModel):
+    """A contract in the workspace's field signed about a year ago, which the
+    buyer may sign again soon, with the measured rate for such contracts."""
+
+    contract_act_id: str
+    process_id: str
+    title: str | None
+    buyer_id: str | None
+    buyer_name: str | None
+    supplier_name: str | None
+    supplier_count: int
+    amount: Decimal | None
+    signed_on: date
+    end_date: date | None
+    expected_from: date
+    expected_to: date
+    group: str
+    signed_again_pct: float
+    same_supplier_pct: float | None
+    before_pct: float
+    sample: int
+    announced_process_id: str | None
+
+
+@router.get("/coming-up", response_model=list[ComingUpResponse])
+async def coming_up(
+    horizon_days: int = Query(default=90, ge=7, le=180),
+    limit: int = Query(default=20, ge=1, le=100),
+    conn: AsyncConnection = Depends(get_tenant_scoped_conn),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> list[ComingUpResponse]:
+    """What is coming next in the workspace's field (docs/architecture/coming-up.md)."""
+    today = datetime.now(ZoneInfo("Europe/Athens")).date()
+    rows = await coming_up_for_tenant(
+        conn, tenant_id=tenant_uuid(user), today=today, horizon_days=horizon_days, limit=limit,
+    )
+    return [ComingUpResponse(**asdict(row)) for row in rows]
 
 
 @router.get("/renewals", response_model=list[dict[str, Any]])

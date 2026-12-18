@@ -1,0 +1,121 @@
+{
+  "anchors": {
+    "since": "2025-07-01",
+    "until": "2025-11-15"
+  },
+  "made_at": "2026-12-18",
+  "kinds": {
+    "SERVICES/MONTHS": {
+      "contracts": 7363,
+      "year_pct": 35.3,
+      "before_pct": 30.4,
+      "half_pct": 25.5,
+      "same_supplier_pct_of_year": 39.6
+    },
+    "SERVICES/SHORT": {
+      "contracts": 21376,
+      "year_pct": 44.3,
+      "before_pct": 36.8,
+      "half_pct": 31.3,
+      "same_supplier_pct_of_year": 38.1
+    },
+    "SERVICES/UNKNOWN": {
+      "contracts": 6340,
+      "year_pct": 50.1,
+      "before_pct": 44.5,
+      "half_pct": 39.1,
+      "same_supplier_pct_of_year": 41.1
+    },
+    "SERVICES/YEAR": {
+      "contracts": 7780,
+      "year_pct": 44.1,
+      "before_pct": 20.6,
+      "half_pct": 16.9,
+      "same_supplier_pct_of_year": 65.2
+    },
+    "STUDIES/MONTHS": {
+      "contracts": 255,
+      "year_pct": 32.9,
+      "before_pct": 29.8,
+      "half_pct": 29.8,
+      "same_supplier_pct_of_year": 14.3
+    },
+    "STUDIES/SHORT": {
+      "contracts": 570,
+      "year_pct": 43.0,
+      "before_pct": 40.5,
+      "half_pct": 38.8,
+      "same_supplier_pct_of_year": 10.2
+    },
+    "STUDIES/UNKNOWN": {
+      "contracts": 96,
+      "year_pct": 36.5,
+      "before_pct": 28.1,
+      "half_pct": 29.2,
+      "same_supplier_pct_of_year": 34.3
+    },
+    "STUDIES/YEAR": {
+      "contracts": 73,
+      "year_pct": 20.5,
+      "before_pct": 23.3,
+      "half_pct": 16.4,
+      "same_supplier_pct_of_year": 40.0
+    },
+    "SUPPLIES/MONTHS": {
+      "contracts": 5359,
+      "year_pct": 30.7,
+      "before_pct": 30.1,
+      "half_pct": 24.3,
+      "same_supplier_pct_of_year": 38.7
+    },
+    "SUPPLIES/SHORT": {
+      "contracts": 25020,
+      "year_pct": 49.2,
+      "before_pct": 46.6,
+      "half_pct": 42.3,
+      "same_supplier_pct_of_year": 47.5
+    },
+    "SUPPLIES/UNKNOWN": {
+      "contracts": 24509,
+      "year_pct": 81.9,
+      "before_pct": 81.3,
+      "half_pct": 80.5,
+      "same_supplier_pct_of_year": 68.6
+    },
+    "SUPPLIES/YEAR": {
+      "contracts": 6203,
+      "year_pct": 51.4,
+      "before_pct": 47.7,
+      "half_pct": 43.3,
+      "same_supplier_pct_of_year": 32.9
+    },
+    "WORKS/MONTHS": {
+      "contracts": 1134,
+      "year_pct": 36.9,
+      "before_pct": 35.8,
+      "half_pct": 30.7,
+      "same_supplier_pct_of_year": 18.9
+    },
+    "WORKS/SHORT": {
+      "contracts": 1654,
+      "year_pct": 38.0,
+      "before_pct": 37.3,
+      "half_pct": 33.4,
+      "same_supplier_pct_of_year": 11.8
+    },
+    "WORKS/UNKNOWN": {
+      "contracts": 928,
+      "year_pct": 40.3,
+      "before_pct": 36.2,
+      "half_pct": 34.6,
+      "same_supplier_pct_of_year": 16.0
+    },
+    "WORKS/YEAR": {
+      "contracts": 383,
+      "year_pct": 35.0,
+      "before_pct": 29.8,
+      "half_pct": 30.0,
+      "same_supplier_pct_of_year": 16.4
+    }
+  }
+}

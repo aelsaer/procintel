@@ -80,6 +80,7 @@ import {
   type RegionAnalyticsResponse,
   type RelevanceFeedbackResponse,
   type RenewalWatchResponse,
+  type ComingUpResponse,
   type RiskIndicatorResponse,
   type SearchResponse,
   type SearchResultItem,
@@ -690,6 +691,8 @@ function ProfileHome({
   overview,
   expandedArchive,
   opportunities,
+  comingUp,
+  comingUpLoading,
   onDescriptionChange,
   onProfileChange,
   onApply,
@@ -708,6 +711,8 @@ function ProfileHome({
   overview: MarketOverviewResponse | null;
   expandedArchive: boolean;
   opportunities: OpportunityIntelligenceResponse[];
+  comingUp: ComingUpResponse[];
+  comingUpLoading: boolean;
   onDescriptionChange: (value: string) => void;
   onProfileChange: (profile: BusinessProfile) => void;
   onApply: () => void;
@@ -1021,6 +1026,8 @@ function ProfileHome({
           {!opportunities.length && <EmptyState title="Δεν υπάρχουν ακόμα ταιριαστά σήματα" detail="Εφάρμοσε διαφορετικό CPV ή μεγαλύτερο χρονικό παράθυρο." />}
         </div>
       </section>
+
+      <ComingUpSection items={comingUp} loading={comingUpLoading} />
     </div>
   );
 }
@@ -1208,6 +1215,57 @@ function BuyerLeaderboard({ buyers, loading }: { buyers: TopBuyerResponse[]; loa
         );
       })}
     </div>
+  );
+}
+
+function ComingUpSection({ items, loading }: { items: ComingUpResponse[]; loading: boolean }) {
+  const basis = items[0];
+  return (
+    <section className="home-opportunities coming-up" aria-labelledby="coming-up-title">
+      <div className="section-heading compact-heading">
+        <div><span className="eyebrow">Τι έρχεται</span><h2 id="coming-up-title">Μπορεί να ξαναγίνουν τους επόμενους 3 μήνες</h2></div>
+      </div>
+      {loading && <LoadingState label="Αναζήτηση συμβάσεων που κλείνουν χρόνο" />}
+      {!loading && !items.length && (
+        <EmptyState
+          title="Καμία ετήσια σύμβαση στο αντικείμενό σας δεν κλείνει χρόνο τους επόμενους 3 μήνες"
+          detail="Εμφανίζονται μόνο ετήσιες συμβάσεις υπηρεσιών: μόνο σε αυτές η επέτειος προβλέπει πότε ξαναγίνεται η ανάθεση."
+        />
+      )}
+      {!loading && items.length > 0 && (
+        <>
+          <div className="home-opportunity-list">
+            {items.slice(0, 8).map((item) => (
+              <Link key={item.contract_act_id} className="home-opportunity-row" href={`/processes/${item.announced_process_id ?? item.process_id}`}>
+                <span className="home-opportunity-copy">
+                  <strong>{item.title ?? "Χωρίς τίτλο"}</strong>
+                  <small><Building2 size={13} /> {item.buyer_name ?? "Άγνωστος φορέας"}</small>
+                  <small>
+                    Προηγούμενη σύμβαση, {formatDate(item.signed_on)}: {item.supplier_name ?? "άγνωστος ανάδοχος"}
+                    {item.supplier_count > 1 ? " και άλλοι" : ""}
+                    {item.announced_process_id ? " · ο φορέας έχει ήδη προκηρύξει κάτι παρόμοιο" : ""}
+                  </small>
+                </span>
+                <span className="home-opportunity-meta">
+                  <strong>{formatCurrency(item.amount)}</strong>
+                  <small><Clock3 size={13} /> {formatDate(item.expected_from)} – {formatDate(item.expected_to)}</small>
+                </span>
+                <ChevronRight size={17} aria-hidden="true" />
+              </Link>
+            ))}
+          </div>
+          {basis && (
+            <p className="coming-up-basis">
+              Ετήσιες συμβάσεις υπηρεσιών στο αντικείμενο και την περιοχή σας που κλείνουν χρόνο από την υπογραφή τους.
+              Από {formatNumber(basis.sample)} τέτοιες συμβάσεις του 2025, το {Math.round(basis.signed_again_pct)}% ξαναϋπογράφηκε
+              με παρόμοιο ποσό μέσα σε έναν μήνα από την επέτειο (το {Math.round(basis.before_pct)}% τους δύο μήνες πριν)
+              {basis.same_supplier_pct !== null ? `, και το ${Math.round(basis.same_supplier_pct)}% από αυτές με τον ίδιο ανάδοχο` : ""}.
+              Δεν είναι βεβαιότητα: είναι η στιγμή να μιλήσετε με τον φορέα.
+            </p>
+          )}
+        </>
+      )}
+    </section>
   );
 }
 
@@ -1516,6 +1574,13 @@ export default function IntelligencePage() {
       retry: 1,
       enabled: activeView === "analytics" && analyticsMode === "market",
     },
+  });
+
+  const comingUpResults = useCustom<ComingUpResponse[]>({
+    url: "/v1/intelligence/coming-up",
+    method: "get",
+    config: { query: { limit: 20 } },
+    queryOptions: { retry: 1, enabled: activeView === "home" },
   });
 
   const renewalWatch = useCustom<RenewalWatchResponse[]>({
@@ -2016,6 +2081,8 @@ export default function IntelligencePage() {
             overview={overview}
             expandedArchive={expandedArchive}
             opportunities={opportunities}
+            comingUp={Array.isArray(comingUpResults.result.data) ? comingUpResults.result.data : []}
+            comingUpLoading={comingUpResults.query.isLoading}
             onDescriptionChange={changeCompanyDescription}
             onProfileChange={changeProfileDraft}
             onApply={() => setProfileConfirmationOpen(true)}

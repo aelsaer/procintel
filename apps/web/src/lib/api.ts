@@ -944,6 +944,28 @@ export interface RegionActivityResponse {
   location_labels: string[];
 }
 
+/** A contract in the workspace's field signed about a year ago that the buyer may sign again soon. */
+export interface ComingUpResponse {
+  contract_act_id: string;
+  process_id: string;
+  title: string | null;
+  buyer_id: string | null;
+  buyer_name: string | null;
+  supplier_name: string | null;
+  supplier_count: number;
+  amount: number | string | null;
+  signed_on: string;
+  end_date: string | null;
+  expected_from: string;
+  expected_to: string;
+  group: string;
+  signed_again_pct: number;
+  same_supplier_pct: number | null;
+  before_pct: number;
+  sample: number;
+  announced_process_id: string | null;
+}
+
 export interface RenewalWatchResponse {
   contract_act_id: string;
   process_id: string;

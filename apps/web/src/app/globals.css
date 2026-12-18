@@ -6479,6 +6479,18 @@ a.home-opportunity-row:hover {
   font-size: 0.82rem;
 }
 
+/* "What is coming next": no verdict column, and a line on how much to trust it. */
+.coming-up .home-opportunity-row {
+  grid-template-columns: minmax(0, 1fr) minmax(150px, auto) 1.4rem;
+}
+
+.coming-up-basis {
+  margin: 0.6rem 0.3rem 0;
+  color: #59655f;
+  font-size: 0.72rem;
+  line-height: 1.45;
+}
+
 .view-stack {
   gap: 0.85rem;
 }
@@ -6983,6 +6995,10 @@ a.home-opportunity-row:hover {
   }
 
   .home-opportunity-row {
+    grid-template-columns: minmax(0, 1fr) 1.3rem;
+  }
+
+  .coming-up .home-opportunity-row {
     grid-template-columns: minmax(0, 1fr) 1.3rem;
   }
 
