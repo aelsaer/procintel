@@ -55,6 +55,7 @@ _TENDER = sa.text(
         (SELECT MAX(act.submission_deadline) FROM act
           WHERE act.act_type IN ('REQUEST', 'APPROVED_REQUEST', 'NOTICE')) AS last_deadline,
         EXISTS (SELECT 1 FROM completed) AS awarded,
+        EXISTS (SELECT 1 FROM act WHERE act.act_type IN ('NOTICE', 'TED_NOTICE')) AS announced,
         (SELECT MIN(completed.happened_on) FROM completed
           WHERE completed.act_type IN ('AWARD', 'CONTRACT')) AS awarded_on,
         (SELECT ARRAY_AGG(DISTINCT winner.canonical_name)
@@ -100,6 +101,7 @@ async def load_tender_facts(
         deadline=deadline,
         last_deadline=tender["last_deadline"],
         cancelled=bool(tender["cancelled"]),
+        announced=bool(tender["announced"]),
         awarded=bool(tender["awarded"]),
         awarded_to=winners[0] if len(winners) == 1 else (f"{winners[0]} και άλλες" if winners else None),
         awarded_on=tender["awarded_on"],

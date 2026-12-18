@@ -26,6 +26,7 @@ The first rule that applies decides. `decided_by` names it.
 | Consider | the latest notice says the deadline passed but another current notice is still open |
 | Consider | too little to compare with: `NO_HISTORY`, certainty low |
 | **Skip** | newcomers win fewer than 8% of tenders that looked like this one. `SAME_WINNER` when the buyer gave something comparable to one company alone three or more times in a row (it is named), otherwise `CLOSED_TO_NEWCOMERS` |
+| Consider | only the buyer's request for funds is published, no call for bids yet (`NOT_ANNOUNCED`) |
 | Consider | newcomers win 8–20% |
 | Consider | fewer than 5 days left; another missing requirement; a profile without CPV codes or keywords |
 | Go with partner | above the profile's maximum amount; a missing financial, technical or certificate requirement (Law 4412/2016, art. 78); outside the profile's regions |

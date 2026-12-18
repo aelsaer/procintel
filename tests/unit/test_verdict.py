@@ -151,6 +151,15 @@ def test_little_time_left() -> None:
     assert decide(facts(deadline=NOW + timedelta(days=5)), signals("OPEN")).verdict == "GO"
 
 
+def test_a_request_for_funds_is_not_a_call_for_bids_yet() -> None:
+    early = decide(facts(announced=False, deadline=None), signals("OPEN"))
+    assert (early.verdict, early.decided_by) == ("CONSIDER", "NOT_ANNOUNCED")
+    assert "Δεν έχει προκηρυχθεί ακόμη" in early.headline and "περίπου τους μισούς" in early.headline
+    # Where newcomers never win, it is not worth watching either.
+    assert decide(facts(announced=False, deadline=None), signals("LOCKED")).verdict == "SKIP"
+    assert decide(facts(announced=True), signals("OPEN")).verdict == "GO"
+
+
 def test_dates_are_shown_as_people_in_greece_read_them() -> None:
     assert greek_day(datetime(2026, 12, 30, 22, 0, tzinfo=timezone.utc)) == "30/12/2026"  # midnight ends the 30th
     assert greek_day(datetime(2026, 12, 30, 23, 30, tzinfo=timezone.utc)) == "31/12/2026"

@@ -73,6 +73,7 @@ class TenderFacts:
     deadline: datetime | None = None       # stated by the latest notice
     last_deadline: datetime | None = None  # the latest one any of its notices states
     cancelled: bool = False
+    announced: bool | None = None          # False: only the buyer's request for funds so far, no call for bids
     awarded: bool = False
     awarded_to: str | None = None
     awarded_on: date | None = None
@@ -391,6 +392,11 @@ def decide(
     certainty = LOW if signals.history_months < limits.solid_history_months else (
         MEDIUM if unread or not solid else HIGH
     )
+    if facts.announced is False:
+        return verdict(
+            CONSIDER, f"Δεν έχει προκηρυχθεί ακόμη: είναι αίτημα του φορέα για τη δαπάνη. Παρακολουθήστε το για "
+            f"την προκήρυξη· {chance}.", "NOT_ANNOUNCED", certainty,
+        )
     if winnability == CONTESTED:
         why = f" {same_again}." if same_again else ""
         return verdict(
