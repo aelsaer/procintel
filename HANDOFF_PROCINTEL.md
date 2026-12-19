@@ -163,6 +163,18 @@ Found on the way, to fix:
   - All 12 workspaces re-scored on 19 December, 09:00-09:43: 268 of 491 stored
     verdicts are now `LIKELY_DIRECT_AWARD` (169 Go, 99 Consider), most of them
     requests that used to read "not announced yet".
+- 19 December, the user's own company and AI key:
+  - The main workspace's profile is now ITML (ΑΦΜ 800497651, ΓΕΜΗ
+    125746003000, looked up and stored the same day): CPV families 72 and 48,
+    no region, no keywords. The weed-clearing test profile it replaced is saved
+    in `~/procintel-reviews/profile-before-itml-2026-12-19.json`.
+  - The API reads `PROCINTEL_LLM_ENDPOINT`, `PROCINTEL_LLM_MODEL` and
+    `PROCINTEL_LLM_API_KEY` from `infra/docker/.env` (the workbench's OpenAI
+    key; never commit it). Model `gpt-5.4-mini`: the workbench's `gpt-5-nano`
+    is retired and returns 404. Only document questions (`/ask`) use it so far.
+  - In IT, about half of the direct-award rows are renewals, support or
+    licences of a named product, which likely go to its current vendor; one
+    was a call-off under a framework agreement. Not filtered yet: measure first.
 
 ## Competitor web and media intelligence — 16 December
 
