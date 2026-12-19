@@ -1,0 +1,400 @@
+"""Can the company bid? Read a tender's participation terms with the AI model
+and compare them with what is known about the company.
+
+The model sees only the pages most likely to hold the terms (selection
+criteria, guarantees, deadline, lots), picked by plain word matching. It must
+quote, word for word, the page each term comes from; a quote that cannot be
+found on that page marks the term as unverified, so nobody relies on it
+without looking. The comparison uses only the facts given about the company
+(its ΓΕΜΗ record and the public contracts in the data, never its people);
+anything else is left for the owner to confirm. The model never decides
+alone whether the company can bid: it reads, the owner confirms.
+
+Exclusion grounds (criminal record, tax and social security, insolvency) are
+the same in every tender and are left out.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import uuid
+from dataclasses import asdict, dataclass, field
+from datetime import date
+from typing import Any
+
+import httpx
+import sqlalchemy as sa
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from services.analytics.quality_gate import eligible_act_sql
+from services.analytics.repeat_purchase import plain
+
+from .llm import LlmConfig, generate_structured
+
+# About 30 thousand tokens of Greek text: enough for the whole selection
+# section (§2.2.4-2.2.8) of a 150-page notice in the trial.
+PAGE_BUDGET_CHARS = 80_000
+# The first pages hold the summary table: deadline, budget, lots.
+FIRST_PAGES = 2
+MAX_OUTPUT_TOKENS = 16_000
+
+# Words that mark the pages with participation terms, and how much each counts.
+_TERMS: tuple[tuple[str, int], ...] = (
+    ("ΚΡΙΤΗΡΙΑ ΠΟΙΟΤΙΚΗΣ ΕΠΙΛΟΓΗΣ", 6), ("ΚΡΙΤΗΡΙΑ ΕΠΙΛΟΓΗΣ", 5), ("ΚΑΤΑΛΛΗΛΟΤΗΤΑ ΓΙΑ ΤΗΝ ΑΣΚΗΣΗ", 5),
+    ("ΧΡΗΜΑΤΟΟΙΚΟΝΟΜΙΚΗ ΕΠΑΡΚΕΙΑ", 5), ("ΤΕΧΝΙΚΗ ΚΑΙ ΕΠΑΓΓΕΛΜΑΤΙΚΗ ΙΚΑΝΟΤΗΤΑ", 5),
+    ("ΚΥΚΛΟ ΕΡΓΑΣΙΩΝ", 4), ("ΚΥΚΛΟΣ ΕΡΓΑΣΙΩΝ", 4), ("ΠΑΡΟΜΟΙ", 3), ("ΠΡΟΤΥΠΑ ΔΙΑΣΦΑΛΙΣΗΣ ΠΟΙΟΤΗΤΑΣ", 4),
+    ("ISO", 3), ("ΕΓΓΥΗΣΗ ΣΥΜΜΕΤΟΧΗΣ", 4), ("ΕΓΓΥΗΤΙΚΗ ΕΠΙΣΤΟΛΗ ΣΥΜΜΕΤΟΧΗΣ", 4), ("ΚΑΛΗΣ ΕΚΤΕΛΕΣΗΣ", 2),
+    ("ΣΤΗΡΙΞΗ ΣΤΗΝ ΙΚΑΝΟΤΗΤΑ", 3), ("ΕΝΩΣΕΙΣ ΟΙΚΟΝΟΜΙΚΩΝ ΦΟΡΕΩΝ", 2), ("ΕΠΑΓΓΕΛΜΑΤΙΚΟ ΜΗΤΡΩΟ", 3),
+    ("ΕΠΑΓΓΕΛΜΑΤΙΚΩΝ Η ΕΜΠΟΡΙΚΩΝ ΜΗΤΡΩΩΝ", 3), ("ΟΜΑΔΑ ΕΡΓΟΥ", 3), ("ΑΣΦΑΛΙΣΗ ΕΠΑΓΓΕΛΜΑΤΙΚΗΣ", 2),
+    ("ΚΑΤΑΛΗΚΤΙΚΗ ΗΜΕΡΟΜΗΝΙΑ", 2), ("ΚΡΙΤΗΡΙΟ ΑΝΑΘΕΣΗΣ", 2), ("ΑΠΟΔΕΙΚΤΙΚΑ ΜΕΣΑ", 2), ("ΕΜΠΕΙΡΙΑ", 1),
+)
+
+# What the company facts can rule out: its registry record (status, ΚΑΔ, years).
+# They hold no turnover, certificates, staff or private work, and only recent
+# public contracts, so a missing project is unknown, never a failed term.
+CAN_BE_NOT_MET = frozenset({"REGISTRATION"})
+
+KINDS = ("REGISTRATION", "TURNOVER", "EXPERIENCE", "CERTIFICATE", "STAFF", "GUARANTEE", "INSURANCE", "OTHER")
+# The checklist's requirement types (and so what a partner can cover in the verdict).
+REQUIREMENT_TYPE = {
+    "REGISTRATION": "ELIGIBILITY", "TURNOVER": "FINANCIAL", "INSURANCE": "FINANCIAL", "GUARANTEE": "FINANCIAL",
+    "EXPERIENCE": "TECHNICAL", "STAFF": "TECHNICAL", "CERTIFICATE": "CERTIFICATE", "OTHER": "ELIGIBILITY",
+}
+
+SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["deadline", "award_criterion", "lots", "joint_bids", "requirements"],
+    "properties": {
+        "deadline": {"type": ["string", "null"]},
+        "award_criterion": {"type": ["string", "null"]},
+        "lots": {"type": ["string", "null"]},
+        "joint_bids": {"type": ["string", "null"]},
+        "requirements": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["kind", "requirement", "threshold", "source", "quote", "company_status", "company_reason"],
+                "properties": {
+                    "kind": {"type": "string", "enum": list(KINDS)},
+                    "requirement": {"type": "string"},
+                    "threshold": {"type": ["string", "null"]},
+                    "source": {"type": "integer"},
+                    "quote": {"type": "string"},
+                    "company_status": {"type": "string", "enum": ["MET", "NOT_MET", "UNKNOWN"]},
+                    "company_reason": {"type": "string"},
+                },
+            },
+        },
+    },
+}
+
+INSTRUCTIONS = """\
+Διαβάζεις αποσπάσματα από τα έγγραφα ενός ελληνικού δημόσιου διαγωνισμού για λογαριασμό μιας μικρομεσαίας εταιρείας.
+
+Βρες τους όρους που πρέπει να πληροί όποιος υποβάλει προσφορά:
+- εγγραφή σε επαγγελματικό ή εμπορικό μητρώο (REGISTRATION)
+- κύκλος εργασιών ή άλλα οικονομικά όρια (TURNOVER), ασφάλιση επαγγελματικής ευθύνης (INSURANCE)
+- παρόμοια έργα ή εμπειρία, με πλήθος, αξία και περίοδο (EXPERIENCE)
+- προσωπικό ή ομάδα έργου, με ρόλους και χρόνια εμπειρίας (STAFF)
+- πιστοποιήσεις, π.χ. ISO (CERTIFICATE)
+- εγγύηση συμμετοχής ή καλής εκτέλεσης, με ποσό ή ποσοστό (GUARANTEE)
+- άλλο υποχρεωτικό όρο συμμετοχής (OTHER)
+
+Παράλειψε τους λόγους αποκλεισμού που ισχύουν σε κάθε διαγωνισμό (ποινικό μητρώο, φορολογική και ασφαλιστική ενημερότητα, πτώχευση, σύγκρουση συμφερόντων), τις τεχνικές προδιαγραφές του αντικειμένου και τους τυπικούς όρους υποβολής (γλώσσα, ηλεκτρονική υπογραφή, ισχύς προσφοράς, τρόπος υποβολής, τιμολόγηση). Το αν επιτρέπονται ενώσεις ή στήριξη σε τρίτους γράφεται στο joint_bids, όχι στους όρους.
+
+Μία γραμμή για κάθε πιστοποίηση και για κάθε κριτήριο εμπειρίας. Την ομάδα έργου γράψε σε μία γραμμή STAFF που απαριθμεί τους ρόλους με τα ελάχιστα έτη εμπειρίας.
+
+Για κάθε όρο:
+- requirement: ο όρος σε μία απλή πρόταση· αν ισχύει μόνο για ένα τμήμα, γράψε ποιο.
+- threshold: το όριο με αριθμούς, αν υπάρχει (π.χ. «μέσος ετήσιος κύκλος εργασιών 2022–2024 ≥ 300.000 €»), αλλιώς null.
+- source: ο αριθμός Σ του αποσπάσματος όπου γράφεται.
+- quote: μία συνεχόμενη φράση έως 200 χαρακτήρες, αντιγραμμένη αυτούσια από εκείνο το απόσπασμα, χωρίς αποσιωπητικά.
+- company_status: σύγκρινε με τα στοιχεία της εταιρείας. MET μόνο αν τα στοιχεία το αποδεικνύουν· NOT_MET μόνο αν τα στοιχεία το αποκλείουν· σε κάθε άλλη περίπτωση UNKNOWN. Οι συμβάσεις της εταιρείας που σου δίνονται είναι μόνο οι πρόσφατες δημόσιες· αν λείπει ένα έργο από αυτές, η κατάσταση είναι UNKNOWN.
+- company_reason: μία πρόταση με το στοιχείο της εταιρείας που χρησιμοποίησες, ή τι πρέπει να επιβεβαιώσει ο ιδιοκτήτης.
+
+Γράψε μόνο όρους που υπάρχουν στα αποσπάσματα. Μην επινοείς όρια ή αριθμούς.
+deadline (ημερομηνία και ώρα λήξης προσφορών), award_criterion, lots (τμήματα), joint_bids (αν επιτρέπονται ενώσεις ή στήριξη σε ικανότητες τρίτων): από τα αποσπάσματα, αλλιώς null.
+Γράψε στα ελληνικά."""
+
+
+@dataclass(frozen=True)
+class Page:
+    document_id: str
+    page_number: int
+    text: str
+    document_title: str | None = None
+
+
+@dataclass
+class ReadRequirement:
+    kind: str
+    requirement: str
+    threshold: str | None
+    document_id: str | None
+    page_number: int | None
+    quote: str
+    quote_found: str  # EXACT, CLOSE or MISSING
+    company_status: str
+    company_reason: str
+
+    @property
+    def requirement_type(self) -> str:
+        return REQUIREMENT_TYPE.get(self.kind, "ELIGIBILITY")
+
+
+@dataclass
+class ReadResult:
+    process_id: str
+    status: str  # READ, NO_DOCUMENTS, NO_MODEL
+    pages_total: int = 0
+    pages_read: int = 0
+    deadline: str | None = None
+    award_criterion: str | None = None
+    lots: str | None = None
+    joint_bids: str | None = None
+    requirements: list[ReadRequirement] = field(default_factory=list)
+    input_tokens: int = 0
+    output_tokens: int = 0
+    model: str | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+# A contents line: a heading, dot leaders, a page number.
+_CONTENTS_LINE = re.compile(r"(?:\.{5,}|…{2,}|(?:\. ){4,})\s*\d{1,3}\s*$", re.M)
+# The end of a page, where a term may run on to the next page.
+PAGE_TAIL_CHARS = 800
+
+
+def is_contents_page(text: str) -> bool:
+    """A table of contents lists every heading, so it would outscore the
+    pages it points to while holding none of the terms."""
+    return len(_CONTENTS_LINE.findall(text)) >= 5
+
+
+def page_score(text: str) -> int:
+    if is_contents_page(text):
+        return 0
+    upper = plain(text)
+    return sum(weight * upper.count(term) for term, weight in _TERMS)
+
+
+def select_pages(pages: list[Page], budget: int = PAGE_BUDGET_CHARS) -> list[Page]:
+    """The first pages of each document and the pages that score highest, in
+    reading order, within the budget. The page after a chosen page comes too
+    when it scores itself or when a term sits at the end of the chosen page
+    (terms run across pages)."""
+    order = {(page.document_id, page.page_number): index for index, page in enumerate(pages)}
+    chosen: list[int] = []
+    used = 0
+
+    def take(index: int) -> None:
+        nonlocal used
+        if index in chosen or index >= len(pages):
+            return
+        size = len(pages[index].text)
+        if used + size > budget and chosen:
+            return
+        chosen.append(index)
+        used += size
+
+    for page in pages:
+        if page.page_number <= FIRST_PAGES:
+            take(order[(page.document_id, page.page_number)])
+    scored = sorted(
+        ((page_score(page.text), index) for index, page in enumerate(pages)), key=lambda item: (-item[0], item[1]),
+    )
+    for score, index in scored:
+        if score <= 0 or used >= budget:
+            break
+        take(index)
+        following = index + 1
+        if (
+            following < len(pages)
+            and pages[following].document_id == pages[index].document_id
+            and (page_score(pages[following].text) > 0 or page_score(pages[index].text[-PAGE_TAIL_CHARS:]) > 0)
+        ):
+            take(following)
+    return [pages[index] for index in sorted(chosen)]
+
+
+_NON_WORD = re.compile(r"[^0-9A-ZΑ-Ω]+")
+
+
+def _flat(text: str) -> str:
+    return _NON_WORD.sub(" ", plain(text)).strip()
+
+
+_ELLIPSIS = re.compile(r"\.{3,}|…")
+
+
+def quote_found(quote: str, page_text: str) -> str:
+    """EXACT when the quote is on the page (ignoring accents, case, punctuation
+    and line breaks), or when every piece of a quote shortened with "..." is;
+    CLOSE when 80% of its words are; MISSING otherwise."""
+    flat_quote, flat_page = _flat(quote), _flat(page_text)
+    if not flat_quote:
+        return "MISSING"
+    if flat_quote in flat_page:
+        return "EXACT"
+    pieces = [_flat(piece) for piece in _ELLIPSIS.split(quote)]
+    pieces = [piece for piece in pieces if piece]
+    if len(pieces) > 1 and all(piece in flat_page for piece in pieces):
+        return "EXACT"
+    words = [word for word in flat_quote.split() if len(word) >= 3]
+    page_words = set(flat_page.split())
+    if words and sum(word in page_words for word in words) / len(words) >= 0.8:
+        return "CLOSE"
+    return "MISSING"
+
+
+# --- what is known about the company ----------------------------------------
+
+_REGISTRY = sa.text(
+    """
+    SELECT official_name, trade_name, legal_form, company_status, gemi_registration_date, city, kad_details
+    FROM entity_company_snapshots
+    WHERE entity_id = ANY(CAST(:own_ids AS UUID[])) AND is_current
+    ORDER BY observed_at DESC LIMIT 1
+    """
+)
+
+_CONTRACTS = sa.text(
+    f"""
+    SELECT DISTINCT ON (a.process_id) a.process_id, a.act_type, a.submission_date AS signed_on, a.title,
+           COALESCE(a.amount_net, a.amount_gross) AS amount, buyer.canonical_name AS buyer_name, a.procedure_type
+    FROM act_parties party
+    JOIN procurement_acts a ON a.id = party.act_id
+    JOIN procurement_processes process ON process.id = a.process_id
+    LEFT JOIN entities buyer ON buyer.id = process.buyer_entity_id
+    WHERE party.entity_id = ANY(CAST(:own_ids AS UUID[])) AND party.party_role IN ('SUPPLIER', 'CONTRACTOR')
+      AND a.act_type IN ('AWARD', 'CONTRACT') AND {eligible_act_sql("a")}
+    ORDER BY a.process_id, (a.act_type = 'CONTRACT') DESC, a.submission_date DESC
+    """
+)
+
+
+def _euros(value: Any) -> str:
+    return f"{float(value):,.0f}".replace(",", ".") + " €"
+
+
+async def company_facts(conn: AsyncConnection, own_ids: list[str], *, today: date) -> str:
+    """A short, people-free fact sheet: registry record and public contracts."""
+    if not own_ids:
+        return "Δεν έχει δηλωθεί η εταιρεία· όλοι οι όροι είναι UNKNOWN."
+    lines: list[str] = []
+    registry = (await conn.execute(_REGISTRY, {"own_ids": own_ids})).mappings().first()
+    if registry is not None:
+        name = registry["trade_name"] or registry["official_name"]
+        since = registry["gemi_registration_date"]
+        years = f", {today.year - since.year - ((today.month, today.day) < (since.month, since.day))} έτη" if since else ""
+        lines.append(
+            f"Εταιρεία: {name} ({registry['legal_form'] or 'νομική μορφή άγνωστη'}), κατάσταση ΓΕΜΗ: "
+            f"{registry['company_status'] or 'άγνωστη'}, εγγεγραμμένη στο ΓΕΜΗ από {since or 'άγνωστη ημερομηνία'}{years}, "
+            f"έδρα {registry['city'] or 'άγνωστη'}."
+        )
+        activities = [
+            f"{item.get('code')} {item.get('description')}" + (" (κύρια)" if item.get("type") == "Κύρια" else "")
+            for item in (registry["kad_details"] or []) if not item.get("valid_to")
+        ]
+        if activities:
+            lines.append("Δραστηριότητες (ΚΑΔ): " + "; ".join(activities) + ".")
+    contracts = (await conn.execute(_CONTRACTS, {"own_ids": own_ids})).mappings().all()
+    if contracts:
+        lines.append("Δημόσιες συμβάσεις και αναθέσεις στα δεδομένα (από 07/2025):")
+        for row in sorted(contracts, key=lambda item: item["signed_on"] or date.min, reverse=True)[:20]:
+            amount = _euros(row["amount"]) + " χωρίς ΦΠΑ" if row["amount"] else "ποσό άγνωστο"
+            lines.append(
+                f"- {row['signed_on']:%d/%m/%Y}, {row['buyer_name'] or 'άγνωστος φορέας'}: «{row['title']}», {amount}, "
+                f"{row['procedure_type'] or 'διαδικασία άγνωστη'}."
+            )
+    else:
+        lines.append("Καμία δημόσια σύμβαση στα δεδομένα από 07/2025.")
+    lines.append(
+        "Δεν είναι γνωστά: κύκλος εργασιών, πιστοποιήσεις (ISO κ.λπ.), προσωπικό, ασφάλιση, συμβάσεις με ιδιώτες "
+        "ή πριν από 07/2025."
+    )
+    return "\n".join(lines)
+
+
+# --- reading -----------------------------------------------------------------
+
+_PAGES = sa.text(
+    """
+    SELECT DISTINCT page.document_id, page.page_number, page.text, document.title AS document_title
+    FROM procurement_acts a
+    JOIN document_act_links link ON link.act_id = a.id
+    JOIN documents document ON document.id = link.document_id
+    JOIN document_pages page ON page.document_id = document.id
+    WHERE a.process_id = CAST(:process_id AS UUID) AND a.is_current AND length(page.text) > 20
+    ORDER BY page.document_id, page.page_number
+    """
+)
+
+
+async def load_pages(conn: AsyncConnection, process_id: uuid.UUID) -> list[Page]:
+    rows = (await conn.execute(_PAGES, {"process_id": str(process_id)})).mappings().all()
+    return [Page(str(row["document_id"]), int(row["page_number"]), row["text"], row["document_title"]) for row in rows]
+
+
+def _input_text(title: str | None, facts: str, pages: list[Page]) -> str:
+    excerpts = "\n\n".join(
+        f"[Σ{index}] έγγραφο «{page.document_title or 'χωρίς τίτλο'}», σελίδα {page.page_number}\n{page.text.strip()}"
+        for index, page in enumerate(pages, start=1)
+    )
+    return f"Διαγωνισμός: {title or 'χωρίς τίτλο'}\n\nΣτοιχεία της εταιρείας:\n{facts}\n\nΑποσπάσματα:\n\n{excerpts}"
+
+
+async def read_requirements(
+    conn: AsyncConnection, http_client: httpx.AsyncClient, *, process_id: uuid.UUID, title: str | None,
+    own_ids: list[str], today: date, config: LlmConfig | None = None, reasoning_effort: str | None = "low",
+) -> ReadResult:
+    pages = await load_pages(conn, process_id)
+    result = ReadResult(process_id=str(process_id), status="NO_DOCUMENTS", pages_total=len(pages))
+    if not pages:
+        return result
+    chosen = select_pages(pages)
+    result.pages_read = len(chosen)
+    facts = await company_facts(conn, own_ids, today=today)
+    answer = await generate_structured(
+        http_client, instructions=INSTRUCTIONS, input_text=_input_text(title, facts, chosen),
+        schema_name="tender_requirements", schema=SCHEMA, config=config, max_output_tokens=MAX_OUTPUT_TOKENS,
+        reasoning_effort=reasoning_effort,
+    )
+    if answer is None:
+        result.status = "NO_MODEL"
+        return result
+    data = json.loads(answer.text)
+    result.status = "READ"
+    result.input_tokens, result.output_tokens, result.model = answer.input_tokens, answer.output_tokens, answer.model
+    for key in ("deadline", "award_criterion", "lots", "joint_bids"):
+        setattr(result, key, data.get(key))
+    for item in data.get("requirements") or []:
+        source = item.get("source")
+        index = source - 1 if isinstance(source, int) and 1 <= source <= len(chosen) else None
+        page = chosen[index] if index is not None else None
+        status = item["company_status"]
+        if status == "NOT_MET" and item["kind"] not in CAN_BE_NOT_MET:
+            status = "UNKNOWN"
+        result.requirements.append(ReadRequirement(
+            kind=item["kind"], requirement=item["requirement"], threshold=item.get("threshold"),
+            document_id=page.document_id if page else None, page_number=page.page_number if page else None,
+            quote=item["quote"],
+            quote_found=quote_found(item["quote"], _with_next_page(chosen, index)) if index is not None else "MISSING",
+            company_status=status, company_reason=item["company_reason"],
+        ))
+    return result
+
+
+def _with_next_page(chosen: list[Page], index: int) -> str:
+    """The cited page and, when it was read too, the page after it: a quote
+    may run over the page break."""
+    page = chosen[index]
+    following = chosen[index + 1] if index + 1 < len(chosen) else None
+    if following and following.document_id == page.document_id and following.page_number == page.page_number + 1:
+        return f"{page.text}\n{following.text}"
+    return page.text
