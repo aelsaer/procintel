@@ -174,7 +174,31 @@ Found on the way, to fix:
     is retired and returns 404. Only document questions (`/ask`) use it so far.
   - In IT, about half of the direct-award rows are renewals, support or
     licences of a named product, which likely go to its current vendor; one
-    was a call-off under a framework agreement. Not filtered yet: measure first.
+    was a call-off under a framework agreement. Measured and built the same
+    evening (next item).
+- 19 December, evening, not committed yet (branch `bid-intelligence-dec-2026`):
+  - Repeat purchases (`services/analytics/repeat_purchase.py`,
+    `docs/architecture/direct-award.md`, `docs/architecture/verdict.md`): a
+    buyer buying again what it bought within 400 days (similar title) keeps
+    its supplier: a newcomer wins 13% of repeats against 37% of other awards
+    (CPV 72: 11% against 44%). Verdict rules `CURRENT_SUPPLIER`,
+    `YOUR_REPEAT`, `FRAMEWORK_CALL_OFF`, `YOUR_BUYER`, `KNOWN_TO_BUYER`.
+    Direct-award list: call-offs hidden, repeats last, the company's own
+    awards marked "εσάς". Recalibrate with
+    `scripts/backtest_repeat_purchase.py --write` after the history load.
+  - Migration 71: `business_profiles.company_afm`, applied live. The main
+    workspace's ΑΦΜ 800497651 links it to the ITML entity. A save from the
+    web profile form still sends `classify: true` with empty keywords, which
+    adds the classifier's keywords: save ITML's profile from the form only
+    after fixing or accepting that.
+  - Deployed (api, job-worker, platform-maintenance, web) and all 12
+    workspaces queued for re-scoring; ITML's done at 18:16 with 31
+    `CURRENT_SUPPLIER` verdicts. ITML's direct-award list: 380 requests, 314
+    open first, 66 "probably the current supplier" after them.
+  - AI requirement reading, "Can I bid?" (`services/intelligence/requirement_reader.py`,
+    `docs/architecture/requirement-reading.md`): trial only, not in the API or
+    the web yet. 20 open IT tenders downloaded (30 ΚΗΜΔΗΣ notices, 2,383
+    pages); review sheet `~/procintel-reviews/requirements-trial-2026-12-19.csv`.
 
 ## Competitor web and media intelligence — 16 December
 
