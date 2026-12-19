@@ -35,6 +35,7 @@ from services.analytics.bid_signals import (
     procedure_category,
 )
 from services.analytics.odds import FULL_HISTORY_MONTHS, LOCKED_BELOW, LONG_STREAK, OPEN_FROM, in_words
+from services.intelligence.requirement_reader import to_confirm
 
 _ATHENS = ZoneInfo("Europe/Athens")
 
@@ -186,6 +187,11 @@ def _names(items: list[str], limit: int = 3) -> str:
     return f"{shown} και {len(items) - limit} ακόμη" if len(items) > limit else shown
 
 
+def _sentence(text: str) -> str:
+    """A full stop, unless the text already ends with a cut-off "…"."""
+    return text if text.endswith("…") else f"{text}."
+
+
 def _known(history: dict[str, Any]) -> str:
     """ "2 αναθέσεις, η τελευταία στις 30/11/2026" """
     count = int(history.get("awards") or 0)
@@ -327,6 +333,9 @@ def _can_i_bid(facts: TenderFacts) -> Answer:
     if gaps:
         notes.append(f"Δεν καλύπτετε: {_names(_titles(gaps))}.")
         tone = BAD
+    elif confirm := to_confirm(list(facts.requirements)):
+        notes.append(_sentence(f"Διαβάσαμε τους όρους της διακήρυξης. Επιβεβαιώστε ότι έχετε: {_names(confirm)}"))
+        tone = BAD if tone == BAD else WARN
     elif _unread(facts):
         notes.append("Οι απαιτήσεις της διακήρυξης δεν έχουν ελεγχθεί ακόμη.")
         tone = BAD if tone == BAD else (WARN if tone == WARN else NEUTRAL)
@@ -690,5 +699,9 @@ def decide(
             CONSIDER, f"Το προφίλ σας δεν λέει τι αναλαμβάνετε: συμπληρώστε κωδικούς CPV. {market}",
             "NO_PROFILE", LOW,
         )
-    check = " Πριν ξοδέψετε χρόνο, ελέγξτε τις απαιτήσεις της διακήρυξης." if unread else ""
+    confirm = to_confirm(list(facts.requirements))
+    if confirm:
+        check = " " + _sentence(f"Πριν ξοδέψετε χρόνο, επιβεβαιώστε ότι έχετε: {_names(confirm, 2)}")
+    else:
+        check = " Πριν ξοδέψετε χρόνο, ελέγξτε τις απαιτήσεις της διακήρυξης." if unread else ""
     return verdict(GO, f"Αξίζει να το δείτε σοβαρά: {chance}.{check}", "GOOD_ODDS", certainty)

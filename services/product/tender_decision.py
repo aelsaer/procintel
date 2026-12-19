@@ -22,6 +22,7 @@ from services.analytics.repeat_purchase import (
     load_earlier_contracts,
     repeat_odds,
 )
+from services.intelligence.requirement_reader import checklist_items
 
 from .verdict import TenderFacts, Verdict, decide, profile_fit
 
@@ -285,7 +286,8 @@ async def load_tender(conn: AsyncConnection, *, process_id: uuid.UUID, tenant_id
 async def load_requirements(
     conn: AsyncConnection, *, process_id: uuid.UUID, tenant_id: uuid.UUID,
 ) -> list[dict[str, Any]]:
-    """The workspace's checklist, or the unreviewed fields read from the documents."""
+    """The workspace's checklist; else the terms the AI model read in the
+    documents; else the unreviewed fields found by word matching."""
     requirement_rows = (
         await conn.execute(
             sa.text(
@@ -317,6 +319,20 @@ async def load_requirements(
         )
     ).mappings().all()
     if not requirement_rows:
+        reading = (
+            await conn.execute(
+                sa.text(
+                    """
+                    SELECT result FROM tender_requirement_readings
+                    WHERE tenant_id = CAST(:tenant_id AS UUID) AND process_id = CAST(:process_id AS UUID)
+                      AND status = 'READ' AND result IS NOT NULL
+                    """
+                ),
+                {"tenant_id": str(tenant_id), "process_id": str(process_id)},
+            )
+        ).scalar()
+        if reading:
+            return checklist_items(reading)
         requirement_rows = (
             await conn.execute(
                 sa.text(

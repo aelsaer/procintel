@@ -219,9 +219,16 @@ services:
       EXPORT_ROOT: /var/lib/procintel/exports
       KHMDHS_API_BASE_URL: ${KHMDHS_API_BASE_URL:-https://cerpp.eprocurement.gov.gr}
       DIAVGEIA_API_BASE_URL: ${DIAVGEIA_API_BASE_URL:-https://diavgeia.gov.gr/opendata}
+      # Reading tender terms ("Can I bid?"): downloads notices and asks the model.
+      DOCUMENT_STORE_ROOT: /var/lib/procintel/documents
+      PROCINTEL_LLM_ENDPOINT: ${PROCINTEL_LLM_ENDPOINT:-}
+      PROCINTEL_LLM_MODEL: ${PROCINTEL_LLM_MODEL:-}
+      PROCINTEL_LLM_API_KEY: ${PROCINTEL_LLM_API_KEY:-}
+      PROCINTEL_REQUIREMENT_READINGS_PER_DAY: ${PROCINTEL_REQUIREMENT_READINGS_PER_DAY:-40}
     volumes:
       - procintel_raw_data:/var/lib/procintel/raw
       - procintel_export_data:/var/lib/procintel/exports
+      - procintel_document_data:/var/lib/procintel/documents
 
   web:
     build:

@@ -1,6 +1,6 @@
 "use client";
 
-import { use, useState } from "react";
+import { use, useCallback, useState } from "react";
 import { useCustom, useOne } from "@refinedev/core";
 import Link from "next/link";
 import { CalendarClock, Download, ExternalLink, FileCheck2, Files, Landmark, MapPinned, Radar, ReceiptText, ShieldCheck, Trophy, Users, UsersRound } from "lucide-react";
@@ -25,6 +25,7 @@ import { ProcessDocumentTools } from "@/components/process-document-tools";
 import { DocumentIntelligence } from "@/components/document-intelligence";
 import { PublicationSources, TenderSummarySection } from "@/components/tender-publication";
 import { BidReportPanel } from "@/components/bid-report-panel";
+import { RequirementReadingSection } from "@/components/requirement-reading";
 import { TenderVerdictSection } from "@/components/tender-verdict";
 import { LotPrices } from "@/components/lot-prices";
 
@@ -181,6 +182,9 @@ export default function ProcessPage({ params }: { params: Promise<{ id: string }
   const { id } = use(params);
   const [activeTab, setActiveTab] = useState<"overview" | "documents" | "bid" | "buyer" | "competitors" | "similar" | "lifecycle" | "funding" | "notes">("overview");
   const [reportOpen, setReportOpen] = useState(false);
+  // Counts the times the AI reading finished while the page was open, so the verdict reloads.
+  const [termsRead, setTermsRead] = useState(0);
+  const markTermsRead = useCallback(() => setTermsRead((count) => count + 1), []);
 
   const processQuery = useOne<ProcessDetailResponse>({
     resource: "processes",
@@ -262,7 +266,8 @@ export default function ProcessPage({ params }: { params: Promise<{ id: string }
         </div>
       </PageHeader>
       {reportOpen && <BidReportPanel processId={id} onClose={() => setReportOpen(false)} />}
-      <TenderVerdictSection processId={id} />
+      <TenderVerdictSection processId={id} refreshKey={termsRead} />
+      <RequirementReadingSection processId={id} onRead={markTermsRead} />
 
       <div className="metric-grid">
         <MetricCard label="Εκτίμηση" value={formatAmount(process.estimated_value, process.currency)} icon={Landmark} />

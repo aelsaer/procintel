@@ -57,6 +57,7 @@ from .routers import (
     onboarding,
     processes,
     proposals,
+    requirement_readings,
     search,
     search_fulltext,
     signals,
@@ -335,6 +336,7 @@ app.include_router(competitors.process_router)
 app.include_router(decision_makers.router)
 app.include_router(frameworks.router)
 app.include_router(proposals.router)
+app.include_router(requirement_readings.router)
 app.include_router(commercial.router)
 app.include_router(crm.router)
 app.include_router(support.router)

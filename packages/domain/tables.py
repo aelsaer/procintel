@@ -1607,6 +1607,27 @@ tender_verdicts = sa.Table(
     sa.Column("computed_at", sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.func.now()),
 )
 
+tender_requirement_readings = sa.Table(
+    "tender_requirement_readings",
+    metadata,
+    sa.Column("tenant_id", UUID(as_uuid=True), sa.ForeignKey("tenants.id"), primary_key=True),
+    sa.Column("process_id", UUID(as_uuid=True), sa.ForeignKey("procurement_processes.id"), primary_key=True),
+    sa.Column("status", sa.Text, nullable=False, server_default="QUEUED"),
+    sa.Column("reason", sa.Text, nullable=False, server_default="OPENED"),
+    sa.Column("requested_at", sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.func.now()),
+    sa.Column("started_at", sa.TIMESTAMP(timezone=True)),
+    sa.Column("finished_at", sa.TIMESTAMP(timezone=True)),
+    sa.Column("attempts", sa.Integer, nullable=False, server_default="0"),
+    sa.Column("documents_key", sa.Text),
+    sa.Column("pages_total", sa.Integer, nullable=False, server_default="0"),
+    sa.Column("pages_read", sa.Integer, nullable=False, server_default="0"),
+    sa.Column("model", sa.Text),
+    sa.Column("input_tokens", sa.Integer, nullable=False, server_default="0"),
+    sa.Column("output_tokens", sa.Integer, nullable=False, server_default="0"),
+    sa.Column("result", JSONB),
+    sa.Column("error", sa.Text),
+)
+
 webhook_deliveries = sa.Table(
     "webhook_deliveries",
     metadata,

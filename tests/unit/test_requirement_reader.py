@@ -60,6 +60,16 @@ def test_the_page_after_comes_only_when_the_terms_run_on() -> None:
     assert [page.page_number for page in found] == [1, 2, 3, 6, 7]
 
 
+def test_the_certificates_the_company_entered_are_in_its_facts() -> None:
+    lines = requirement_reader._certificate_lines(
+        [{"title": "ISO 9001:2015", "certificate_type": "ISO", "expires_at": date(2027, 5, 1)},
+         {"title": "ISO 27001", "certificate_type": "ISO", "expires_at": date(2026, 1, 1)}],
+        date(2026, 12, 19),
+    )
+    assert lines == ["Πιστοποιήσεις που έχει καταχωρίσει η εταιρεία (σε ισχύ):",
+                     "- ISO 9001:2015 (ISO), λήγει 01/05/2027"]  # the expired one is left out
+
+
 def test_quotes_are_checked_against_their_page() -> None:
     assert quote_found("τουλάχιστον δύο (2) παρόμοιες συμβάσεις", TERMS_PAGE) == "EXACT"
     # Line breaks, accents and case do not matter.
@@ -77,13 +87,14 @@ async def test_the_answer_keeps_its_page_and_flags_quotes_that_are_not_there(mon
     async def fake_pages(conn, process_id):
         return read
 
-    async def fake_facts(conn, own_ids, *, today):
+    async def fake_facts(conn, own_ids, *, today, certificates=None):
         return "Εταιρεία: ΔΟΚΙΜΗ ΙΚΕ"
 
     monkeypatch.setattr(requirement_reader, "load_pages", fake_pages)
     monkeypatch.setattr(requirement_reader, "company_facts", fake_facts)
     answer = {
         "deadline": "15/01/2027 15:00", "award_criterion": None, "lots": None, "joint_bids": None,
+        "participation_guarantee": "2% της εκτιμώμενης αξίας", "turnover": None,
         "requirements": [
             {"kind": "EXPERIENCE", "requirement": "Δύο παρόμοιες συμβάσεις την τελευταία τριετία",
              "threshold": "2 συμβάσεις", "source": 2, "quote": "τουλάχιστον δύο (2) παρόμοιες συμβάσεις",
@@ -120,8 +131,11 @@ async def test_the_answer_keeps_its_page_and_flags_quotes_that_are_not_there(mon
     assert sent["store"] is False and sent["text"]["format"]["strict"] is True
     assert "[Σ2] έγγραφο «Διακήρυξη», σελίδα 2" in sent["input"] and "ΔΟΚΙΜΗ ΙΚΕ" in sent["input"]
     assert (result.status, result.deadline, result.input_tokens, result.output_tokens) == ("READ", "15/01/2027 15:00", 1200, 300)
+    assert (result.participation_guarantee, result.turnover) == ("2% της εκτιμώμενης αξίας", None)
+    assert result.documents_key == "d1:3"
     first, second, experience, registration, run_on = result.requirements
     assert (first.page_number, first.quote_found, first.requirement_type) == (2, "EXACT", "TECHNICAL")
+    assert first.document_title == "Διακήρυξη"
     assert (second.page_number, second.quote_found) == (None, "MISSING")  # no excerpt 7
     assert (experience.company_status, experience.company_reason) == ("UNKNOWN", "Δεν βρέθηκαν τέτοια έργα.")
     assert registration.company_status == "NOT_MET"
@@ -171,3 +185,36 @@ async def test_a_model_that_stays_busy_fails() -> None:
             assert error.response.status_code == 429
         else:
             raise AssertionError("expected the last 429 to be raised")
+
+
+def test_read_terms_become_short_checklist_titles() -> None:
+    from services.intelligence.requirement_reader import checklist_items, short_title, to_confirm
+
+    assert short_title({"kind": "CERTIFICATE", "requirement": "Να διαθέτει ISO/IEC 27001:2022 σε ισχύ.",
+                        "threshold": None}) == "ISO/IEC 27001:2022"
+    assert short_title({"kind": "TURNOVER", "requirement": "Κύκλος", "threshold": "≥ 1.000.000 €"}) == (
+        "Κύκλος εργασιών: ≥ 1.000.000 €")
+    long = short_title({"kind": "OTHER", "requirement": "λ" * 300, "threshold": None})
+    assert len(long) == 140 and long.endswith("…")
+    named = to_confirm([{"kind": "OTHER", "title": long, "status": "UNREVIEWED", "source": "AI_READING"}])
+    assert len(named[0]) == 90 and named[0].endswith("λ…")
+    words = to_confirm([{"kind": "OTHER", "status": "UNREVIEWED", "source": "AI_READING",
+                         "title": "Ο προσφέρων πρέπει να βεβαιώσει ότι είναι η αποκλειστική κατασκευάστρια/"
+                                  "δημιουργός και νόμιμη δικαιούχος του λογισμικού."}])
+    assert words == ["Ο προσφέρων πρέπει να βεβαιώσει ότι είναι η αποκλειστική κατασκευάστρια/δημιουργός και…"]
+    items = checklist_items({"requirements": [
+        {"kind": "STAFF", "requirement": "Ομάδα", "threshold": "PM 10 έτη", "company_status": "UNKNOWN",
+         "document_id": "d1", "page_number": 4, "quote": "Υπεύθυνος έργου"},
+        {"kind": "REGISTRATION", "requirement": "ΓΕΜΗ", "threshold": None, "company_status": "MET"},
+        {"kind": "EXPERIENCE", "requirement": "Δύο έργα", "threshold": "2 έργα", "company_status": "NOT_MET"},
+    ]})
+    assert [(item["requirement_type"], item["status"]) for item in items] == [
+        ("TECHNICAL", "UNREVIEWED"), ("ELIGIBILITY", "MET"), ("TECHNICAL", "UNREVIEWED")]
+    assert (items[0]["evidence_page"], items[0]["source_excerpt"]) == (4, "Υπεύθυνος έργου")
+    # Experience before the team; what is already met is not asked again.
+    assert to_confirm(items) == ["Εμπειρία: 2 έργα", "Ομάδα έργου: PM 10 έτη"]
+    # A named standard goes before a long certificate term read as a sentence.
+    certificates = [{"kind": "CERTIFICATE", "status": "UNREVIEWED", "source": "AI_READING", "title": title}
+                    for title in ("Πιστοποιημένη επαγγελματική μεθοδολογία για τη διασφάλιση της ποιότητας",
+                                  "ISO 9001:2015")]
+    assert to_confirm(certificates)[0] == "ISO 9001:2015"

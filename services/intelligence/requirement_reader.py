@@ -65,12 +65,16 @@ REQUIREMENT_TYPE = {
 SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["deadline", "award_criterion", "lots", "joint_bids", "requirements"],
+    "required": [
+        "deadline", "award_criterion", "lots", "joint_bids", "participation_guarantee", "turnover", "requirements",
+    ],
     "properties": {
         "deadline": {"type": ["string", "null"]},
         "award_criterion": {"type": ["string", "null"]},
         "lots": {"type": ["string", "null"]},
         "joint_bids": {"type": ["string", "null"]},
+        "participation_guarantee": {"type": ["string", "null"]},
+        "turnover": {"type": ["string", "null"]},
         "requirements": {
             "type": "array",
             "items": {
@@ -117,6 +121,7 @@ INSTRUCTIONS = """\
 
 Γράψε μόνο όρους που υπάρχουν στα αποσπάσματα. Μην επινοείς όρια ή αριθμούς.
 deadline (ημερομηνία και ώρα λήξης προσφορών), award_criterion, lots (τμήματα), joint_bids (αν επιτρέπονται ενώσεις ή στήριξη σε ικανότητες τρίτων): από τα αποσπάσματα, αλλιώς null.
+participation_guarantee: το ποσό ή το ποσοστό της εγγύησης συμμετοχής· turnover: ο ελάχιστος κύκλος εργασιών με τα έτη. Ψάξε τα πάντα στα αποσπάσματα· null μόνο αν δεν ζητούνται. Αν ζητούνται, γράψε τα και στους όρους.
 Γράψε στα ελληνικά."""
 
 
@@ -139,6 +144,7 @@ class ReadRequirement:
     quote_found: str  # EXACT, CLOSE or MISSING
     company_status: str
     company_reason: str
+    document_title: str | None = None
 
     @property
     def requirement_type(self) -> str:
@@ -149,12 +155,15 @@ class ReadRequirement:
 class ReadResult:
     process_id: str
     status: str  # READ, NO_DOCUMENTS, NO_MODEL
+    documents_key: str = ""
     pages_total: int = 0
     pages_read: int = 0
     deadline: str | None = None
     award_criterion: str | None = None
     lots: str | None = None
     joint_bids: str | None = None
+    participation_guarantee: str | None = None
+    turnover: str | None = None
     requirements: list[ReadRequirement] = field(default_factory=list)
     input_tokens: int = 0
     output_tokens: int = 0
@@ -282,10 +291,27 @@ def _euros(value: Any) -> str:
     return f"{float(value):,.0f}".replace(",", ".") + " €"
 
 
-async def company_facts(conn: AsyncConnection, own_ids: list[str], *, today: date) -> str:
-    """A short, people-free fact sheet: registry record and public contracts."""
+def _certificate_lines(certificates: list[dict[str, Any]], today: date) -> list[str]:
+    valid = [item for item in certificates if not item.get("expires_at") or item["expires_at"] >= today]
+    if not valid:
+        return []
+    return ["Πιστοποιήσεις που έχει καταχωρίσει η εταιρεία (σε ισχύ):"] + [
+        f"- {item['title']} ({item.get('certificate_type') or 'τύπος άγνωστος'})"
+        + (f", λήγει {item['expires_at']:%d/%m/%Y}" if item.get("expires_at") else "")
+        for item in valid
+    ]
+
+
+async def company_facts(
+    conn: AsyncConnection, own_ids: list[str], *, today: date, certificates: list[dict[str, Any]] | None = None,
+) -> str:
+    """A short, people-free fact sheet: registry record, public contracts and
+    the certificates the workspace has entered."""
+    certificate_lines = _certificate_lines(certificates or [], today)
     if not own_ids:
-        return "Δεν έχει δηλωθεί η εταιρεία· όλοι οι όροι είναι UNKNOWN."
+        return "\n".join(
+            ["Δεν έχει δηλωθεί η εταιρεία· όλοι οι όροι εκτός από τις πιστοποιήσεις είναι UNKNOWN."] + certificate_lines
+        )
     lines: list[str] = []
     registry = (await conn.execute(_REGISTRY, {"own_ids": own_ids})).mappings().first()
     if registry is not None:
@@ -314,10 +340,9 @@ async def company_facts(conn: AsyncConnection, own_ids: list[str], *, today: dat
             )
     else:
         lines.append("Καμία δημόσια σύμβαση στα δεδομένα από 07/2025.")
-    lines.append(
-        "Δεν είναι γνωστά: κύκλος εργασιών, πιστοποιήσεις (ISO κ.λπ.), προσωπικό, ασφάλιση, συμβάσεις με ιδιώτες "
-        "ή πριν από 07/2025."
-    )
+    lines.extend(certificate_lines)
+    unknown = "κύκλος εργασιών, " + ("άλλες πιστοποιήσεις, " if certificate_lines else "πιστοποιήσεις (ISO κ.λπ.), ")
+    lines.append(f"Δεν είναι γνωστά: {unknown}προσωπικό, ασφάλιση, συμβάσεις με ιδιώτες ή πριν από 07/2025.")
     return "\n".join(lines)
 
 
@@ -349,17 +374,29 @@ def _input_text(title: str | None, facts: str, pages: list[Page]) -> str:
     return f"Διαγωνισμός: {title or 'χωρίς τίτλο'}\n\nΣτοιχεία της εταιρείας:\n{facts}\n\nΑποσπάσματα:\n\n{excerpts}"
 
 
+def documents_key(pages: list[Page]) -> str:
+    """Which documents were there to read, and how many pages each had: a new
+    or re-extracted document changes it."""
+    counts: dict[str, int] = {}
+    for page in pages:
+        counts[page.document_id] = counts.get(page.document_id, 0) + 1
+    return ",".join(f"{document}:{count}" for document, count in sorted(counts.items()))
+
+
 async def read_requirements(
     conn: AsyncConnection, http_client: httpx.AsyncClient, *, process_id: uuid.UUID, title: str | None,
     own_ids: list[str], today: date, config: LlmConfig | None = None, reasoning_effort: str | None = "low",
+    certificates: list[dict[str, Any]] | None = None,
 ) -> ReadResult:
     pages = await load_pages(conn, process_id)
-    result = ReadResult(process_id=str(process_id), status="NO_DOCUMENTS", pages_total=len(pages))
+    result = ReadResult(
+        process_id=str(process_id), status="NO_DOCUMENTS", pages_total=len(pages), documents_key=documents_key(pages),
+    )
     if not pages:
         return result
     chosen = select_pages(pages)
     result.pages_read = len(chosen)
-    facts = await company_facts(conn, own_ids, today=today)
+    facts = await company_facts(conn, own_ids, today=today, certificates=certificates)
     answer = await generate_structured(
         http_client, instructions=INSTRUCTIONS, input_text=_input_text(title, facts, chosen),
         schema_name="tender_requirements", schema=SCHEMA, config=config, max_output_tokens=MAX_OUTPUT_TOKENS,
@@ -371,7 +408,7 @@ async def read_requirements(
     data = json.loads(answer.text)
     result.status = "READ"
     result.input_tokens, result.output_tokens, result.model = answer.input_tokens, answer.output_tokens, answer.model
-    for key in ("deadline", "award_criterion", "lots", "joint_bids"):
+    for key in ("deadline", "award_criterion", "lots", "joint_bids", "participation_guarantee", "turnover"):
         setattr(result, key, data.get(key))
     for item in data.get("requirements") or []:
         source = item.get("source")
@@ -386,6 +423,7 @@ async def read_requirements(
             quote=item["quote"],
             quote_found=quote_found(item["quote"], _with_next_page(chosen, index)) if index is not None else "MISSING",
             company_status=status, company_reason=item["company_reason"],
+            document_title=page.document_title if page else None,
         ))
     return result
 
@@ -398,3 +436,80 @@ def _with_next_page(chosen: list[Page], index: int) -> str:
     if following and following.document_id == page.document_id and following.page_number == page.page_number + 1:
         return f"{page.text}\n{following.text}"
     return page.text
+
+
+# --- the reading as a checklist ----------------------------------------------
+
+# How each kind reads in the owner's checklist, and which matter most when
+# naming what to confirm (a guarantee is a cost, not a capability).
+KIND_LABEL = {
+    "REGISTRATION": "Εγγραφή σε μητρώο", "TURNOVER": "Κύκλος εργασιών", "EXPERIENCE": "Εμπειρία",
+    "CERTIFICATE": "Πιστοποίηση", "STAFF": "Ομάδα έργου", "GUARANTEE": "Εγγύηση", "INSURANCE": "Ασφάλιση",
+    "OTHER": "Όρος",
+}
+CONFIRM_ORDER = ("TURNOVER", "CERTIFICATE", "EXPERIENCE", "STAFF", "INSURANCE", "REGISTRATION", "OTHER")
+TITLE_CHARS = 140
+_STANDARD = re.compile(r"\bISO(?:/IEC)?\s?\d{4,5}(?:-\d+)?(?::\d{4})?|\bEN\s?\d{3,5}(?:-\d+)?", re.I)
+AI_READING = "AI_READING"
+
+
+def short_title(item: dict[str, Any]) -> str:
+    """ "Κύκλος εργασιών: ≥ 100% της αξίας", "ISO 27001:2022" """
+    kind = item.get("kind") or "OTHER"
+    if kind == "CERTIFICATE":
+        standard = _STANDARD.search(f"{item.get('requirement') or ''} {item.get('threshold') or ''}")
+        if standard:
+            return standard.group(0)
+    text = f"{KIND_LABEL.get(kind, 'Όρος')}: {item['threshold']}" if item.get("threshold") else item["requirement"]
+    return _clip(text, TITLE_CHARS)
+
+
+def checklist_items(result: dict[str, Any]) -> list[dict[str, Any]]:
+    """A stored reading as the verdict's checklist: every term mandatory and
+    unconfirmed, except what the company facts prove. The model's "not met"
+    stays a remark for the owner; it never rules the company out alone."""
+    items = []
+    for index, item in enumerate(result.get("requirements") or []):
+        items.append({
+            "id": f"ai-{index}",
+            "kind": item.get("kind"),
+            "requirement_type": item.get("requirement_type") or REQUIREMENT_TYPE.get(item.get("kind"), "ELIGIBILITY"),
+            "title": short_title(item),
+            "description": item.get("requirement"),
+            "status": "MET" if item.get("company_status") == "MET" else "UNREVIEWED",
+            "mandatory": True,
+            "evidence_document_id": item.get("document_id"),
+            "evidence_page": item.get("page_number"),
+            "source_excerpt": item.get("quote"),
+            "has_certificate": False,
+            "source": AI_READING,
+        })
+    return items
+
+
+# A term named inside a verdict sentence is cut shorter than in the checklist.
+CONFIRM_CHARS = 90
+
+
+def _clip(text: str, chars: int) -> str:
+    """Shorten to chars, ending on a whole word when one ends near the cut."""
+    if len(text) <= chars:
+        return text
+    cut = text[: chars - 1]
+    space = cut.rfind(" ")
+    if space >= chars * 2 // 3:
+        cut = cut[:space]
+    return cut.rstrip(" ,.;:…/(-") + "…"
+
+
+def to_confirm(requirements: list[dict[str, Any]], *, chars: int = CONFIRM_CHARS) -> list[str]:
+    """The read terms still to confirm, the ones that decide most first. Within
+    a kind, short titles first: a threshold or a standard reads better in one
+    sentence than a whole term."""
+    rank = {kind: index for index, kind in enumerate(CONFIRM_ORDER)}
+    open_items = [
+        item for item in requirements
+        if item.get("source") == AI_READING and item.get("status") == "UNREVIEWED" and item.get("kind") in rank
+    ]
+    ordered = sorted(open_items, key=lambda item: (rank[item["kind"]], len(str(item["title"])) > 40))
+    return [_clip(str(item["title"]), chars) for item in ordered]

@@ -30,6 +30,7 @@ from services.documents.intelligence import (
     extract_compliance_fields,
 )
 from services.intelligence.llm import generate_text
+from services.intelligence.requirement_reader import checklist_items
 from services.documents.retrieval import semantic_hits
 from services.documents.tables import table_passages
 from services.product.entitlements import EntitlementLimitExceeded, consume_entitlement
@@ -291,6 +292,41 @@ def _requirement_type(text: str) -> str:
     if any(term in normalized for term in ("νομ", "law", "legal")):
         return "LEGAL"
     return "ELIGIBILITY"
+
+
+async def _requirement_reading(
+    conn: AsyncConnection, *, tenant_id: uuid.UUID, process_id: uuid.UUID,
+) -> dict[str, Any] | None:
+    """The terms the AI model read for this workspace, if it has read them."""
+    return (
+        await conn.execute(
+            sa.text(
+                """
+                SELECT result FROM tender_requirement_readings
+                WHERE tenant_id = CAST(:tenant_id AS UUID) AND process_id = CAST(:process_id AS UUID)
+                  AND status = 'READ' AND result IS NOT NULL
+                """
+            ),
+            {"tenant_id": str(tenant_id), "process_id": str(process_id)},
+        )
+    ).scalar()
+
+
+def reading_candidates(reading: dict[str, Any]) -> list[dict[str, Any]]:
+    """The read terms as checklist rows, each with its page and quote."""
+    candidates = []
+    for item in checklist_items(reading):
+        evidence = item["evidence_document_id"]
+        candidates.append({
+            "title": item["title"],
+            "description": item["description"],
+            "requirement_type": item["requirement_type"],
+            "status": item["status"],
+            "evidence_document_id": uuid.UUID(evidence) if evidence else None,
+            "evidence_page": item["evidence_page"],
+            "source_excerpt": (item["source_excerpt"] or "")[:800] or None,
+        })
+    return candidates
 
 
 def extract_requirement_candidates(pages: list[dict[str, Any]], *, limit: int = 40) -> list[dict[str, Any]]:
@@ -555,7 +591,10 @@ async def extract_bid_requirements(
             {"process_id": process_id},
         )
     ).mappings().all()
-    candidates = extract_requirement_candidates([dict(page) for page in pages])
+    reading = await _requirement_reading(conn, tenant_id=tenant_id, process_id=process_id)
+    candidates = (
+        reading_candidates(reading) if reading else extract_requirement_candidates([dict(page) for page in pages])
+    )
     existing = {
         value.casefold()
         for value in (

@@ -416,3 +416,36 @@ def test_the_company_is_not_its_own_rival() -> None:
     result = decide(facts(own_supplier_ids=frozenset({"itml"})), signals("OPEN", extra=extra))
     answer = next(a for a in result.answers if a.key == "rivals").answer
     assert "ΒΗΤΑ ΑΕ" in answer and "ITML (" not in answer and "Εσείς έχετε 3 νίκες" in answer
+
+
+def test_terms_the_model_read_are_named_to_confirm_but_never_rule_out() -> None:
+    from services.intelligence.requirement_reader import checklist_items
+
+    read = checklist_items({"requirements": [
+        {"kind": "GUARANTEE", "requirement": "Εγγύηση συμμετοχής", "threshold": "2%", "company_status": "UNKNOWN"},
+        {"kind": "CERTIFICATE", "requirement": "Πιστοποίηση ISO 27001:2022", "threshold": None,
+         "company_status": "NOT_MET"},
+        {"kind": "TURNOVER", "requirement": "Κύκλος εργασιών", "threshold": "≥ 200.000 €", "company_status": "UNKNOWN"},
+        {"kind": "REGISTRATION", "requirement": "Εγγραφή στο ΓΕΜΗ", "threshold": None, "company_status": "MET"},
+    ]})
+    result = decide(facts(requirements=tuple(read)), signals("OPEN"))
+    # The model's "not met" alone never makes it a Skip or a gap.
+    assert (result.verdict, result.decided_by) == ("GO", "GOOD_ODDS")
+    assert result.headline.endswith("επιβεβαιώστε ότι έχετε: Κύκλος εργασιών: ≥ 200.000 €, ISO 27001:2022.")
+    answers = {answer.key: answer for answer in result.answers}
+    assert answers["can_bid"].answer.endswith(
+        "Διαβάσαμε τους όρους της διακήρυξης. Επιβεβαιώστε ότι έχετε: Κύκλος εργασιών: ≥ 200.000 €, ISO 27001:2022."
+    )
+    assert answers["can_bid"].tone == "WARN"
+
+
+def test_a_cut_off_term_ends_the_sentence_without_a_second_stop() -> None:
+    from services.intelligence.requirement_reader import checklist_items
+
+    read = checklist_items({"requirements": [
+        {"kind": "OTHER", "requirement": "Ο προσφέρων πρέπει να είναι ο δημιουργός του λογισμικού " * 4,
+         "threshold": None, "company_status": "UNKNOWN"},
+    ]})
+    answer = next(item for item in decide(facts(requirements=tuple(read)), signals("OPEN")).answers
+                  if item.key == "can_bid").answer
+    assert answer.endswith("…") and "…." not in answer

@@ -10206,3 +10206,158 @@ a.competition-person:hover {
     margin-left: 0;
   }
 }
+
+/* "Can I bid?": the tender's terms as the AI model read them. */
+.requirement-reading {
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+}
+
+.requirement-reading > header {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  color: var(--blue);
+}
+
+.requirement-reading h2 {
+  margin: 0;
+  color: var(--foreground);
+  font-size: 17px;
+}
+
+.reading-wait {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  margin: 10px 0 0;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.reading-wait p {
+  flex: 1 1 40ch;
+  margin: 0;
+}
+
+.reading-summary {
+  margin: 8px 0 12px;
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.reading-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px 16px;
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--surface-soft);
+}
+
+.reading-facts dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.reading-facts dd {
+  margin: 2px 0 0;
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.reading-group h3 {
+  margin: 14px 0 6px;
+  color: var(--muted);
+  font-size: 13px;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.reading-group ul {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.reading-term {
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--amber);
+  border-radius: 6px;
+}
+
+.reading-term.is-met {
+  border-left-color: var(--green);
+}
+
+.reading-term.is-not_met {
+  border-left-color: var(--red);
+}
+
+.reading-term-head {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  line-height: 1.45;
+}
+
+@media (max-width: 640px) {
+  .reading-term-head {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+}
+
+.reading-threshold {
+  font-size: 14px;
+}
+
+.reading-reason {
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.reading-source summary {
+  color: var(--blue);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.reading-source blockquote {
+  margin: 6px 0 0;
+  padding: 6px 10px;
+  border-left: 3px solid var(--line);
+  color: var(--muted);
+  font-size: 13px;
+  font-style: italic;
+}
+
+.reading-unverified {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  margin-left: 8px;
+  color: var(--amber);
+}
+
+.reading-footnote {
+  margin: 14px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.reading-error {
+  margin: 8px 0 0;
+  color: var(--red);
+}

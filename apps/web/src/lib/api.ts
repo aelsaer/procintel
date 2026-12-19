@@ -234,6 +234,43 @@ export type VerdictValue = "GO" | "GO_WITH_PARTNER" | "CONSIDER" | "SKIP";
 export type VerdictCertainty = "HIGH" | "MEDIUM" | "LOW";
 export type VerdictTone = "GOOD" | "WARN" | "BAD" | "INFO" | "UNKNOWN";
 
+export type RequirementReadingStatus = "NONE" | "QUEUED" | "RUNNING" | "READ" | "NO_DOCUMENTS" | "NO_MODEL" | "FAILED";
+
+export interface ReadingRequirement {
+  kind: "REGISTRATION" | "TURNOVER" | "EXPERIENCE" | "CERTIFICATE" | "STAFF" | "GUARANTEE" | "INSURANCE" | "OTHER";
+  requirement_type: string;
+  requirement: string;
+  threshold: string | null;
+  document_id: string | null;
+  document_title: string | null;
+  page_number: number | null;
+  quote: string;
+  quote_found: "EXACT" | "CLOSE" | "MISSING";
+  company_status: "MET" | "NOT_MET" | "UNKNOWN";
+  company_reason: string;
+}
+
+/** GET/POST /v1/requirement-readings/{id} — the tender's terms as the AI model read them. */
+export interface RequirementReading {
+  process_id: string;
+  status: RequirementReadingStatus;
+  can_read: boolean;
+  reason: "OPENED" | "RECOMMENDED" | null;
+  requested_at: string | null;
+  finished_at: string | null;
+  pages_total: number;
+  pages_read: number;
+  model: string | null;
+  deadline: string | null;
+  award_criterion: string | null;
+  lots: string | null;
+  joint_bids: string | null;
+  participation_guarantee: string | null;
+  turnover: string | null;
+  requirements: ReadingRequirement[];
+  error: string | null;
+}
+
 /** GET /v1/bid-reports/{id}/verdict — bid or skip, and why. */
 export interface TenderVerdict {
   process_id: string;

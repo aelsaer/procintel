@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect } from "react";
 import { useCustom } from "@refinedev/core";
 import { Badge } from "@/components/procurement-ui";
 import type { TenderVerdict, VerdictCertainty, VerdictTone, VerdictValue } from "@/lib/api";
@@ -57,12 +58,17 @@ export function VerdictCard({ data }: { data: TenderVerdict }) {
   );
 }
 
-export function TenderVerdictSection({ processId }: { processId: string }) {
+/** `refreshKey` changes when something the verdict reads has changed, e.g. the terms were just read. */
+export function TenderVerdictSection({ processId, refreshKey = 0 }: { processId: string; refreshKey?: number }) {
   const verdict = useCustom<TenderVerdict>({
     url: `/v1/bid-reports/${processId}/verdict`,
     method: "get",
     queryOptions: { retry: 1 },
   });
+  const refetch = verdict.query.refetch;
+  useEffect(() => {
+    if (refreshKey > 0) void refetch();
+  }, [refreshKey, refetch]);
   if (verdict.query.isLoading) {
     return <section className="tender-verdict is-loading" aria-busy="true"><p>Ελέγχουμε αν αξίζει…</p></section>;
   }

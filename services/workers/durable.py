@@ -16,6 +16,7 @@ from services.analytics.scoring_worker import process_pending_scoring_jobs
 from services.bids.reminders import deliver_due_reminders
 from services.exports.generate import process_pending_export_jobs
 from services.ingestion.on_demand import process_pending_fetch_requests
+from services.intelligence.requirement_jobs import run_reading_worker
 
 
 @dataclass(frozen=True)
@@ -85,6 +86,9 @@ async def run_durable_worker(
     if poll_interval_seconds <= 0:
         raise ValueError("poll_interval_seconds must be positive")
     engine = create_async_engine(_async_url(database_url), pool_pre_ping=True)
+    # Tender readings take up to a minute each and must not wait behind a
+    # workspace re-score, so they run in their own loop.
+    readings = asyncio.create_task(run_reading_worker(engine, poll_interval_seconds=poll_interval_seconds))
     try:
         while True:
             try:
@@ -103,4 +107,5 @@ async def run_durable_worker(
                 print(f"durable worker cycle: FAILED -> {type(exc).__name__}: {exc}")
             await asyncio.sleep(poll_interval_seconds)
     finally:
+        readings.cancel()
         await engine.dispose()
