@@ -37,7 +37,16 @@ The first rule that applies decides. `decided_by` names it.
 | Consider | newcomers win 8–20% |
 | Consider | fewer than 5 days left; another missing requirement; a profile without CPV codes or keywords |
 | Go with partner | above the profile's maximum amount; a missing financial, technical or certificate requirement (Law 4412/2016, art. 78); outside the profile's regions |
-| Go | none of the above. When nobody has checked the requirements yet, the sentence says to do that first |
+| Go | none of the above. When the terms were read, the sentence names the ones to confirm; when nobody has checked the requirements yet, it says to do that first |
+
+**Where the requirements come from.** `load_requirements` takes the bid
+workspace checklist when there is one, then the AI reading of the tender's
+terms ([requirement-reading.md](requirement-reading.md)), then the fields the
+rule-based extractor found. Read terms that the company facts prove count as
+met; all others are to be confirmed, and never rule the company out alone.
+"Μπορώ να συμμετάσχω;" then says "Διαβάσαμε τους όρους της διακήρυξης.
+Επιβεβαιώστε ότι έχετε: …", turnover, certificates and experience first, each
+cut to 90 characters at a word. The guarantee is not named: it is a cost.
 
 A tender marked relevant by the owner counts as their field whatever its CPV.
 
@@ -209,10 +218,11 @@ the same measure said about 40%, because suppliers of a year ago looked new.
   is safer: newcomers hardly win even under this loose definition.
 - A buyer whose winners are all known suppliers may simply have had no new
   bidders. The verdict states what happened, never why.
-- If the reader already supplies this buyer, the odds do not apply to them. The
-  profile does not hold the company's ΑΦΜ yet, so the app cannot tell.
-- The requirements are only as good as the checklist. Reading them from the
-  tender documents is the next step.
+- If the reader already supplies this buyer, the odds do not apply to them.
+  The app can tell only when the profile holds the company's ΑΦΜ.
+- The requirements are only as good as what was read. A notice that is only a
+  summary, or a PDF over 200 pages, gives few or no terms, and the model can
+  miss a term. The quote and page of each term let the owner check.
 
 ## Stored verdicts
 

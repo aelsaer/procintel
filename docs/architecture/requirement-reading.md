@@ -2,8 +2,10 @@
 
 `services/intelligence/requirement_reader.py` reads the participation terms of
 one tender with the AI model and compares them with what is known about the
-company. Trial only: `scripts/trial_requirement_reading.py` prints JSON lines
-and writes nothing to the database.
+company. The product reads a tender when the owner opens it, or ahead of
+time when the verdict says Go or Consider (see "In the product" below).
+`scripts/trial_requirement_reading.py` runs the same reader without writing
+to the database.
 
 ## What the model sees
 
@@ -19,10 +21,17 @@ and writes nothing to the database.
   about 30,000 tokens.
 - **Company facts.** The company's ΓΕΜΗ record (name, legal form, status,
   registration date, city, current ΚΑΔ) and up to 20 of its recent public
-  contracts. They say outright that turnover, certificates, staff and
-  insurance are unknown. Facts about people are not sent.
+  contracts, plus the certificates the workspace entered in its certificate
+  register (`tenant_certificates`) that are valid today. They say outright
+  that turnover, staff and insurance are unknown, and certificates too when
+  none were entered. Facts about people are not sent.
 
 ## What comes back
+
+Key facts: deadline, award criterion, lots, joint bids, and two fixed fields
+the model must fill, the participation guarantee and the minimum turnover
+(null only when the notice does not ask for them). The trial showed that
+asking for them as terms alone let the model miss one now and then.
 
 For each term: kind (registration, turnover, experience, certificate, staff,
 guarantee, insurance, other), the term in one sentence, the threshold, the
@@ -78,3 +87,67 @@ because two contents pages had used the budget.
 - Two notices of over 200 pages were stored without text.
 - The model groups items differently between runs: one line for a team of 12,
   or one per role.
+
+## In the product
+
+**When a tender is read.**
+
+- *Opened.* Opening a tender page calls `POST /v1/requirement-readings/{id}`
+  when the tender has documents or a ΚΗΜΔΗΣ notice. The reading is queued as
+  OPENED and goes ahead of read-ahead work. A short invitation takes about
+  15 seconds.
+- *Read ahead.* Every 10 minutes, when the worker is idle, it queues tenders
+  whose stored verdict is Go, Go with a partner or Consider, whose deadline is
+  more than 3 days away, and which have not been read. Only workspaces with a
+  company ΑΦΜ in their profile take part. The limit is 40 a day per workspace
+  (`PROCINTEL_REQUIREMENT_READINGS_PER_DAY`), counted by the Greek day.
+- *Again.* A tender is read once. It is read again only when its documents
+  change (page counts per document, `documents_key`), when the last reading
+  failed, or when it had no documents and either documents arrived or 12
+  hours passed. A reading stuck in RUNNING for 15 minutes is taken again;
+  after 3 attempts it is FAILED.
+
+**Where it is stored.** `tender_requirement_readings`, one row per workspace
+and tender (migration 72, row security by workspace). Status is QUEUED,
+RUNNING, READ, NO_DOCUMENTS, NO_MODEL or FAILED. The row keeps the model,
+tokens, pages read and the full result.
+
+**The worker.** `services/intelligence/requirement_jobs.py` runs beside the
+durable job worker (`run_reading_worker` in `services/workers/durable.py`),
+one reading at a time. For each reading it:
+
+1. downloads up to 4 ΚΗΜΔΗΣ notices of the tender (20 downloads a minute at
+   most) through the document pipeline;
+2. loads the company facts and certificates;
+3. reads, and stores the result.
+
+When no model is configured it does nothing. The worker needs
+`DOCUMENT_STORE_ROOT`, the document volume, the `PROCINTEL_LLM_*` settings
+and, in production, `CLAMD_HOST` for the virus scan of downloads. Both
+compose files set these.
+
+**What uses it.**
+
+- *The tender page.* The panel "Μπορώ να συμμετέχω;"
+  (`apps/web/src/components/requirement-reading.tsx`) shows the key facts and
+  the terms by kind. Each term has its status, threshold, reason and the
+  quote with its page. A quote the code could not find on the page is
+  marked. When the reading finishes, the verdict above it refreshes.
+- *The verdict.* `load_requirements` uses the bid checklist first, then the
+  reading, then the rule-based fields. Read terms become checklist items:
+  - a term the company facts prove (a valid certificate, the ΓΕΜΗ
+    registration) counts as met;
+  - every other term is to be confirmed. The model's "not met" never rules
+    the company out on its own.
+  The verdict then names the terms to confirm, turnover and certificates
+  first. The guarantee is left out: it is a cost, not a capability.
+- *The bid checklist.* "Εξαγωγή απαιτήσεων από τα έγγραφα" in the bid
+  workspace fills the checklist from the reading when there is one, and from
+  the rule-based extractor otherwise.
+
+**First day live (19 December 2026).** Read ahead for ITML: 35 tenders, all
+READ, 726,737 input and 49,240 output tokens, about $0.77 in all, about
+$0.02 a tender. Small invitations of 2 to 13 pages gave 0 or 1 term; one
+14-page notice gave none, most likely because it is a summary. The opened
+tender gave 2 terms, one of them a clause that only the software's creator
+and rights holder may bid.

@@ -176,7 +176,8 @@ Found on the way, to fix:
     licences of a named product, which likely go to its current vendor; one
     was a call-off under a framework agreement. Measured and built the same
     evening (next item).
-- 19 December, evening, not committed yet (branch `bid-intelligence-dec-2026`):
+- 19 December, evening, pushed to `bid-intelligence-dec-2026` (9db3892,
+  81fe3d0, ecd5370):
   - Repeat purchases (`services/analytics/repeat_purchase.py`,
     `docs/architecture/direct-award.md`, `docs/architecture/verdict.md`): a
     buyer buying again what it bought within 400 days (similar title) keeps
@@ -196,9 +197,29 @@ Found on the way, to fix:
     `CURRENT_SUPPLIER` verdicts. ITML's direct-award list: 380 requests, 314
     open first, 66 "probably the current supplier" after them.
   - AI requirement reading, "Can I bid?" (`services/intelligence/requirement_reader.py`,
-    `docs/architecture/requirement-reading.md`): trial only, not in the API or
-    the web yet. 20 open IT tenders downloaded (30 ΚΗΜΔΗΣ notices, 2,383
-    pages); review sheet `~/procintel-reviews/requirements-trial-2026-12-19.csv`.
+    `docs/architecture/requirement-reading.md`): trial of 20 open IT tenders
+    (30 ΚΗΜΔΗΣ notices, 2,383 pages), $0.03 a tender, 42 of 43 checked terms
+    found; review sheet `~/procintel-reviews/requirements-trial-2026-12-19.csv`.
+- 19 December, night, pushed to `bid-intelligence-dec-2026`: the reading in
+  the product ("In the product" in `docs/architecture/requirement-reading.md`).
+  - Migration 72 `tender_requirement_readings`, applied live and recorded.
+  - Opening a tender asks for a reading (`/v1/requirement-readings/{id}`);
+    the job worker downloads the ΚΗΜΔΗΣ notices and reads them, and reads
+    ahead Go/Consider tenders with more than 3 days left, at most 40 a day
+    per workspace with a company ΑΦΜ (only ITML has one).
+  - Panel "Μπορώ να συμμετέχω;" on the tender page; the verdict names the
+    terms to confirm; the bid checklist extract uses the reading;
+    certificates in the certificate register count as met.
+  - The model must now fill the participation guarantee and turnover.
+  - Deployed (api, job-worker, platform-maintenance, web). First read-ahead
+    for ITML: 35 tenders read, about $0.77. Production compose gives the
+    worker ClamAV, the document volume and the AI settings.
+  - Deploying while the history load runs: the API's start-up warm-up
+    (`analytics.data_coverage`) took up to 4 minutes, longer than compose
+    waits for its health check, so `up -d api job-worker ...` left the
+    others created but not started once. Start `api` alone, wait until
+    healthy, then the rest. `docker.exe` failed with a WSL socket error that
+    evening; the Linux `docker` client worked.
 
 ## Competitor web and media intelligence — 16 December
 
