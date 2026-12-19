@@ -128,6 +128,11 @@ Found on the way, to fix:
   not made yet: a larger pool (Postgres allows 100, about 16 in use), and
   treating a server error in the session check as "try again", not "logged
   out" (`apps/web/src/lib/auth-provider.ts`, `check`).
+- The Analytics tab's risk indicators (`/v1/intelligence/risk-indicators`,
+  `services/analytics/risk_indicators.py`) ran for over 75 minutes during the
+  load on 19 December, and kept running after the API that asked was replaced
+  (cancelled by hand). There is no statement timeout; with the pool above, a
+  few such calls block every screen.
 
 - Fixed 19 December: demo entity `00000000-0000-0000-0000-000000000202` held
   ΔΕΗ's ΑΦΜ (090000045), so ΔΕΗ's awards showed as "ΑΛΦΑ ΚΑΘΑΡΙΣΜΟΙ ΙΚΕ".
@@ -155,6 +160,9 @@ Found on the way, to fix:
     verdict's sixth answer "Αξίζει το κόστος;" and the Skip rules
     `COSTS_MORE_THAN_IT_EARNS` and `NOT_WORTH_COST` apply; empty, nothing
     changes. The main workspace has neither set.
+  - All 12 workspaces re-scored on 19 December, 09:00-09:43: 268 of 491 stored
+    verdicts are now `LIKELY_DIRECT_AWARD` (169 Go, 99 Consider), most of them
+    requests that used to read "not announced yet".
 
 ## Competitor web and media intelligence — 16 December
 
