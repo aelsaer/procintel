@@ -34,7 +34,7 @@ from services.analytics.bid_signals import (
     euros,
     procedure_category,
 )
-from services.analytics.odds import FULL_HISTORY_MONTHS, LONG_STREAK, in_words
+from services.analytics.odds import FULL_HISTORY_MONTHS, LOCKED_BELOW, LONG_STREAK, OPEN_FROM, in_words
 
 _ATHENS = ZoneInfo("Europe/Athens")
 
@@ -94,6 +94,16 @@ class TenderFacts:
     direct_award: dict[str, Any] | None = None
     bid_cost: Decimal | None = None        # what preparing one offer costs the company
     margin_pct: Decimal | None = None      # what it keeps from a contract it wins, in %
+    # The workspace's own company: the records carrying the ΑΦΜ in its profile.
+    own_supplier_ids: frozenset[str] = frozenset()
+    # Its earlier awards from this buyer: {"awards": count, "last_on": date}.
+    known_to_buyer: dict[str, Any] | None = None
+    # A call-off under a framework agreement, from the title.
+    call_off: bool = False
+    # The buyer's earlier contract this one repeats (services/analytics/repeat_purchase.py)
+    # and what happened to measured repeats: signed_on, supplier_names, yours,
+    # new_supplier_pct, same_supplier_pct, cases, scope (CPV division or None).
+    repeat: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -174,6 +184,14 @@ def _explanation(signals: BidSignals | None, code: str) -> str | None:
 def _names(items: list[str], limit: int = 3) -> str:
     shown = ", ".join(items[:limit])
     return f"{shown} και {len(items) - limit} ακόμη" if len(items) > limit else shown
+
+
+def _known(history: dict[str, Any]) -> str:
+    """ "2 αναθέσεις, η τελευταία στις 30/11/2026" """
+    count = int(history.get("awards") or 0)
+    text = "1 ανάθεση" if count == 1 else f"{count} αναθέσεις"
+    last = history.get("last_on")
+    return f"{text}, η τελευταία στις {last:%d/%m/%Y}" if last else text
 
 
 def _titles(requirements: Iterable[dict[str, Any]]) -> list[str]:
@@ -317,12 +335,21 @@ def _can_i_bid(facts: TenderFacts) -> Answer:
     return Answer("can_bid", question, " ".join(notes), tone)
 
 
-def _can_i_win(signals: BidSignals | None) -> Answer:
+def _can_i_win(facts: TenderFacts, signals: BidSignals | None) -> Answer:
     question = "Μπορώ να κερδίσω;"
+    known = (
+        f"Ο φορέας σας γνωρίζει: σας έχει δώσει {_known(facts.known_to_buyer)}."
+        if facts.known_to_buyer else None
+    )
     if signals is None:
-        return Answer("can_win", question, "Δεν υπάρχουν στοιχεία για συγκρίσιμες αναθέσεις.", NEUTRAL)
+        text = "Δεν υπάρχουν στοιχεία για συγκρίσιμες αναθέσεις."
+        return Answer("can_win", question, f"{text} {known}" if known else text, GOOD if known else NEUTRAL)
     tone = {OPEN: GOOD, CONTESTED: WARN, LOCKED: BAD}.get(signals.winnability, NEUTRAL)
-    return Answer("can_win", question, " ".join(signals.winnability_reasons), tone)
+    reasons = list(signals.winnability_reasons)
+    if known:
+        reasons.append(known)
+        tone = WARN if tone == BAD else tone
+    return Answer("can_win", question, " ".join(reasons), tone)
 
 
 def _at_what_price(facts: TenderFacts, signals: BidSignals | None) -> Answer:
@@ -377,12 +404,16 @@ def _is_the_buyer_worth_it(signals: BidSignals | None, limits: Thresholds) -> An
     return Answer("buyer", question, " ".join(notes), tone)
 
 
-def _who_will_i_face(signals: BidSignals | None) -> Answer:
+def _who_will_i_face(signals: BidSignals | None, own: frozenset[str] = frozenset()) -> Answer:
     question = "Ποιους θα αντιμετωπίσω;"
     values = _values(signals)
-    rivals = (values.get("W-06") or {}).get("competitors") or []
+    everyone = (values.get("W-06") or {}).get("competitors") or []
+    rivals = [rival for rival in everyone if str(rival.get("supplier_id")) not in own]
+    you = next((rival for rival in everyone if str(rival.get("supplier_id")) in own), None)
+    yours = f" Εσείς έχετε {you['wins']} {'νίκη' if you['wins'] == 1 else 'νίκες'} σε παρόμοιους." if you else ""
     if not rivals:
-        return Answer("rivals", question, "Δεν υπάρχουν αρκετές συγκρίσιμες αναθέσεις για να φανεί ποιοι κερδίζουν.", NEUTRAL)
+        text = "Δεν υπάρχουν αρκετές συγκρίσιμες αναθέσεις για να φανεί ποιοι κερδίζουν."
+        return Answer("rivals", question, text + yours, NEUTRAL)
     repeat = [rival for rival in rivals if rival["wins"] >= 2]
     listed = [
         f"{rival['supplier_name']} ({rival['wins']} νίκες"
@@ -398,10 +429,48 @@ def _who_will_i_face(signals: BidSignals | None) -> Answer:
     if bids:
         count = bids["median"]
         text += f" Συνήθως {'κατατίθεται 1 προσφορά' if round(count) == 1 else f'κατατίθενται {count:.0f} προσφορές'}."
-    return Answer("rivals", question, text, INFO)
+    return Answer("rivals", question, text + yours, INFO)
 
 
 # --- the decision ------------------------------------------------------------
+
+
+def _signing_window_closed(facts: TenderFacts) -> bool:
+    """A request whose usual signing window has passed may already be given."""
+    numbers = facts.direct_award or {}
+    if facts.announced is not False or facts.requested_on is None or numbers.get("days_p75") is None:
+        return False
+    return facts.requested_on + timedelta(days=int(numbers["days_p75"])) < facts.now.astimezone(_ATHENS).date()
+
+
+def _repeat_or_call_off(facts: TenderFacts, verdict: Any) -> Verdict | None:
+    """A direct award that goes to whoever already supplies it, or None."""
+    if facts.call_off:
+        return verdict(
+            SKIP, "Είναι εκτελεστική σύμβαση συμφωνίας-πλαισίου: την παίρνουν μόνο όσοι έχουν υπογράψει "
+            "τη συμφωνία.", "FRAMEWORK_CALL_OFF", HIGH,
+        )
+    repeat = facts.repeat
+    if not repeat or _signing_window_closed(facts):
+        return None
+    earlier = f"στις {repeat['signed_on']:%d/%m/%Y}"
+    if repeat.get("yours"):
+        return verdict(
+            GO, f"Ο φορέας αγόρασε το ίδιο από εσάς {earlier}: είναι συνέχεια δικής σας δουλειάς. "
+            "Βεβαιωθείτε ότι θα σας ζητήσει προσφορά.", "YOUR_REPEAT", MEDIUM,
+        )
+    new = repeat.get("new_supplier_pct")
+    if new is None or new >= OPEN_FROM:
+        return None
+    who = _names([str(name) for name in repeat.get("supplier_names") or ()] or ["άλλον προμηθευτή"], 2)
+    field = f" (CPV {repeat['scope']})" if repeat.get("scope") else ""
+    return verdict(
+        SKIP if new < LOCKED_BELOW else CONSIDER,
+        f"Μάλλον θα το ξαναπάρει ο τωρινός προμηθευτής: ο φορέας αγόρασε το ίδιο από {who} {earlier}. "
+        f"Όταν ένας φορέας ξαναγοράζει κάτι{field}, εταιρείες νέες για αυτόν το παίρνουν "
+        + ("σχεδόν ποτέ." if new < 1 else f"{in_words(new, feminine=True)} φορές."),
+        "CURRENT_SUPPLIER", MEDIUM,
+    )
 
 
 def _likely_direct_award(facts: TenderFacts, chance: str | None, value: str, certainty: str, verdict: Any) -> Verdict:
@@ -419,7 +488,7 @@ def _likely_direct_award(facts: TenderFacts, chance: str | None, value: str, cer
     when = ""
     if facts.requested_on is not None and numbers.get("days_p75") is not None:
         until = facts.requested_on + timedelta(days=int(numbers["days_p75"]))
-        if until < facts.now.astimezone(_ATHENS).date():
+        if _signing_window_closed(facts):
             return verdict(
                 CONSIDER, f"Το αίτημα είναι από {facts.requested_on:%d/%m/%Y}· τέτοια αιτήματα υπογράφονται συνήθως "
                 f"μέσα σε {numbers['days_p75']} ημέρες, άρα μπορεί να έχει ήδη δοθεί. Ρωτήστε τον φορέα.",
@@ -439,10 +508,10 @@ def decide(
 ) -> Verdict:
     answers = [
         _can_i_bid(facts),
-        _can_i_win(signals),
+        _can_i_win(facts, signals),
         _at_what_price(facts, signals),
         _is_the_buyer_worth_it(signals, limits),
-        _who_will_i_face(signals),
+        _who_will_i_face(signals, facts.own_supplier_ids),
         _is_it_worth_the_cost(facts, signals),
     ]
     unread = _unread(facts)
@@ -502,12 +571,28 @@ def decide(
     values = _values(signals)
     incumbent = values.get("W-01") or {}
     streak = int(incumbent.get("streak") or 0)
+    yours = bool(incumbent) and str(incumbent.get("supplier_id")) in facts.own_supplier_ids
     same_again = (
         f"Τις τελευταίες {streak} φορές ο φορέας ανέθεσε κάτι παρόμοιο στον ίδιο, {incumbent['supplier_name']}"
-        if streak >= LONG_STREAK else None
+        if streak >= LONG_STREAK and not yours else None
     )
 
-    # 3. Too little to compare with, so nothing can be said about the odds.
+    # 3. A direct award that goes to whoever already supplies it.
+    if direct or facts.announced is False:
+        settled = _repeat_or_call_off(facts, verdict)
+        if settled is not None:
+            return settled
+
+    # 4. The company already does this work for this buyer: the odds of
+    # companies new to the buyer are not its odds.
+    if yours and not _signing_window_closed(facts):
+        times = "την τελευταία φορά" if streak <= 1 else f"τις τελευταίες {streak} φορές"
+        return verdict(
+            GO, f"Είστε ο τωρινός ανάδοχος: {times} ο φορέας ανέθεσε κάτι παρόμοιο σε εσάς. "
+            "Μην το αφήσετε να περάσει.", "YOUR_BUYER", MEDIUM,
+        )
+
+    # 5. Too little to compare with, so nothing can be said about the odds.
     if winnability == UNKNOWN or signals is None or signals.newcomer_chance_pct is None:
         if facts.announced is False and facts.direct_award is not None:
             return _likely_direct_award(facts, None, CONSIDER, LOW, verdict)
@@ -526,15 +611,22 @@ def decide(
             why = f"υπάρχουν μόνο {signals.group_size} παρόμοιες αναθέσεις για σύγκριση"
         return verdict(CONSIDER, f"Δεν μπορούμε ακόμη να κρίνουμε τις πιθανότητές σας: {why}.", "NO_HISTORY", LOW)
 
-    # 4. Newcomers practically never win here: do not spend money on it.
+    # 6. Newcomers practically never win here: do not spend money on it,
+    # unless the buyer already knows the company.
     chance = f"σε παρόμοιους διαγωνισμούς, εταιρείες νέες για τον φορέα κέρδισαν {in_words(signals.newcomer_chance_pct)}"
     if winnability == LOCKED:
+        if facts.known_to_buyer and not same_again:
+            return verdict(
+                CONSIDER, f"Ο φορέας επιλέγει σχεδόν πάντα εταιρείες που ήδη ξέρει, και εσάς σας ξέρει: "
+                f"{_known(facts.known_to_buyer)}. Αξίζει αν το αντικείμενο μοιάζει με όσα του έχετε κάνει.",
+                "KNOWN_TO_BUYER", MEDIUM,
+            )
         why = same_again or "Ο φορέας επιλέγει σχεδόν πάντα εταιρείες που ήδη ξέρει"
         return verdict(
             SKIP, f"{why}: {chance}.", "SAME_WINNER" if same_again else "CLOSED_TO_NEWCOMERS", HIGH if solid else MEDIUM,
         )
 
-    # 5. The odds are not hopeless. What stands in the way?
+    # 7. The odds are not hopeless. What stands in the way?
     certainty = LOW if signals.history_months < limits.solid_history_months else (
         MEDIUM if unread or not solid else HIGH
     )

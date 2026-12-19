@@ -25,8 +25,12 @@ The first rule that applies decides. `decided_by` names it.
 | Skip | not the profile's field; below its minimum amount; a missing legal or eligibility condition, which a partner cannot cover |
 | Skip | even if won, what the company keeps is less than its offer costs (`COSTS_MORE_THAN_IT_EARNS`; only with cost and margin in the profile, not for direct awards) |
 | Consider | the latest notice says the deadline passed but another current notice is still open |
+| Skip | a call-off under a framework agreement, by its title (`FRAMEWORK_CALL_OFF`): only the agreement's members can get it. Direct awards and unannounced requests only |
+| Go | a direct award that repeats the buyer's earlier contract with the company itself (`YOUR_REPEAT`) |
+| Skip / Consider | a direct award that repeats the buyer's earlier contract with another company (`CURRENT_SUPPLIER`, which is named): Skip when newcomers got fewer than 8% of such repeats in its CPV division, Consider below 20%, no effect from 20% on. See [Repeats and call-offs](#repeats-and-call-offs) |
+| Go | the company is the buyer's latest supplier of comparable work (`YOUR_BUYER`) |
 | Consider | too little to compare with: `NO_HISTORY`, certainty low |
-| **Skip** | newcomers win fewer than 8% of tenders that looked like this one. `SAME_WINNER` when the buyer gave something comparable to one company alone three or more times in a row (it is named), otherwise `CLOSED_TO_NEWCOMERS` |
+| **Skip** | newcomers win fewer than 8% of tenders that looked like this one. `SAME_WINNER` when the buyer gave something comparable to one company alone three or more times in a row (it is named), otherwise `CLOSED_TO_NEWCOMERS`. Consider instead (`KNOWN_TO_BUYER`) when the buyer has already given the company work and no other company has such a streak |
 | Skip | it would not pay back the offer even if the company won as often as all newcomers together (`NOT_WORTH_COST`) |
 | Go / Consider | a request for funds of a size that almost always ends in a direct award (`LIKELY_DIRECT_AWARD`): ask the buyer for the invitation. Go when newcomers win 20% or more and the region fits; low certainty when the usual signing window has passed. See [direct-award.md](direct-award.md) |
 | Consider | only the buyer's request for funds is published, no call for bids yet (`NOT_ANNOUNCED`) |
@@ -49,6 +53,58 @@ tenders of 18 Dec 2026 with six sample profiles: 0–31 per profile dropped out,
 nearly all budget requests, research-project spending lists and event spending;
 a stationery tender (copy paper) and an electrical call (heating works) stayed in
 because of the group rule.
+
+## The company itself
+
+The profile can hold the company's ΑΦΜ (`business_profiles.company_afm`,
+migration 71). It is looked up in `entity_identifiers` each time, so merging or
+splitting company records never leaves a stale link. With it:
+
+- a repeat of the company's own contract is Go (`YOUR_REPEAT`), and so is a
+  tender where it is the buyer's latest supplier of comparable work
+  (`YOUR_BUYER`): the odds of companies new to the buyer are not its odds;
+- "Can I win?" says how many awards the buyer has given it and when the last
+  was, and a buyer closed to newcomers becomes Consider (`KNOWN_TO_BUYER`);
+- "Who will I face?" leaves the company out of its rivals and says how often
+  it won comparable tenders itself;
+- the direct-award list shows its own renewals first.
+
+The save form and `PUT /v1/business-profile` keep the saved ΑΦΜ when it is left
+out, clear it with null, reject an invalid check digit, and return
+`company_records`, the records that carry it.
+
+## Repeats and call-offs
+
+Many direct awards are for something the buyer already has: support for its
+software, a licence, a yearly maintenance. When a request's title closely
+matches a contract the same buyer signed in the 400 days before (word overlap
+of 0.6 or more, `services/analytics/repeat_purchase.py`), it is a repeat.
+Measured on requests of 1 July – 15 August 2026 that ended in a direct award
+(`scripts/backtest_repeat_purchase.py`, `repeat_purchase_calibration.json`):
+
+| | Repeats | Earlier supplier got it | A supplier new to the buyer got it | New supplier, non-repeats |
+|---|---|---|---|---|
+| All fields | 4,585 of 17,340 (26%) | 51% | 13% | 37% |
+| IT services (CPV 72) | 102 of 523 (20%) | 79% | 11% | 44% |
+| Medical supplies (CPV 33) | 1,395 of 3,688 | 46% | 3% | 6% |
+| Construction (CPV 45) | 265 of 1,231 | 38% | 25% | 42% |
+
+So a repeat cuts a newcomer's chance to about a third of what it is otherwise.
+The division's numbers are used when it has 40 or more measured repeats, all
+fields' otherwise. Tightening the overlap to 0.8 raises "earlier supplier got
+it" for CPV 72 to 84% but finds half as many; loosening it to 0.4 finds 40%
+more at 72%.
+
+A call-off under a framework agreement ("ΣΥΜΦΩΝΙΑ ΠΛΑΙΣΙΟ 01/26", "Σ-Π 4/22",
+"3η Εκτελεστική Σύμβαση") goes only to the agreement's members. Titles that
+set up a new agreement (σύναψη, διαγωνισμός, διακήρυξη) or merely say "στο
+πλαίσιο" are not call-offs. Only 22 of the period's requests were call-offs.
+
+Limits: a generic title ("Αίτημα ανάληψης υποχρέωσης") hides a repeat; a
+renewal of a contract signed before the loaded history (July 2025) is missed;
+licences sold by several resellers (Microsoft, Autodesk) are repeats in the
+numbers but are open to any reseller, which the share of new suppliers already
+reflects.
 
 ## Is it worth the cost?
 

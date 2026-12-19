@@ -23,6 +23,7 @@ from packages.domain.tables import (
 )
 from services.analytics.profile_classification import CpvCatalogEntry, ClassifiedTerm, classify_business_description
 from services.analytics.scoring_worker import process_scoring_job_by_tenant
+from services.ingestion.connectors.khmdhs.afm import valid_greek_afm
 
 from ..auth import get_current_user, require_role
 from ..db import get_tenant_scoped_conn
@@ -43,9 +44,17 @@ class ProfileTermResponse(BaseModel):
     is_active: bool = True
 
 
+class CompanyRecord(BaseModel):
+    id: str
+    name: str
+
+
 class BusinessProfileResponse(BaseModel):
     id: str
     company_name: str | None = None
+    company_afm: str | None = None
+    # The company's records in the procurement data that carry this ΑΦΜ.
+    company_records: list[CompanyRecord] = Field(default_factory=list)
     description: str
     cpv_prefixes: list[str]
     keywords: list[str]
@@ -82,6 +91,9 @@ class BusinessProfileUpdate(BaseModel):
     # keeps. Left out, the saved values stay; null clears them.
     bid_cost: Decimal | None = Field(default=None, ge=0, le=10_000_000)
     margin_pct: Decimal | None = Field(default=None, ge=0, le=100)
+    # The company's own ΑΦΜ, so the verdict knows its contracts. Left out, the
+    # saved value stays; null clears it.
+    company_afm: str | None = Field(default=None, max_length=20)
     classify: bool = True
 
 
@@ -156,6 +168,26 @@ async def _classify(conn: AsyncConnection, description: str) -> list[ClassifiedT
     return classify_business_description(description, await _load_cpv_catalog(conn))
 
 
+_COMPANY_RECORDS = sa.text(
+    """
+    SELECT DISTINCT entity.id, entity.canonical_name
+    FROM entity_identifiers identifier JOIN entities entity ON entity.id = identifier.entity_id
+    WHERE identifier.scheme = 'AFM' AND identifier.value_normalized = :afm AND identifier.is_current
+    ORDER BY entity.canonical_name
+    """
+)
+
+
+def company_afm(value: str | None) -> str | None:
+    """Nine digits with a valid check digit, or None for an empty value."""
+    digits = "".join(char for char in value or "" if char.isdigit())
+    if not (value or "").strip():
+        return None
+    if len(digits) != 9 or not valid_greek_afm(digits):
+        raise HTTPException(status_code=422, detail="company_afm is not a valid Greek ΑΦΜ")
+    return digits
+
+
 async def _serialize(conn: AsyncConnection, profile_id: uuid.UUID) -> BusinessProfileResponse:
     row = (await conn.execute(sa.select(business_profiles).where(business_profiles.c.id == profile_id))).one()
     term_rows = (
@@ -165,9 +197,17 @@ async def _serialize(conn: AsyncConnection, profile_id: uuid.UUID) -> BusinessPr
             .order_by(business_profile_terms.c.confidence.desc(), business_profile_terms.c.label)
         )
     ).all()
+    records = []
+    if row.company_afm:
+        records = [
+            CompanyRecord(id=str(record.id), name=" ".join(str(record.canonical_name).replace(",", " ").split()))
+            for record in (await conn.execute(_COMPANY_RECORDS, {"afm": row.company_afm})).all()
+        ]
     return BusinessProfileResponse(
         id=str(row.id),
         company_name=row.company_name,
+        company_afm=row.company_afm,
+        company_records=records,
         description=row.description,
         cpv_prefixes=row.cpv_prefixes or [],
         keywords=row.keywords or [],
@@ -424,7 +464,10 @@ async def update_business_profile(
     cpv_prefixes = list(dict.fromkeys(body.cpv_prefixes or inferred_cpv))
     keywords = list(dict.fromkeys(body.keywords or inferred_keywords))
     profile_id = uuid.uuid4()
-    economics = {key: getattr(body, key) for key in ("bid_cost", "margin_pct") if key in body.model_fields_set}
+    # Fields a client may leave out to keep what is saved.
+    kept = {key: getattr(body, key) for key in ("bid_cost", "margin_pct") if key in body.model_fields_set}
+    if "company_afm" in body.model_fields_set:
+        kept["company_afm"] = company_afm(body.company_afm)
 
     await conn.execute(
         pg_insert(business_profiles)
@@ -436,7 +479,7 @@ async def update_business_profile(
             excluded_keywords=body.excluded_keywords,
             municipality=body.municipality, buyer_types=body.buyer_types,
             procedure_types=body.procedure_types, amount_min=body.amount_min,
-            amount_max=body.amount_max, classified_at=now, updated_at=now, **economics,
+            amount_max=body.amount_max, classified_at=now, updated_at=now, **kept,
         )
         .on_conflict_do_update(
             index_elements=[business_profiles.c.tenant_id],
@@ -447,7 +490,7 @@ async def update_business_profile(
                 "excluded_keywords": body.excluded_keywords,
                 "municipality": body.municipality, "buyer_types": body.buyer_types,
                 "procedure_types": body.procedure_types, "amount_min": body.amount_min,
-                "amount_max": body.amount_max, "classified_at": now, "updated_at": now, **economics,
+                "amount_max": body.amount_max, "classified_at": now, "updated_at": now, **kept,
                 "classification_version": business_profiles.c.classification_version + 1,
             },
         )

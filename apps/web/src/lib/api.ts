@@ -989,6 +989,13 @@ export interface DirectAwardWatchResponse {
   top_supplier_awards: number;
   measured_since: string | null;
   measured_until: string | null;
+  top_supplier_is_you?: boolean;
+  earlier_signed_on?: string | null;
+  earlier_supplier_names?: string[];
+  earlier_is_you?: boolean;
+  repeat_new_supplier_pct?: number | null;
+  repeat_scope?: string | null;
+  likely_current_supplier?: boolean;
 }
 
 export interface RenewalWatchResponse {
@@ -1293,6 +1300,10 @@ export interface ProfileTermResponse {
 export interface BusinessProfileResponse {
   id: string;
   company_name: string | null;
+  /** The company's own ΑΦΜ; the verdict uses its contracts. */
+  company_afm?: string | null;
+  /** The company's records in the procurement data that carry this ΑΦΜ. */
+  company_records?: Array<{ id: string; name: string }>;
   description: string;
   cpv_prefixes: string[];
   keywords: string[];

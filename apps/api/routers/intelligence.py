@@ -1289,6 +1289,15 @@ class DirectAwardWatchResponse(BaseModel):
     top_supplier_awards: int
     measured_since: str | None
     measured_until: str | None
+    top_supplier_is_you: bool = False
+    # The buyer's earlier contract this request repeats, if any, and how often
+    # such repeats went to a supplier new to the buyer.
+    earlier_signed_on: date | None = None
+    earlier_supplier_names: list[str] = []
+    earlier_is_you: bool = False
+    repeat_new_supplier_pct: float | None = None
+    repeat_scope: str | None = None
+    likely_current_supplier: bool = False
 
 
 @router.get("/direct-award-watch", response_model=list[DirectAwardWatchResponse])
@@ -1300,7 +1309,9 @@ async def direct_award_watch(
     """Requests to act on before the buyer signs a direct award (docs/architecture/direct-award.md)."""
     today = datetime.now(ZoneInfo("Europe/Athens")).date()
     rows = await direct_award_watch_for_tenant(conn, tenant_id=tenant_uuid(user), today=today, limit=limit)
-    return [DirectAwardWatchResponse(**asdict(row)) for row in rows]
+    return [
+        DirectAwardWatchResponse(**asdict(row), likely_current_supplier=row.likely_current_supplier) for row in rows
+    ]
 
 
 @router.get("/renewals", response_model=list[dict[str, Any]])

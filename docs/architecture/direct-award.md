@@ -9,7 +9,8 @@ so the company can ask the buyer to send it the invitation in time.
 | Part | Where |
 |---|---|
 | Bands, list, cache | `services/analytics/direct_award.py`, `direct_award_calibration.json` |
-| Measurement | `scripts/backtest_direct_award.py` |
+| Repeats and call-offs | `services/analytics/repeat_purchase.py`, `repeat_purchase_calibration.json` |
+| Measurement | `scripts/backtest_direct_award.py`, `scripts/backtest_repeat_purchase.py` |
 | Verdict rule | `LIKELY_DIRECT_AWARD` in `services/product/verdict.py` |
 | API | `GET /v1/intelligence/direct-award-watch` |
 | Screen | "Πριν την απευθείας ανάθεση" on the home page (`DirectAwardSection`) |
@@ -53,7 +54,16 @@ and at least 500 were signed (`MIN_DIRECT_PCT`, `MIN_SIGNED`).
 - Published within the band's usual signing window (the 75th percentile of days
   to contract); a request older than that drops off.
 - Beside each: the buyer's direct awards in the same CPV group (first three
-  digits) over the last year, how many suppliers got them and who got most.
+  digits) over the last year, how many suppliers got them and who got most
+  ("εσάς" when that is the workspace's own company).
+- Call-offs under a framework agreement are left out: only the agreement's
+  members can get them.
+- A request that repeats a contract the buyer signed in the 400 days before
+  names that contract's supplier and date. Order: the company's own repeats
+  first, then requests that repeat nothing (or repeat in a division where
+  newcomers still got 20% or more of repeats), then repeats that most likely
+  stay with the earlier supplier; by signing window within each. The
+  measurement is in [verdict.md](verdict.md#repeats-and-call-offs).
 
 Reading the radar's matches takes under a second; matching all 112,000 requests
 of 47 days again took 9–13 seconds during the history load. The cost: while the
@@ -70,6 +80,14 @@ After loading more history, or every few months:
 The period must end 120 days before the last contract loaded. `--history-from`
 is the first month of contracts loaded (default July 2025); a longer history
 makes "new supplier" stricter and the new-supplier shares lower.
+
+Repeats, with requests that have at least a year of contracts before them:
+
+    DATABASE_URL=postgresql://... python scripts/backtest_repeat_purchase.py \
+        --since 2026-07-01 --until 2026-08-15 --write
+
+`--similar-from 0.5 --similar-from 0.7` prints the numbers at other overlap
+cut-offs without writing them.
 
 ## Limits
 

@@ -2,9 +2,17 @@
 to a supplier without a tender.
 
 A buyer publishes its request for the money (αίτημα) before it buys. Most
-small requests end in a direct award, and in about half of those the buyer
-publishes no invitation at all: it asks the suppliers it knows. A company that
-wants to be asked has to tell the buyer before the contract is signed.
+small requests end in a direct award, and in some of those (6 to 31%, by
+amount) the buyer publishes no invitation at all: it asks the suppliers it
+knows. A company that wants to be asked has to tell the buyer before the
+contract is signed.
+
+Not every such request is worth the call. A call-off under a framework
+agreement goes only to the agreement's members, so it is left out. A request
+that repeats something the buyer bought before mostly goes to the earlier
+supplier (services/analytics/repeat_purchase.py); it is listed after the
+others, with that supplier named, unless the earlier supplier is the
+workspace's own company, which comes first.
 
 `direct_award_calibration.json` (from `scripts/backtest_direct_award.py`) says,
 per amount band, how often such requests ended in a direct award, how often
@@ -29,8 +37,16 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from services.alerts.evaluate import rule_matches
+from services.analytics.odds import OPEN_FROM
 from services.analytics.opportunity_scoring import profile_taxonomy_match_mode
 from services.analytics.quality_gate import eligible_act_sql
+from services.analytics.repeat_purchase import (
+    LOOKBACK_DAYS,
+    find_repeat,
+    is_framework_call_off,
+    load_earlier_contracts,
+    repeat_odds,
+)
 
 CALIBRATION_PATH = Path(__file__).with_name("direct_award_calibration.json")
 
@@ -118,13 +134,33 @@ class DirectAwardWatch:
     top_supplier_awards: int
     measured_since: str | None    # the requests the numbers come from
     measured_until: str | None
+    top_supplier_is_you: bool = False
+    # The buyer's earlier contract this request repeats, if any.
+    earlier_signed_on: date | None = None
+    earlier_supplier_names: tuple[str, ...] = ()
+    earlier_is_you: bool = False
+    # Of measured repeats in the request's CPV division (or all, when it has
+    # too few), the share given to a supplier new to the buyer.
+    repeat_new_supplier_pct: float | None = None
+    repeat_scope: str | None = None
+
+    @property
+    def likely_current_supplier(self) -> bool:
+        """It repeats another company's contract, and newcomers rarely get those."""
+        return (
+            self.earlier_signed_on is not None and not self.earlier_is_you
+            and self.repeat_new_supplier_pct is not None and self.repeat_new_supplier_pct < OPEN_FROM
+        )
 
 
 _PROFILE = sa.text(
     """
     SELECT cpv_prefixes, keywords, excluded_cpv_prefixes, excluded_keywords,
-           nuts_codes, municipality, amount_min, amount_max
-    FROM business_profiles WHERE tenant_id = CAST(:tenant_id AS uuid)
+           nuts_codes, municipality, amount_min, amount_max,
+           ARRAY(SELECT DISTINCT identifier.entity_id::TEXT FROM entity_identifiers identifier
+                  WHERE identifier.scheme = 'AFM' AND identifier.value_normalized = profile.company_afm
+                    AND identifier.is_current ORDER BY 1) AS own_ids
+    FROM business_profiles profile WHERE tenant_id = CAST(:tenant_id AS uuid)
     """
 )
 
@@ -248,7 +284,8 @@ async def direct_award_watch_for_tenant(
         "min_net": min_net,
         "max_net": max_net,
     }
-    key = json.dumps([params, filters, bands], default=str, sort_keys=True)
+    own_ids = frozenset(row["own_ids"] or ())
+    key = json.dumps([params, filters, bands, sorted(own_ids)], default=str, sort_keys=True)
     cached = _CACHE.get(key)
     if cached is not None and cached[0] > time.monotonic():
         return cached[1][:limit]
@@ -259,6 +296,8 @@ async def direct_award_watch_for_tenant(
         numbers = bands.get(band) if band else None
         if numbers is None or candidate["requested_on"] + timedelta(days=int(numbers["days_p75"])) < today:
             continue
+        if is_framework_call_off(candidate["title"]):
+            continue  # only the agreement's members can get it
         context = {
             "title": candidate["title"], "cpv_codes": candidate["cpv_codes"] or [],
             "main_cpv_codes": candidate["main_cpv_codes"] or [], "nuts_codes": candidate["nuts_codes"] or [],
@@ -268,7 +307,8 @@ async def direct_award_watch_for_tenant(
         if rule_matches(filters, context):
             candidates.append((candidate, band, numbers))
 
-    history: dict[tuple[str, str], list[tuple[str, int]]] = {}
+    history: dict[tuple[str, str], list[tuple[str, int, str]]] = {}
+    earlier: dict[str, list] = {}
     buyer_ids = sorted({str(candidate["buyer_id"]) for candidate, _, _ in candidates if candidate["buyer_id"]})
     if buyer_ids:
         result = await conn.execute(_BUYER_HISTORY, {
@@ -276,8 +316,12 @@ async def direct_award_watch_for_tenant(
         })
         for past in result.mappings():
             history.setdefault((str(past["buyer_id"]), past["cpv_group"]), []).append(
-                (past["supplier_name"], int(past["awards"])),
+                (past["supplier_name"], int(past["awards"]), str(past["supplier_id"])),
             )
+        first_request = min(candidate["requested_on"] for candidate, _, _ in candidates)
+        earlier = await load_earlier_contracts(
+            conn, buyer_ids, since=first_request - timedelta(days=LOOKBACK_DAYS), until=today,
+        )
 
     found: list[DirectAwardWatch] = []
     for candidate, band, numbers in candidates:
@@ -285,6 +329,11 @@ async def direct_award_watch_for_tenant(
             history.get((str(candidate["buyer_id"]), candidate["cpv_group"]), []),
             key=lambda item: (-item[1], item[0] or ""),
         )
+        repeat = find_repeat(
+            candidate["title"], earlier.get(str(candidate["buyer_id"]), ()),
+            before=candidate["requested_on"], process_id=str(candidate["process_id"]),
+        )
+        odds = repeat_odds((candidate["cpv_group"] or "")[:2] or None) if repeat else None
         found.append(DirectAwardWatch(
             request_act_id=str(candidate["id"]), process_id=str(candidate["process_id"]), title=candidate["title"],
             buyer_id=str(candidate["buyer_id"]) if candidate["buyer_id"] else None, buyer_name=candidate["buyer_name"],
@@ -295,11 +344,22 @@ async def direct_award_watch_for_tenant(
             invite_days=numbers.get("invite_days_median"),
             new_supplier_pct_invited=numbers.get("new_supplier_pct_invited"),
             new_supplier_pct_uninvited=numbers.get("new_supplier_pct_uninvited"), sample=numbers["signed"],
-            buyer_direct_awards=sum(awards for _, awards in past), buyer_suppliers=len(past),
+            buyer_direct_awards=sum(item[1] for item in past), buyer_suppliers=len(past),
             top_supplier_name=past[0][0] if past else None, top_supplier_awards=past[0][1] if past else 0,
             measured_since=measured.get("since"), measured_until=measured.get("until"),
+            top_supplier_is_you=bool(past) and past[0][2] in own_ids,
+            earlier_signed_on=repeat.signed_on if repeat else None,
+            earlier_supplier_names=repeat.supplier_names if repeat else (),
+            earlier_is_you=bool(repeat) and bool(own_ids & set(repeat.supplier_ids)),
+            repeat_new_supplier_pct=(odds or {}).get("new_supplier_pct"),
+            repeat_scope=(odds or {}).get("scope"),
         ))
-    found.sort(key=lambda item: (item.expected_to, -(item.amount or 0)))
+    # Its own renewals first, then the open ones, then those that most likely
+    # stay with the earlier supplier; by closing date within each.
+    found.sort(key=lambda item: (
+        0 if item.earlier_is_you else 2 if item.likely_current_supplier else 1,
+        item.expected_to, -(item.amount or 0),
+    ))
     if len(_CACHE) >= _CACHE_ENTRIES:
         _CACHE.pop(next(iter(_CACHE)))
     _CACHE[key] = (time.monotonic() + CACHE_SECONDS, found)

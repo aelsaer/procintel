@@ -723,6 +723,7 @@ function ProfileHome({
   feedback,
   savedAt,
   dirty,
+  companyRecords,
 }: {
   profile: BusinessProfile;
   appliedProfile: BusinessProfile;
@@ -745,6 +746,7 @@ function ProfileHome({
   feedback: string | null;
   savedAt: string | null;
   dirty: boolean;
+  companyRecords: string[];
 }) {
   const updating = updatePhase === "saving" || updatePhase === "scoring";
   const [manualCpv, setManualCpv] = useState("");
@@ -972,9 +974,23 @@ function ProfileHome({
       </section>
 
       <details className="advanced-profile profile-economics">
-        <summary><Euro size={16} aria-hidden="true" /> Κόστος προσφοράς και κέρδος</summary>
-        <p>Με αυτά τα δύο ποσά, η εκτίμηση κάθε διαγωνισμού λέει αν μπορεί να βγάλει το κόστος της προσφοράς σας.</p>
+        <summary><Euro size={16} aria-hidden="true" /> Η εταιρεία σας: ΑΦΜ, κόστος προσφοράς και κέρδος</summary>
+        <p>
+          Με το ΑΦΜ, η εκτίμηση ξέρει πού έχετε ήδη δουλέψει: τις δικές σας ανανεώσεις, τους φορείς που σας ξέρουν, και δεν σας βάζει στους ανταγωνιστές σας.
+          Με το κόστος και το κέρδος, λέει αν ένας διαγωνισμός μπορεί να βγάλει το κόστος της προσφοράς σας.
+        </p>
         <div className="compact-fields">
+          <label className="field-control">
+            <span>ΑΦΜ της εταιρείας σας</span>
+            <input inputMode="numeric" maxLength={9} value={profile.companyAfm} onChange={(event) => setField("companyAfm", event.target.value.replace(/\D/g, ""))} placeholder="9 ψηφία" />
+            {profile.companyAfm === appliedProfile.companyAfm && profile.companyAfm.length === 9 && (
+              <small className="field-hint">
+                {companyRecords.length
+                  ? `Στα δεδομένα: ${companyRecords.join(", ")}`
+                  : "Δεν βρέθηκαν συμβάσεις με αυτό το ΑΦΜ στα δεδομένα."}
+              </small>
+            )}
+          </label>
           <label className="field-control">
             <span>Κόστος μιας προσφοράς σε διαγωνισμό (€)</span>
             <input inputMode="decimal" value={profile.bidCost ?? ""} onChange={(event) => setField("bidCost", event.target.value)} placeholder="π.χ. 800" />
@@ -1004,10 +1020,6 @@ function ProfileHome({
           <label className="field-control">
             <span>Έως</span>
             <input type="date" value={profile.dateTo} onChange={(event) => setField("dateTo", event.target.value)} />
-          </label>
-          <label className="field-control">
-            <span>ΑΦΜ επιχείρησης</span>
-            <input inputMode="numeric" maxLength={9} value={profile.companyAfm} onChange={(event) => setField("companyAfm", event.target.value.replace(/\D/g, ""))} placeholder="για head-to-head" />
           </label>
           <label className="field-control">
             <span>Εξαιρούμενες λέξεις</span>
@@ -1267,12 +1279,33 @@ function percentRange(values: Array<number | null>): string | null {
 
 function buyerDirectHistory(item: DirectAwardWatchResponse): string {
   if (!item.buyer_direct_awards) return "Ο φορέας δεν έδωσε άλλη απευθείας ανάθεση σε αυτό το αντικείμενο τον τελευταίο χρόνο";
-  const top = item.top_supplier_name ?? "άγνωστος ανάδοχος";
+  const top = item.top_supplier_is_you ? "εσάς" : item.top_supplier_name ?? "άγνωστος ανάδοχος";
   if (item.buyer_direct_awards === 1) return `Τον τελευταίο χρόνο ο φορέας έδωσε μία απευθείας ανάθεση σε αυτό το αντικείμενο, σε ${top}`;
   const who = item.buyer_suppliers === 1
     ? `όλες σε ${top}`
     : `σε ${item.buyer_suppliers} αναδόχους, συχνότερα σε ${top} (${item.top_supplier_awards})`;
   return `Τον τελευταίο χρόνο ο φορέας έδωσε ${item.buyer_direct_awards} απευθείας αναθέσεις σε αυτό το αντικείμενο, ${who}`;
+}
+
+/** How often repeats went to a newcomer, for the rows that say "μάλλον μένει". */
+function repeatBasis(items: DirectAwardWatchResponse[]): string {
+  const locked = items.slice(0, 8).filter((item) => item.likely_current_supplier && item.repeat_new_supplier_pct != null);
+  if (!locked.length) return "";
+  const share = percentRange(locked.map((item) => item.repeat_new_supplier_pct ?? null));
+  return ` Όταν ένας φορέας ξαναγοράζει κάτι που έχει αγοράσει, εταιρεία νέα για αυτόν το πήρε μόνο στο ${share} των περιπτώσεων· γι' αυτό αυτά τα αιτήματα εμφανίζονται στο τέλος.`;
+}
+
+/** What the buyer bought before that this request repeats, if anything. */
+function repeatNote(item: DirectAwardWatchResponse): { text: string; tone: "yours" | "locked" | "info" } | null {
+  if (!item.earlier_signed_on) return null;
+  const when = formatDate(item.earlier_signed_on);
+  if (item.earlier_is_you) return { text: `Συνέχεια δικής σας σύμβασης: ο φορέας αγόρασε το ίδιο από εσάς στις ${when}`, tone: "yours" };
+  const names = item.earlier_supplier_names ?? [];
+  const who = names.length ? names.slice(0, 2).join(", ") + (names.length > 2 ? " κ.ά." : "") : "άλλον προμηθευτή";
+  if (item.likely_current_supplier) {
+    return { text: `Μάλλον μένει στον τωρινό προμηθευτή: ο φορέας αγόρασε το ίδιο από ${who} στις ${when}`, tone: "locked" };
+  }
+  return { text: `Ο φορέας αγόρασε κάτι παρόμοιο από ${who} στις ${when}`, tone: "info" };
 }
 
 /** Requests for funds that will most likely be given without a tender: the moment to ask to be invited. */
@@ -1304,6 +1337,9 @@ function DirectAwardSection({ items, loading }: { items: DirectAwardWatchRespons
                   <strong>{item.title ?? "Χωρίς τίτλο"}</strong>
                   <small><Building2 size={13} /> {item.buyer_name ?? "Άγνωστος φορέας"}</small>
                   <small>Αίτημα {formatDate(item.requested_on)} · {buyerDirectHistory(item)}</small>
+                  {repeatNote(item) && (
+                    <small className={`repeat-note is-${repeatNote(item)?.tone}`}>{repeatNote(item)?.text}</small>
+                  )}
                 </span>
                 <span className="home-opportunity-meta">
                   <strong>{formatCurrency(item.amount)}</strong>
@@ -1321,6 +1357,8 @@ function DirectAwardSection({ items, loading }: { items: DirectAwardWatchRespons
               {inviteDays ? ` Συνήθως ο φορέας δημοσιεύει πρόσκληση για προσφορές ${inviteDays} ημέρες μετά το αίτημα· στο ${uninvited} δεν δημοσιεύει καμία.` : ` Στο ${uninvited} δεν δημοσιεύεται πρόσκληση.`}
               {newInvited && newUninvited ? ` Με πρόσκληση, το ${newInvited} πήγε σε ανάδοχο που ο φορέας δεν είχε ξαναχρησιμοποιήσει· χωρίς πρόσκληση, μόνο το ${newUninvited}.` : ""}
               {" "}Ζητήστε από τον φορέα να σας στείλει την πρόσκληση.
+              {" "}Οι εκτελεστικές συμβάσεις συμφωνιών-πλαισίου δεν εμφανίζονται, γιατί τις παίρνουν μόνο τα μέλη της συμφωνίας.
+              {repeatBasis(items)}
             </p>
           )}
         </>
@@ -1862,7 +1900,7 @@ export default function IntelligencePage() {
       amountMin: saved.amount_min === null ? "0" : String(saved.amount_min),
       dateFrom: typeof preferences.dateFrom === "string" ? preferences.dateFrom : DEFAULT_PROFILE.dateFrom,
       dateTo: typeof preferences.dateTo === "string" ? preferences.dateTo : DEFAULT_PROFILE.dateTo,
-      companyAfm: typeof preferences.companyAfm === "string" ? preferences.companyAfm : "",
+      companyAfm: saved.company_afm ?? (typeof preferences.companyAfm === "string" ? preferences.companyAfm : ""),
       bidCost: savedNumber(saved.bid_cost),
       marginPct: savedNumber(saved.margin_pct),
     };
@@ -1960,6 +1998,9 @@ export default function IntelligencePage() {
         amount_max: null,
         bid_cost: parseEuros(profileDraft.bidCost),
         margin_pct: parsePercent(profileDraft.marginPct),
+        // A half-typed ΑΦΜ is left out, so the saved one stays.
+        ...(/^\d{9}$/.test(profileDraft.companyAfm) ? { company_afm: profileDraft.companyAfm }
+          : profileDraft.companyAfm === "" ? { company_afm: null } : {}),
         classify: true,
       });
       const nextProfile = {
@@ -1974,6 +2015,7 @@ export default function IntelligencePage() {
         municipality: saved.municipality ?? "",
         bidCost: savedNumber(saved.bid_cost),
         marginPct: savedNumber(saved.margin_pct),
+        companyAfm: saved.company_afm ?? profileDraft.companyAfm,
       };
       setProfileDraft(nextProfile);
       setAppliedProfile(nextProfile);
@@ -2184,6 +2226,7 @@ export default function IntelligencePage() {
             feedback={profileFeedback}
             savedAt={profileSavedAt}
             dirty={profileDirty}
+            companyRecords={(persistedProfile.result.data?.company_records ?? []).map((record) => record.name)}
           />
         )}
 

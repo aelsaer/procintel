@@ -1,0 +1,196 @@
+{
+  "requests": {
+    "since": "2026-07-01",
+    "until": "2026-08-15"
+  },
+  "history_from": "2025-07-01",
+  "follow_days": 120,
+  "similar_from": 0.6,
+  "made_at": "2026-12-19",
+  "overall": {
+    "direct_awards": 17340,
+    "cases": 4585,
+    "repeat_pct": 26.4,
+    "same_supplier_pct": 51.3,
+    "new_supplier_pct": 13.1,
+    "others_new_pct": 37.1
+  },
+  "divisions": {
+    "15": {
+      "direct_awards": 196,
+      "cases": 55,
+      "repeat_pct": 28.1,
+      "same_supplier_pct": 40.0,
+      "new_supplier_pct": 10.9,
+      "others_new_pct": 30.5
+    },
+    "24": {
+      "direct_awards": 226,
+      "cases": 79,
+      "repeat_pct": 35.0,
+      "same_supplier_pct": 73.4,
+      "new_supplier_pct": 6.3,
+      "others_new_pct": 41.5
+    },
+    "30": {
+      "direct_awards": 458,
+      "cases": 121,
+      "repeat_pct": 26.4,
+      "same_supplier_pct": 47.9,
+      "new_supplier_pct": 15.7,
+      "others_new_pct": 36.2
+    },
+    "31": {
+      "direct_awards": 412,
+      "cases": 91,
+      "repeat_pct": 22.1,
+      "same_supplier_pct": 56.0,
+      "new_supplier_pct": 9.9,
+      "others_new_pct": 37.4
+    },
+    "33": {
+      "direct_awards": 3688,
+      "cases": 1395,
+      "repeat_pct": 37.8,
+      "same_supplier_pct": 46.2,
+      "new_supplier_pct": 3.1,
+      "others_new_pct": 6.3
+    },
+    "34": {
+      "direct_awards": 719,
+      "cases": 211,
+      "repeat_pct": 29.3,
+      "same_supplier_pct": 27.0,
+      "new_supplier_pct": 23.2,
+      "others_new_pct": 34.4
+    },
+    "39": {
+      "direct_awards": 521,
+      "cases": 84,
+      "repeat_pct": 16.1,
+      "same_supplier_pct": 50.0,
+      "new_supplier_pct": 13.1,
+      "others_new_pct": 45.5
+    },
+    "42": {
+      "direct_awards": 334,
+      "cases": 53,
+      "repeat_pct": 15.9,
+      "same_supplier_pct": 50.9,
+      "new_supplier_pct": 7.5,
+      "others_new_pct": 37.0
+    },
+    "44": {
+      "direct_awards": 873,
+      "cases": 247,
+      "repeat_pct": 28.3,
+      "same_supplier_pct": 50.2,
+      "new_supplier_pct": 15.0,
+      "others_new_pct": 40.7
+    },
+    "45": {
+      "direct_awards": 1231,
+      "cases": 265,
+      "repeat_pct": 21.5,
+      "same_supplier_pct": 37.7,
+      "new_supplier_pct": 24.5,
+      "others_new_pct": 42.3
+    },
+    "50": {
+      "direct_awards": 1304,
+      "cases": 384,
+      "repeat_pct": 29.4,
+      "same_supplier_pct": 50.0,
+      "new_supplier_pct": 18.8,
+      "others_new_pct": 33.5
+    },
+    "60": {
+      "direct_awards": 175,
+      "cases": 49,
+      "repeat_pct": 28.0,
+      "same_supplier_pct": 61.2,
+      "new_supplier_pct": 10.2,
+      "others_new_pct": 37.3
+    },
+    "66": {
+      "direct_awards": 98,
+      "cases": 45,
+      "repeat_pct": 45.9,
+      "same_supplier_pct": 73.3,
+      "new_supplier_pct": 22.2,
+      "others_new_pct": 47.2
+    },
+    "71": {
+      "direct_awards": 688,
+      "cases": 124,
+      "repeat_pct": 18.0,
+      "same_supplier_pct": 72.6,
+      "new_supplier_pct": 10.5,
+      "others_new_pct": 66.8
+    },
+    "72": {
+      "direct_awards": 523,
+      "cases": 102,
+      "repeat_pct": 19.5,
+      "same_supplier_pct": 79.4,
+      "new_supplier_pct": 10.8,
+      "others_new_pct": 44.2
+    },
+    "77": {
+      "direct_awards": 262,
+      "cases": 68,
+      "repeat_pct": 26.0,
+      "same_supplier_pct": 52.9,
+      "new_supplier_pct": 17.6,
+      "others_new_pct": 40.2
+    },
+    "79": {
+      "direct_awards": 1791,
+      "cases": 343,
+      "repeat_pct": 19.2,
+      "same_supplier_pct": 67.9,
+      "new_supplier_pct": 17.5,
+      "others_new_pct": 51.0
+    },
+    "85": {
+      "direct_awards": 300,
+      "cases": 98,
+      "repeat_pct": 32.7,
+      "same_supplier_pct": 65.3,
+      "new_supplier_pct": 16.3,
+      "others_new_pct": 53.5
+    },
+    "90": {
+      "direct_awards": 702,
+      "cases": 206,
+      "repeat_pct": 29.3,
+      "same_supplier_pct": 62.1,
+      "new_supplier_pct": 18.4,
+      "others_new_pct": 43.8
+    },
+    "92": {
+      "direct_awards": 500,
+      "cases": 105,
+      "repeat_pct": 21.0,
+      "same_supplier_pct": 36.2,
+      "new_supplier_pct": 31.4,
+      "others_new_pct": 46.8
+    },
+    "98": {
+      "direct_awards": 167,
+      "cases": 49,
+      "repeat_pct": 29.3,
+      "same_supplier_pct": 44.9,
+      "new_supplier_pct": 16.3,
+      "others_new_pct": 46.6
+    }
+  },
+  "call_offs": {
+    "requests": 22,
+    "signed": 15,
+    "DIRECT": 9,
+    "new_supplier": 1,
+    "OPEN": 6,
+    "new_supplier_pct": 11.1
+  }
+}

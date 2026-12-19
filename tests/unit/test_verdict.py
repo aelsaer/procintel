@@ -28,7 +28,8 @@ def signals(winnability: str, *, streak: int = 1, months: int = 30, group: int =
             extra: list[Signal] | None = None) -> BidSignals:
     chance = {"OPEN": 48.0, "CONTESTED": 13.0, "LOCKED": 3.0}[winnability]
     rows = [
-        Signal("W-01", COMPUTABLE, "", 10, {"supplier_name": "ΑΛΦΑ ΑΕ", "streak": streak, "wins": streak}),
+        Signal("W-01", COMPUTABLE, "", 10,
+               {"supplier_id": "alfa", "supplier_name": "ΑΛΦΑ ΑΕ", "streak": streak, "wins": streak}),
         Signal("W-03", COMPUTABLE, "", group, {"newcomer_wins": 1, "newcomer_rate_pct": 35.0}),
         *(extra or []),
     ]
@@ -349,3 +350,69 @@ def test_a_cost_that_hardly_matters_is_said_plainly() -> None:
         signals("OPEN", extra=[DISCOUNT]),
     )
     assert "βγαίνει ακόμη κι αν κερδίζετε 1 στους 50" in worth(result).answer
+
+
+# --- the company's own contracts, repeats and call-offs ----------------------
+
+REPEAT = {"signed_on": date(2026, 2, 3), "supplier_names": ["ΒΗΤΑ ΑΕ"], "yours": False,
+          "new_supplier_pct": 10.8, "same_supplier_pct": 79.4, "cases": 102, "scope": "72"}
+
+
+def test_call_off_under_a_framework_agreement_is_a_skip() -> None:
+    result = decide(request(call_off=True), signals("OPEN"))
+    assert (result.verdict, result.decided_by, result.certainty) == ("SKIP", "FRAMEWORK_CALL_OFF", "HIGH")
+    assert "συμφωνίας-πλαισίου" in result.headline
+    # Even a large one that would otherwise wait for a call for bids.
+    assert decide(request(call_off=True, direct_award=None), signals("OPEN")).decided_by == "FRAMEWORK_CALL_OFF"
+
+
+def test_repeat_of_another_suppliers_contract_names_it_and_is_only_worth_a_thought() -> None:
+    result = decide(request(repeat=REPEAT), signals("OPEN"))
+    assert (result.verdict, result.decided_by) == ("CONSIDER", "CURRENT_SUPPLIER")
+    assert "ΒΗΤΑ ΑΕ" in result.headline and "03/02/2026" in result.headline
+    assert "(CPV 72)" in result.headline and "περίπου 1 στις 10 φορές" in result.headline
+
+
+def test_repeat_where_newcomers_almost_never_win_is_a_skip_and_open_ones_change_nothing() -> None:
+    assert decide(request(repeat={**REPEAT, "new_supplier_pct": 3.1}), signals("OPEN")).verdict == "SKIP"
+    assert "σχεδόν ποτέ" in decide(request(repeat={**REPEAT, "new_supplier_pct": 0.5}), signals("OPEN")).headline
+    assert decide(request(repeat={**REPEAT, "new_supplier_pct": 31.4}), signals("OPEN")).decided_by == "LIKELY_DIRECT_AWARD"
+
+
+def test_repeat_of_the_companys_own_contract_is_a_go() -> None:
+    result = decide(request(repeat={**REPEAT, "yours": True}), signals("LOCKED"))
+    assert (result.verdict, result.decided_by) == ("GO", "YOUR_REPEAT")
+    assert "από εσάς" in result.headline
+
+
+def test_repeat_past_its_signing_window_may_already_be_given() -> None:
+    result = decide(request(repeat=REPEAT, requested_on=date(2026, 10, 1)), signals("OPEN"))
+    assert (result.verdict, result.decided_by, result.certainty) == ("CONSIDER", "LIKELY_DIRECT_AWARD", "LOW")
+
+
+def test_the_buyers_current_supplier_is_told_to_go_not_that_the_door_is_closed() -> None:
+    result = decide(facts(own_supplier_ids=frozenset({"alfa"})), signals("LOCKED", streak=5))
+    assert (result.verdict, result.decided_by) == ("GO", "YOUR_BUYER")
+    assert "τις τελευταίες 5 φορές" in result.headline and "ΑΛΦΑ" not in result.headline
+
+
+def test_a_buyer_that_knows_the_company_is_worth_a_thought_even_when_closed_to_newcomers() -> None:
+    known = {"awards": 2, "last_on": date(2026, 11, 30)}
+    result = decide(facts(own_supplier_ids=frozenset({"itml"}), known_to_buyer=known), signals("LOCKED"))
+    assert (result.verdict, result.decided_by) == ("CONSIDER", "KNOWN_TO_BUYER")
+    assert "2 αναθέσεις, η τελευταία στις 30/11/2026" in result.headline
+    can_win = next(a for a in result.answers if a.key == "can_win")
+    assert "σας γνωρίζει" in can_win.answer and can_win.tone == "WARN"
+    # Another company's long streak still decides.
+    assert decide(facts(known_to_buyer=known), signals("LOCKED", streak=5)).decided_by == "SAME_WINNER"
+
+
+def test_the_company_is_not_its_own_rival() -> None:
+    found = [
+        {"supplier_id": "itml", "supplier_name": "ITML", "wins": 3, "won_at_buyer": True},
+        {"supplier_id": "beta", "supplier_name": "ΒΗΤΑ ΑΕ", "wins": 2, "won_at_buyer": False},
+    ]
+    extra = [Signal("W-06", COMPUTABLE, "", 9, {"competitors": found})]
+    result = decide(facts(own_supplier_ids=frozenset({"itml"})), signals("OPEN", extra=extra))
+    answer = next(a for a in result.answers if a.key == "rivals").answer
+    assert "ΒΗΤΑ ΑΕ" in answer and "ITML (" not in answer and "Εσείς έχετε 3 νίκες" in answer

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Iterable
 
@@ -11,10 +11,17 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from packages.domain.tables import tender_verdicts
-from services.analytics.bid_signals import BidSignals, compute_bid_signals
+from services.analytics.bid_signals import BidSignals, compute_bid_signals, procedure_category
 from services.analytics.direct_award import likely_direct_award
 from services.analytics.opportunity_scoring import profile_taxonomy_match_mode
 from services.analytics.quality_gate import eligible_act_sql
+from services.analytics.repeat_purchase import (
+    LOOKBACK_DAYS,
+    find_repeat,
+    is_framework_call_off,
+    load_earlier_contracts,
+    repeat_odds,
+)
 
 from .verdict import TenderFacts, Verdict, decide, profile_fit
 
@@ -24,6 +31,9 @@ _PROFILE = sa.text(
     """
     SELECT cpv_prefixes, keywords, excluded_cpv_prefixes, excluded_keywords,
            nuts_codes, municipality, amount_min, amount_max, bid_cost, margin_pct,
+           ARRAY(SELECT DISTINCT identifier.entity_id::TEXT FROM entity_identifiers identifier
+                  WHERE identifier.scheme = 'AFM' AND identifier.value_normalized = profile.company_afm
+                    AND identifier.is_current) AS own_ids,
            (SELECT feedback.label FROM opportunity_relevance_feedback feedback
              WHERE feedback.tenant_id = profile.tenant_id
                AND feedback.process_id = CAST(:process_id AS uuid)
@@ -48,6 +58,8 @@ _TENDER = sa.text(
           AND (act.happened_on IS NULL OR act.happened_on <= CURRENT_DATE)
     )
     SELECT
+        (SELECT process.buyer_entity_id FROM procurement_processes process
+          WHERE process.id = CAST(:process_id AS uuid)) AS buyer_id,
         (SELECT ARRAY_AGG(DISTINCT code.cpv_code)
            FROM act JOIN act_cpv_codes code ON code.act_id = act.id) AS cpv_codes,
         (SELECT ARRAY_AGG(DISTINCT code.cpv_code)
@@ -84,6 +96,41 @@ _TENDER = sa.text(
 )
 
 
+# The company's earlier awards and contracts from this buyer, other than this one.
+_KNOWN_TO_BUYER = sa.text(
+    f"""
+    SELECT COUNT(DISTINCT a.process_id) AS awards, MAX(a.submission_date) AS last_on
+    FROM act_parties party
+    JOIN procurement_acts a ON a.id = party.act_id
+    JOIN procurement_processes process ON process.id = a.process_id
+    WHERE party.entity_id = ANY(CAST(:own_ids AS UUID[])) AND party.party_role IN ('SUPPLIER', 'CONTRACTOR')
+      AND a.act_type IN ('AWARD', 'CONTRACT') AND {eligible_act_sql("a")}
+      AND process.buyer_entity_id = CAST(:buyer_id AS UUID) AND a.process_id <> CAST(:process_id AS UUID)
+      AND a.submission_date <= CAST(:today AS DATE)
+    """
+)
+
+
+async def _repeat_purchase(
+    conn: AsyncConnection, *, process_id: uuid.UUID, title: str | None, buyer_id: Any, before: Any,
+    main_cpv_codes: list[str], own_ids: frozenset[str],
+) -> dict[str, Any] | None:
+    earlier = await load_earlier_contracts(
+        conn, [buyer_id], since=before - timedelta(days=LOOKBACK_DAYS), until=before,
+    )
+    found = find_repeat(title, earlier.get(str(buyer_id), ()), before=before, process_id=str(process_id))
+    if found is None:
+        return None
+    division = min((code[:2] for code in main_cpv_codes), default=None)
+    odds = repeat_odds(division) or {}
+    return {
+        "signed_on": found.signed_on, "title": found.title, "supplier_names": list(found.supplier_names),
+        "yours": bool(own_ids & set(found.supplier_ids)), "similarity": found.similarity,
+        "new_supplier_pct": odds.get("new_supplier_pct"), "same_supplier_pct": odds.get("same_supplier_pct"),
+        "cases": odds.get("cases"), "scope": odds.get("scope"),
+    }
+
+
 async def load_tender_facts(
     conn: AsyncConnection,
     *,
@@ -112,8 +159,33 @@ async def load_tender_facts(
         field_match = True  # the owner said so; that outranks the CPV codes
     winners = [" ".join(str(name).replace(",", " ").split()) for name in tender["winners"] or ()]
     announced = bool(tender["announced"])
+    now = now or datetime.now(timezone.utc)
+    today = now.date()
+    direct_award = None if announced else likely_direct_award(tender["budget_net"])
+    own_ids = frozenset(profile["own_ids"] or ()) if profile else frozenset()
+    buyer_id = tender["buyer_id"]
+
+    known_to_buyer = None
+    if own_ids and buyer_id is not None:
+        known = (await conn.execute(_KNOWN_TO_BUYER, {
+            "own_ids": sorted(own_ids), "buyer_id": str(buyer_id), "process_id": str(process_id), "today": today,
+        })).mappings().one()
+        if known["awards"]:
+            known_to_buyer = {"awards": int(known["awards"]), "last_on": known["last_on"]}
+
+    # Only a direct award, or a request that is not announced, can be a
+    # call-off or a repeat that the earlier supplier keeps.
+    direct = direct_award is not None or procedure_category(tender["procedure_type"]) == "DIRECT"
+    call_off = (direct or not announced) and is_framework_call_off(title)
+    repeat = None
+    if direct and not call_off and buyer_id is not None:
+        repeat = await _repeat_purchase(
+            conn, process_id=process_id, title=title, buyer_id=buyer_id,
+            before=tender["requested_on"] or today, main_cpv_codes=list(tender["main_cpv_codes"] or ()),
+            own_ids=own_ids,
+        )
     return TenderFacts(
-        now=now or datetime.now(timezone.utc),
+        now=now,
         deadline=deadline,
         last_deadline=tender["last_deadline"],
         cancelled=bool(tender["cancelled"]),
@@ -130,9 +202,13 @@ async def load_tender_facts(
         budget_net=tender["budget_net"],
         procedure=tender["procedure_type"],
         requested_on=tender["requested_on"],
-        direct_award=None if announced else likely_direct_award(tender["budget_net"]),
+        direct_award=direct_award,
         bid_cost=profile["bid_cost"] if profile else None,
         margin_pct=profile["margin_pct"] if profile else None,
+        own_supplier_ids=own_ids,
+        known_to_buyer=known_to_buyer,
+        call_off=call_off,
+        repeat=repeat,
     )
 
 

@@ -6372,8 +6372,26 @@ body {
 }
 
 .advanced-profile.profile-economics .compact-fields {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   padding-bottom: 0.75rem;
+}
+
+.field-control .field-hint {
+  display: block;
+  margin-top: 0.25rem;
+  color: #56635d;
+  font-size: 0.7rem;
+  line-height: 1.3;
+}
+
+/* A direct-award request that repeats an earlier purchase. */
+.home-opportunity-copy small.repeat-note.is-yours {
+  color: #1f6b45;
+  font-weight: 600;
+}
+
+.home-opportunity-copy small.repeat-note.is-locked {
+  color: #8a5a00;
 }
 
 .market-pulse {
