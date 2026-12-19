@@ -934,17 +934,20 @@ async def compute_bid_signals(
     min_sample: int = DEFAULT_MIN_SAMPLE,
     min_history_months: int = DEFAULT_MIN_HISTORY_MONTHS,
     all_history: bool = False,
+    procedure_hint: str | None = None,
 ) -> BidSignals | None:
     """Signals for one process as of a date.
 
     Only well-covered months count, and only as many as the newcomer odds were
-    calibrated for; `all_history` drops that second limit (to calibrate)."""
+    calibrated for; `all_history` drops that second limit (to calibrate).
+    `procedure_hint` stands in for a procedure the process does not state yet
+    (a request for funds that will most likely become a direct award)."""
     target_row = (await conn.execute(_TARGET_SQL, {"process_id": process_id})).mappings().first()
     if target_row is None:
         return None
     target = dict(target_row)
     as_of = as_of or target["reference_date"] or date.today()
-    own_kind = procedure_group(target["procedure_type"])
+    own_kind = procedure_group(target["procedure_type"] or procedure_hint)
     monthly = (await conn.execute(_MONTHLY_AWARDS_SQL)).all()
     history_months = covered_months_before(as_of, {row.month: row.awards for row in monthly})
     if not all_history:

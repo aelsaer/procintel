@@ -1,9 +1,9 @@
 # Bid or skip: the verdict
 
 Every tender gets one of four answers and one sentence that explains it:
-**Go**, **Go with partner**, **Consider** or **Skip**. Below it, five questions
+**Go**, **Go with partner**, **Consider** or **Skip**. Below it, six questions
 are answered one by one: can I bid, can I win, at what price, is the buyer worth
-it, who will I face.
+it, who will I face, is it worth the cost.
 
 | Part | Where |
 |---|---|
@@ -23,9 +23,12 @@ The first rule that applies decides. `decided_by` names it.
 |---|---|
 | Skip | deadline passed; cancelled; already awarded |
 | Skip | not the profile's field; below its minimum amount; a missing legal or eligibility condition, which a partner cannot cover |
+| Skip | even if won, what the company keeps is less than its offer costs (`COSTS_MORE_THAN_IT_EARNS`; only with cost and margin in the profile, not for direct awards) |
 | Consider | the latest notice says the deadline passed but another current notice is still open |
 | Consider | too little to compare with: `NO_HISTORY`, certainty low |
 | **Skip** | newcomers win fewer than 8% of tenders that looked like this one. `SAME_WINNER` when the buyer gave something comparable to one company alone three or more times in a row (it is named), otherwise `CLOSED_TO_NEWCOMERS` |
+| Skip | it would not pay back the offer even if the company won as often as all newcomers together (`NOT_WORTH_COST`) |
+| Go / Consider | a request for funds of a size that almost always ends in a direct award (`LIKELY_DIRECT_AWARD`): ask the buyer for the invitation. Go when newcomers win 20% or more and the region fits; low certainty when the usual signing window has passed. See [direct-award.md](direct-award.md) |
 | Consider | only the buyer's request for funds is published, no call for bids yet (`NOT_ANNOUNCED`) |
 | Consider | newcomers win 8–20% |
 | Consider | fewer than 5 days left; another missing requirement; a profile without CPV codes or keywords |
@@ -46,6 +49,23 @@ tenders of 18 Dec 2026 with six sample profiles: 0–31 per profile dropped out,
 nearly all budget requests, research-project spending lists and event spending;
 a stationery tender (copy paper) and an electrical call (heating works) stayed in
 because of the group rule.
+
+## Is it worth the cost?
+
+With what one offer costs and the share of a contract the company keeps (both
+in the profile, both optional), the sixth answer turns the odds into money:
+
+- the price is the budget without VAT (or the budget over 1.24 when only the
+  amount with VAT is known), less the winners' usual discount (P-01 median);
+- what the company keeps if it wins is that price times its margin;
+- it must win at least 1 in (kept ÷ cost) such tenders to cover its offers;
+- newcomers as a group win the calibrated share. Since that is all newcomers
+  together, it is an upper limit for any one of them: "not worth it even in the
+  best case" is a safe Skip; a positive result says "if you are among the
+  strongest", never "you will earn".
+
+A direct award needs little more than a price, so its cost is not judged; the
+answer only says what the contract would leave.
 
 ## The odds
 

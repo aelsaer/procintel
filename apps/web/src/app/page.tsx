@@ -80,6 +80,7 @@ import {
   type RegionAnalyticsResponse,
   type RelevanceFeedbackResponse,
   type ComingUpResponse,
+  type DirectAwardWatchResponse,
   type RiskIndicatorResponse,
   type SearchResponse,
   type SearchResultItem,
@@ -163,7 +164,26 @@ const DEFAULT_PROFILE: BusinessProfile = {
   amountMin: "0",
   ...CURRENT_MONTH,
   companyAfm: "",
+  bidCost: "",
+  marginPct: "",
 };
+
+/** "1.500" and "1500,50" as typed in Greece; null when empty or not a number. */
+function parseEuros(value: string | undefined): number | null {
+  const text = String(value ?? "").replace(/[\s.€]/g, "").replace(",", ".");
+  const parsed = Number(text);
+  return text && Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
+
+function parsePercent(value: string | undefined): number | null {
+  const text = String(value ?? "").replace(/[\s%]/g, "").replace(",", ".");
+  const parsed = Number(text);
+  return text && Number.isFinite(parsed) && parsed >= 0 && parsed <= 100 ? parsed : null;
+}
+
+function savedNumber(value: number | string | null): string {
+  return value === null ? "" : String(Number(value));
+}
 
 const NUTS_REGIONS: MapRegion[] = [
   { code: "EL30", name: "Αττική", shortName: "Αττική" },
@@ -692,6 +712,8 @@ function ProfileHome({
   opportunities,
   comingUp,
   comingUpLoading,
+  directAward,
+  directAwardLoading,
   onDescriptionChange,
   onProfileChange,
   onApply,
@@ -712,6 +734,8 @@ function ProfileHome({
   opportunities: OpportunityIntelligenceResponse[];
   comingUp: ComingUpResponse[];
   comingUpLoading: boolean;
+  directAward: DirectAwardWatchResponse[];
+  directAwardLoading: boolean;
   onDescriptionChange: (value: string) => void;
   onProfileChange: (profile: BusinessProfile) => void;
   onApply: () => void;
@@ -726,7 +750,7 @@ function ProfileHome({
   const [manualCpv, setManualCpv] = useState("");
 
   function setField(
-    key: "nutsCode" | "municipality" | "amountMin" | "dateFrom" | "dateTo" | "companyAfm",
+    key: "nutsCode" | "municipality" | "amountMin" | "dateFrom" | "dateTo" | "companyAfm" | "bidCost" | "marginPct",
     value: string,
   ) {
     onProfileChange({ ...profile, [key]: value });
@@ -947,6 +971,21 @@ function ProfileHome({
         </aside>
       </section>
 
+      <details className="advanced-profile profile-economics">
+        <summary><Euro size={16} aria-hidden="true" /> Κόστος προσφοράς και κέρδος</summary>
+        <p>Με αυτά τα δύο ποσά, η εκτίμηση κάθε διαγωνισμού λέει αν μπορεί να βγάλει το κόστος της προσφοράς σας.</p>
+        <div className="compact-fields">
+          <label className="field-control">
+            <span>Κόστος μιας προσφοράς σε διαγωνισμό (€)</span>
+            <input inputMode="decimal" value={profile.bidCost ?? ""} onChange={(event) => setField("bidCost", event.target.value)} placeholder="π.χ. 800" />
+          </label>
+          <label className="field-control">
+            <span>Τι σας μένει από μια σύμβαση (%)</span>
+            <input inputMode="decimal" value={profile.marginPct ?? ""} onChange={(event) => setField("marginPct", event.target.value)} placeholder="π.χ. 12" />
+          </label>
+        </div>
+      </details>
+
       <details className="advanced-profile">
         <summary><Filter size={16} aria-hidden="true" /> Προηγμένα φίλτρα αγοράς</summary>
         <div className="compact-fields">
@@ -1026,6 +1065,7 @@ function ProfileHome({
         </div>
       </section>
 
+      <DirectAwardSection items={directAward} loading={directAwardLoading} />
       <ComingUpSection items={comingUp} loading={comingUpLoading} />
     </div>
   );
@@ -1214,6 +1254,78 @@ function BuyerLeaderboard({ buyers, loading }: { buyers: TopBuyerResponse[]; loa
         );
       })}
     </div>
+  );
+}
+
+function percentRange(values: Array<number | null>): string | null {
+  const known = values.filter((value): value is number => value !== null).map((value) => Math.round(value));
+  if (!known.length) return null;
+  const low = Math.min(...known);
+  const high = Math.max(...known);
+  return low === high ? `${low}%` : `${low}–${high}%`;
+}
+
+function buyerDirectHistory(item: DirectAwardWatchResponse): string {
+  if (!item.buyer_direct_awards) return "Ο φορέας δεν έδωσε άλλη απευθείας ανάθεση σε αυτό το αντικείμενο τον τελευταίο χρόνο";
+  const top = item.top_supplier_name ?? "άγνωστος ανάδοχος";
+  if (item.buyer_direct_awards === 1) return `Τον τελευταίο χρόνο ο φορέας έδωσε μία απευθείας ανάθεση σε αυτό το αντικείμενο, σε ${top}`;
+  const who = item.buyer_suppliers === 1
+    ? `όλες σε ${top}`
+    : `σε ${item.buyer_suppliers} αναδόχους, συχνότερα σε ${top} (${item.top_supplier_awards})`;
+  return `Τον τελευταίο χρόνο ο φορέας έδωσε ${item.buyer_direct_awards} απευθείας αναθέσεις σε αυτό το αντικείμενο, ${who}`;
+}
+
+/** Requests for funds that will most likely be given without a tender: the moment to ask to be invited. */
+function DirectAwardSection({ items, loading }: { items: DirectAwardWatchResponse[]; loading: boolean }) {
+  const basis = items[0];
+  const direct = percentRange(items.map((item) => item.direct_pct));
+  const uninvited = percentRange(items.map((item) => item.uninvited_pct));
+  const newInvited = percentRange(items.map((item) => item.new_supplier_pct_invited));
+  const newUninvited = percentRange(items.map((item) => item.new_supplier_pct_uninvited));
+  const inviteDays = percentRange(items.map((item) => item.invite_days))?.replaceAll("%", "");
+  return (
+    <section className="home-opportunities direct-award" aria-labelledby="direct-award-title">
+      <div className="section-heading compact-heading">
+        <div><span className="eyebrow">Πριν την απευθείας ανάθεση</span><h2 id="direct-award-title">Αιτήματα που μάλλον θα δοθούν χωρίς διαγωνισμό</h2></div>
+      </div>
+      {loading && <LoadingState label="Αναζήτηση πρόσφατων αιτημάτων" />}
+      {!loading && !items.length && (
+        <EmptyState
+          title="Κανένα πρόσφατο αίτημα στο αντικείμενό σας δεν περιμένει απευθείας ανάθεση"
+          detail="Εμφανίζονται αιτήματα για δαπάνη σε ποσά όπου η απευθείας ανάθεση είναι ο κανόνας, όσο δεν έχει βγει ακόμη πρόσκληση ή σύμβαση."
+        />
+      )}
+      {!loading && items.length > 0 && (
+        <>
+          <div className="home-opportunity-list">
+            {items.slice(0, 8).map((item) => (
+              <Link key={item.request_act_id} className="home-opportunity-row" href={`/processes/${item.process_id}`}>
+                <span className="home-opportunity-copy">
+                  <strong>{item.title ?? "Χωρίς τίτλο"}</strong>
+                  <small><Building2 size={13} /> {item.buyer_name ?? "Άγνωστος φορέας"}</small>
+                  <small>Αίτημα {formatDate(item.requested_on)} · {buyerDirectHistory(item)}</small>
+                </span>
+                <span className="home-opportunity-meta">
+                  <strong>{formatCurrency(item.amount)}</strong>
+                  <small><Clock3 size={13} /> σύμβαση συνήθως έως {formatDate(item.expected_to)}</small>
+                </span>
+                <ChevronRight size={17} aria-hidden="true" />
+              </Link>
+            ))}
+          </div>
+          {basis && (
+            <p className="coming-up-basis">
+              Αιτήματα για δαπάνη στο αντικείμενο και την περιοχή σας, χωρίς πρόσκληση ή σύμβαση ακόμη. Ποσά χωρίς ΦΠΑ.
+              {basis.measured_since && basis.measured_until ? ` Από τα αιτήματα αυτού του ποσού (${formatDate(basis.measured_since)} – ${formatDate(basis.measured_until)}) που έφτασαν σε σύμβαση,` : " Από τα αιτήματα αυτού του ποσού που έφτασαν σε σύμβαση,"}
+              {` το ${direct} δόθηκε με απευθείας ανάθεση.`}
+              {inviteDays ? ` Συνήθως ο φορέας δημοσιεύει πρόσκληση για προσφορές ${inviteDays} ημέρες μετά το αίτημα· στο ${uninvited} δεν δημοσιεύει καμία.` : ` Στο ${uninvited} δεν δημοσιεύεται πρόσκληση.`}
+              {newInvited && newUninvited ? ` Με πρόσκληση, το ${newInvited} πήγε σε ανάδοχο που ο φορέας δεν είχε ξαναχρησιμοποιήσει· χωρίς πρόσκληση, μόνο το ${newUninvited}.` : ""}
+              {" "}Ζητήστε από τον φορέα να σας στείλει την πρόσκληση.
+            </p>
+          )}
+        </>
+      )}
+    </section>
   );
 }
 
@@ -1554,6 +1666,13 @@ export default function IntelligencePage() {
     },
   });
 
+  const directAwardResults = useCustom<DirectAwardWatchResponse[]>({
+    url: "/v1/intelligence/direct-award-watch",
+    method: "get",
+    config: { query: { limit: 20 } },
+    queryOptions: { retry: 1, enabled: activeView === "home" },
+  });
+
   const comingUpResults = useCustom<ComingUpResponse[]>({
     url: "/v1/intelligence/coming-up",
     method: "get",
@@ -1744,6 +1863,8 @@ export default function IntelligencePage() {
       dateFrom: typeof preferences.dateFrom === "string" ? preferences.dateFrom : DEFAULT_PROFILE.dateFrom,
       dateTo: typeof preferences.dateTo === "string" ? preferences.dateTo : DEFAULT_PROFILE.dateTo,
       companyAfm: typeof preferences.companyAfm === "string" ? preferences.companyAfm : "",
+      bidCost: savedNumber(saved.bid_cost),
+      marginPct: savedNumber(saved.margin_pct),
     };
     let active = true;
     queueMicrotask(() => {
@@ -1837,6 +1958,8 @@ export default function IntelligencePage() {
         buyer_types: [], procedure_types: [],
         amount_min: Number(profileDraft.amountMin) || 0,
         amount_max: null,
+        bid_cost: parseEuros(profileDraft.bidCost),
+        margin_pct: parsePercent(profileDraft.marginPct),
         classify: true,
       });
       const nextProfile = {
@@ -1849,6 +1972,8 @@ export default function IntelligencePage() {
         excludedKeywords: saved.excluded_keywords,
         nutsCode: saved.nuts_codes[0] ?? nextRegion,
         municipality: saved.municipality ?? "",
+        bidCost: savedNumber(saved.bid_cost),
+        marginPct: savedNumber(saved.margin_pct),
       };
       setProfileDraft(nextProfile);
       setAppliedProfile(nextProfile);
@@ -2048,6 +2173,8 @@ export default function IntelligencePage() {
             opportunities={opportunities}
             comingUp={Array.isArray(comingUpResults.result.data) ? comingUpResults.result.data : []}
             comingUpLoading={comingUpResults.query.isLoading}
+            directAward={Array.isArray(directAwardResults.result.data) ? directAwardResults.result.data : []}
+            directAwardLoading={directAwardResults.query.isLoading}
             onDescriptionChange={changeCompanyDescription}
             onProfileChange={changeProfileDraft}
             onApply={() => setProfileConfirmationOpen(true)}

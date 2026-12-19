@@ -966,6 +966,31 @@ export interface ComingUpResponse {
   announced_process_id: string | null;
 }
 
+export interface DirectAwardWatchResponse {
+  request_act_id: string;
+  process_id: string;
+  title: string | null;
+  buyer_id: string | null;
+  buyer_name: string | null;
+  amount: number | string;
+  requested_on: string;
+  expected_from: string;
+  expected_to: string;
+  band: string;
+  direct_pct: number;
+  uninvited_pct: number;
+  invite_days: number | null;
+  new_supplier_pct_invited: number | null;
+  new_supplier_pct_uninvited: number | null;
+  sample: number;
+  buyer_direct_awards: number;
+  buyer_suppliers: number;
+  top_supplier_name: string | null;
+  top_supplier_awards: number;
+  measured_since: string | null;
+  measured_until: string | null;
+}
+
 export interface RenewalWatchResponse {
   contract_act_id: string;
   process_id: string;
@@ -1279,6 +1304,8 @@ export interface BusinessProfileResponse {
   procedure_types: string[];
   amount_min: number | string | null;
   amount_max: number | string | null;
+  bid_cost: number | string | null;
+  margin_pct: number | string | null;
   classification_version: number;
   classified_at: string | null;
   updated_at: string;

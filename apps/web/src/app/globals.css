@@ -6364,6 +6364,18 @@ body {
   padding: 0 0.8rem 0.75rem;
 }
 
+.profile-economics p {
+  margin: 0;
+  padding: 0.6rem 0.8rem 0;
+  color: #56635d;
+  font-size: 0.76rem;
+}
+
+.advanced-profile.profile-economics .compact-fields {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding-bottom: 0.75rem;
+}
+
 .market-pulse {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -6479,8 +6491,9 @@ a.home-opportunity-row:hover {
   font-size: 0.82rem;
 }
 
-/* "What is coming next": no verdict column, and a line on how much to trust it. */
-.coming-up .home-opportunity-row {
+/* "What is coming next" and "before the direct award": no verdict column, and a line on how much to trust it. */
+.coming-up .home-opportunity-row,
+.direct-award .home-opportunity-row {
   grid-template-columns: minmax(0, 1fr) minmax(150px, auto) 1.4rem;
 }
 
@@ -6998,7 +7011,8 @@ a.home-opportunity-row:hover {
     grid-template-columns: minmax(0, 1fr) 1.3rem;
   }
 
-  .coming-up .home-opportunity-row {
+  .coming-up .home-opportunity-row,
+  .direct-award .home-opportunity-row {
     grid-template-columns: minmax(0, 1fr) 1.3rem;
   }
 
@@ -7718,7 +7732,8 @@ a.competition-person:hover {
 }
 
 @media (max-width: 580px) {
-  .advanced-profile .compact-fields {
+  .advanced-profile .compact-fields,
+  .advanced-profile.profile-economics .compact-fields {
     grid-template-columns: 1fr;
   }
 

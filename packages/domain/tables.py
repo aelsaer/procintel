@@ -1240,6 +1240,8 @@ business_profiles = sa.Table(
     sa.Column("procedure_types", sa.ARRAY(sa.Text), nullable=False, server_default="{}"),
     sa.Column("amount_min", sa.Numeric(18, 2)),
     sa.Column("amount_max", sa.Numeric(18, 2)),
+    sa.Column("bid_cost", sa.Numeric(12, 2)),     # what preparing one offer costs the company
+    sa.Column("margin_pct", sa.Numeric(5, 2)),    # what it keeps from a contract it wins, in %
     sa.Column("classification_version", sa.Integer, nullable=False, server_default="1"),
     sa.Column("classified_at", sa.TIMESTAMP(timezone=True)),
     sa.Column("created_by", UUID(as_uuid=True), sa.ForeignKey("users.id")),

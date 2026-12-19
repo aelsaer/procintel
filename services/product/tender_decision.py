@@ -12,15 +12,18 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from packages.domain.tables import tender_verdicts
 from services.analytics.bid_signals import BidSignals, compute_bid_signals
+from services.analytics.direct_award import likely_direct_award
 from services.analytics.opportunity_scoring import profile_taxonomy_match_mode
 from services.analytics.quality_gate import eligible_act_sql
 
 from .verdict import TenderFacts, Verdict, decide, profile_fit
 
+DIRECT_AWARD = "Απευθείας ανάθεση"
+
 _PROFILE = sa.text(
     """
     SELECT cpv_prefixes, keywords, excluded_cpv_prefixes, excluded_keywords,
-           nuts_codes, municipality, amount_min, amount_max,
+           nuts_codes, municipality, amount_min, amount_max, bid_cost, margin_pct,
            (SELECT feedback.label FROM opportunity_relevance_feedback feedback
              WHERE feedback.tenant_id = profile.tenant_id
                AND feedback.process_id = CAST(:process_id AS uuid)
@@ -33,7 +36,7 @@ _PROFILE = sa.text(
 _TENDER = sa.text(
     f"""
     WITH act AS MATERIALIZED (
-        SELECT a.id, a.act_type, a.submission_deadline,
+        SELECT a.id, a.act_type, a.submission_deadline, a.amount_net, a.procedure_type, a.submission_date,
                COALESCE(a.decision_date, a.publication_date, a.submission_date) AS happened_on
         FROM procurement_acts a
         WHERE a.process_id = CAST(:process_id AS uuid) AND {eligible_act_sql("a")}
@@ -56,6 +59,15 @@ _TENDER = sa.text(
            FROM act JOIN act_locations place ON place.act_id = act.id) AS location_names,
         (SELECT MAX(act.submission_deadline) FROM act
           WHERE act.act_type IN ('REQUEST', 'APPROVED_REQUEST', 'NOTICE')) AS last_deadline,
+        -- The published date, as the direct-award numbers were measured from it.
+        (SELECT MIN(COALESCE(act.submission_date, act.happened_on)) FROM act
+          WHERE act.act_type = 'REQUEST') AS requested_on,
+        (SELECT act.amount_net FROM act
+          WHERE act.act_type IN ('NOTICE', 'REQUEST') AND act.amount_net > 0
+          ORDER BY (act.act_type = 'NOTICE') DESC, act.happened_on DESC NULLS LAST, act.id LIMIT 1) AS budget_net,
+        (SELECT act.procedure_type FROM act
+          WHERE act.act_type = 'NOTICE' AND act.procedure_type IS NOT NULL
+          ORDER BY act.happened_on DESC NULLS LAST, act.id LIMIT 1) AS procedure_type,
         EXISTS (SELECT 1 FROM completed) AS awarded,
         EXISTS (SELECT 1 FROM act WHERE act.act_type IN ('NOTICE', 'TED_NOTICE')) AS announced,
         (SELECT MIN(completed.happened_on) FROM completed
@@ -99,12 +111,13 @@ async def load_tender_facts(
     if profile is not None and profile["feedback"] == "RELEVANT":
         field_match = True  # the owner said so; that outranks the CPV codes
     winners = [" ".join(str(name).replace(",", " ").split()) for name in tender["winners"] or ()]
+    announced = bool(tender["announced"])
     return TenderFacts(
         now=now or datetime.now(timezone.utc),
         deadline=deadline,
         last_deadline=tender["last_deadline"],
         cancelled=bool(tender["cancelled"]),
-        announced=bool(tender["announced"]),
+        announced=announced,
         awarded=bool(tender["awarded"]),
         awarded_to=winners[0] if len(winners) == 1 else (f"{winners[0]} και άλλες" if winners else None),
         awarded_on=tender["awarded_on"],
@@ -114,6 +127,12 @@ async def load_tender_facts(
         amount_min=profile["amount_min"] if profile else None,
         amount_max=profile["amount_max"] if profile else None,
         requirements=tuple(dict(requirement) for requirement in requirements),
+        budget_net=tender["budget_net"],
+        procedure=tender["procedure_type"],
+        requested_on=tender["requested_on"],
+        direct_award=None if announced else likely_direct_award(tender["budget_net"]),
+        bid_cost=profile["bid_cost"] if profile else None,
+        margin_pct=profile["margin_pct"] if profile else None,
     )
 
 
@@ -263,7 +282,11 @@ async def decide_tender(
         conn, process_id=process_id, tenant_id=tenant_id, title=tender["title"], budget=tender["budget"],
         deadline=tender["deadline"], requirements=requirements,
     )
-    signals = await compute_bid_signals(conn, process_id)
+    # A request that will most likely become a direct award is compared with
+    # direct awards, not with tenders.
+    signals = await compute_bid_signals(
+        conn, process_id, procedure_hint=DIRECT_AWARD if facts.direct_award else None,
+    )
     return decide(facts, signals), signals
 
 

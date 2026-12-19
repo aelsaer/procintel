@@ -31,6 +31,7 @@ from packages.domain.tables import (
 )
 
 from services.analytics.coming_up import coming_up_for_tenant
+from services.analytics.direct_award import direct_award_watch_for_tenant
 from services.analytics.quality_gate import eligible_act_sql
 from services.analytics.risk_indicators import compute_risk_indicators
 from services.intelligence.tender_brief import links_for_display_identifier
@@ -1259,6 +1260,47 @@ async def coming_up(
         conn, tenant_id=tenant_uuid(user), today=today, horizon_days=horizon_days, limit=limit,
     )
     return [ComingUpResponse(**asdict(row)) for row in rows]
+
+
+class DirectAwardWatchResponse(BaseModel):
+    """A request for funds in the workspace's field that will most likely be
+    given without a tender, with the measured numbers for requests of its size
+    and what the buyer did in the same field over the last year."""
+
+    request_act_id: str
+    process_id: str
+    title: str | None
+    buyer_id: str | None
+    buyer_name: str | None
+    amount: Decimal
+    requested_on: date
+    expected_from: date
+    expected_to: date
+    band: str
+    direct_pct: float
+    uninvited_pct: float
+    invite_days: int | None
+    new_supplier_pct_invited: float | None
+    new_supplier_pct_uninvited: float | None
+    sample: int
+    buyer_direct_awards: int
+    buyer_suppliers: int
+    top_supplier_name: str | None
+    top_supplier_awards: int
+    measured_since: str | None
+    measured_until: str | None
+
+
+@router.get("/direct-award-watch", response_model=list[DirectAwardWatchResponse])
+async def direct_award_watch(
+    limit: int = Query(default=20, ge=1, le=100),
+    conn: AsyncConnection = Depends(get_tenant_scoped_conn),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> list[DirectAwardWatchResponse]:
+    """Requests to act on before the buyer signs a direct award (docs/architecture/direct-award.md)."""
+    today = datetime.now(ZoneInfo("Europe/Athens")).date()
+    rows = await direct_award_watch_for_tenant(conn, tenant_id=tenant_uuid(user), today=today, limit=limit)
+    return [DirectAwardWatchResponse(**asdict(row)) for row in rows]
 
 
 @router.get("/renewals", response_model=list[dict[str, Any]])

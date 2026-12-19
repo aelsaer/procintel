@@ -556,3 +556,26 @@ test("home shows what may be signed again soon, with how often that happens", as
     await expect(section.locator(".coming-up-basis")).toContainText("ξαναϋπογράφηκε");
   }
 });
+
+test("home lists small requests that will likely be given without a tender", async ({ page }) => {
+  await page.goto("/");
+  const section = page.locator("section.direct-award");
+  await expect(section.getByRole("heading", { name: "Αιτήματα που μάλλον θα δοθούν χωρίς διαγωνισμό" })).toBeVisible({ timeout: 60_000 });
+  const rows = section.locator(".home-opportunity-row");
+  await expect(rows.first().or(section.getByText("Κανένα πρόσφατο αίτημα"))).toBeVisible({ timeout: 60_000 });
+  if (await rows.count()) {
+    await expect(rows.first()).toContainText("Αίτημα");
+    await expect(rows.first()).toContainText("σύμβαση συνήθως έως");
+    await expect(section.locator(".coming-up-basis")).toContainText("απευθείας ανάθεση");
+    await expect(section.locator(".coming-up-basis")).toContainText("να σας στείλει την πρόσκληση");
+  }
+});
+
+test("the profile keeps what an offer costs and what a contract leaves", async ({ page }) => {
+  await page.goto("/");
+  const economics = page.locator("details.profile-economics");
+  await expect(economics).toBeVisible({ timeout: 60_000 });
+  await economics.locator("summary").click();
+  await expect(economics.getByLabel("Κόστος μιας προσφοράς σε διαγωνισμό (€)")).toBeVisible();
+  await expect(economics.getByLabel("Τι σας μένει από μια σύμβαση (%)")).toBeVisible();
+});

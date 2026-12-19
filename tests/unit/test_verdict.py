@@ -166,11 +166,12 @@ def test_dates_are_shown_as_people_in_greece_read_them() -> None:
     assert greek_day(datetime(2026, 7, 22, 12, 0, tzinfo=timezone.utc)) == "22/07/2026"
 
 
-def test_the_five_answers_are_always_there_and_admit_what_is_missing() -> None:
+def test_the_six_answers_are_always_there_and_admit_what_is_missing() -> None:
     answers = {answer.key: answer for answer in decide(facts(requirements=()), None).answers}
-    assert list(answers) == ["can_bid", "can_win", "price", "buyer", "rivals"]
-    assert {answers[key].tone for key in ("can_win", "price", "buyer", "rivals")} == {"UNKNOWN"}
+    assert list(answers) == ["can_bid", "can_win", "price", "buyer", "rivals", "worth"]
+    assert {answers[key].tone for key in ("can_win", "price", "buyer", "rivals", "worth")} == {"UNKNOWN"}
     assert "δεν έχουν ελεγχθεί" in answers["can_bid"].answer
+    assert "κοστίζει μια προσφορά" in answers["worth"].answer
 
 
 def test_price_answer_turns_the_discount_into_euros() -> None:
@@ -233,3 +234,118 @@ def test_profile_fit_reads_only_the_main_code_of_a_budget_request() -> None:
 
     assert fit(("03100000-2",)) == (False, True)
     assert fit(("77312000-6",)) == (True, True)
+
+
+# --- what bidding is worth --------------------------------------------------
+
+DISCOUNT = Signal("P-01", COMPUTABLE, "", 24, {"p25": 5.0, "median": 10.0, "p75": 15.0, "min": 0.0, "max": 30.0})
+
+
+def worth(result) -> object:
+    return next(answer for answer in result.answers if answer.key == "worth")
+
+
+def test_a_tender_whose_profit_cannot_pay_for_the_offer_is_a_skip() -> None:
+    # 100.000 € net, winners give 10% off, 1% margin: 900 € kept against 1.500 € to prepare.
+    result = decide(
+        facts(budget_net=Decimal(100000), bid_cost=Decimal(1500), margin_pct=Decimal(1)),
+        signals("OPEN", extra=[DISCOUNT]),
+    )
+    assert (result.verdict, result.decided_by, result.certainty) == ("SKIP", "COSTS_MORE_THAN_IT_EARNS", "MEDIUM")
+    assert "900 €" in result.headline and "1.500 €" in result.headline
+    assert worth(result).tone == "BAD"
+
+
+def test_odds_too_low_for_the_cost_is_a_skip_even_in_the_best_case() -> None:
+    # 9.000 € kept if won; 2.000 € per offer means winning 1 in 4. Newcomers win about 1 in 8 together.
+    result = decide(
+        facts(budget_net=Decimal(100000), bid_cost=Decimal(2000), margin_pct=Decimal(10)),
+        signals("CONTESTED", extra=[DISCOUNT]),
+    )
+    assert (result.verdict, result.decided_by) == ("SKIP", "NOT_WORTH_COST")
+    assert "1 στους 4" in result.headline
+    assert worth(result).tone == "BAD" and "ούτε στην καλύτερη περίπτωση" in worth(result).answer
+
+
+def test_a_tender_that_pays_back_easily_keeps_its_verdict_and_says_so() -> None:
+    result = decide(
+        facts(budget_net=Decimal(100000), bid_cost=Decimal(500), margin_pct=Decimal(10)),
+        signals("OPEN", extra=[DISCOUNT]),
+    )
+    assert (result.verdict, result.decided_by) == ("GO", "GOOD_ODDS")
+    answer = worth(result)
+    assert answer.tone == "GOOD"
+    assert "9.000 €" in answer.answer and "1 στους 18" in answer.answer and "όλες μαζί" in answer.answer
+
+
+def test_without_vat_free_amount_the_budget_is_taken_without_standard_vat() -> None:
+    result = decide(facts(budget=Decimal(124000), bid_cost=Decimal(500), margin_pct=Decimal(10)), signals("OPEN"))
+    assert "10.000 €" in worth(result).answer
+
+
+def test_direct_awards_are_not_judged_by_the_cost_of_a_tender() -> None:
+    result = decide(
+        facts(procedure="Απευθείας ανάθεση", budget_net=Decimal(10000), bid_cost=Decimal(5000), margin_pct=Decimal(10)),
+        signals("OPEN"),
+    )
+    assert result.decided_by == "GOOD_ODDS"
+    assert worth(result).tone == "INFO" and "οικονομική προσφορά" in worth(result).answer
+
+
+# --- requests that will most likely become direct awards --------------------
+
+BAND = {"band": "10000-20000", "signed": 7000, "direct_pct": 90.7, "uninvited_pct": 52.0,
+        "days_p25": 12, "days_median": 22, "days_p75": 40}
+
+
+def request(**changes) -> TenderFacts:
+    base = dict(announced=False, deadline=None, direct_award=BAND, requested_on=date(2026, 12, 10),
+                budget_net=Decimal(15000), requirements=())
+    return facts(**{**base, **changes})
+
+
+def test_small_request_says_to_ask_the_buyer_before_it_signs() -> None:
+    result = decide(request(), signals("OPEN"))
+    assert (result.verdict, result.decided_by) == ("GO", "LIKELY_DIRECT_AWARD")
+    assert "απευθείας ανάθεση" in result.headline and "19/01/2027" in result.headline
+    assert "9 στα 10" in result.headline and "να σας στείλει την πρόσκληση" in result.headline
+
+
+def test_direct_award_odds_are_worded_for_awards_when_compared_with_awards() -> None:
+    compared = signals("OPEN")
+    compared = BidSignals(**{**compared.__dict__, "group_procedures": "DIRECT"})
+    result = decide(request(), compared)
+    assert "απευθείας αναθέσεις, εταιρείες νέες για τον φορέα πήραν περίπου τις μισές" in result.headline
+
+
+def test_request_with_contested_odds_or_outside_the_region_is_only_worth_a_thought() -> None:
+    assert decide(request(), signals("CONTESTED")).verdict == "CONSIDER"
+    assert decide(request(region_match=False), signals("OPEN")).verdict == "CONSIDER"
+
+
+def test_request_from_a_buyer_that_keeps_its_suppliers_is_still_a_skip() -> None:
+    assert decide(request(), signals("LOCKED")).decided_by == "CLOSED_TO_NEWCOMERS"
+
+
+def test_request_without_odds_still_says_what_to_do() -> None:
+    result = decide(request(), unknown())
+    assert (result.verdict, result.decided_by, result.certainty) == ("CONSIDER", "LIKELY_DIRECT_AWARD", "LOW")
+
+
+def test_request_past_its_usual_window_may_already_be_given() -> None:
+    result = decide(request(requested_on=date(2026, 10, 1)), signals("OPEN"))
+    assert (result.verdict, result.certainty) == ("CONSIDER", "LOW")
+    assert "μπορεί να έχει ήδη δοθεί" in result.headline
+
+
+def test_large_request_still_waits_for_the_call_for_bids() -> None:
+    result = decide(request(direct_award=None, budget_net=Decimal(300000)), signals("OPEN"))
+    assert result.decided_by == "NOT_ANNOUNCED"
+
+
+def test_a_cost_that_hardly_matters_is_said_plainly() -> None:
+    result = decide(
+        facts(budget_net=Decimal(400000), bid_cost=Decimal(300), margin_pct=Decimal(10)),
+        signals("OPEN", extra=[DISCOUNT]),
+    )
+    assert "βγαίνει ακόμη κι αν κερδίζετε 1 στους 50" in worth(result).answer

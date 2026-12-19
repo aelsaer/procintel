@@ -101,6 +101,9 @@ When the workers have finished, in this order:
 9. Run `python -m services.competitors.bidder_scan` once the new award
    decisions are downloaded and linked to their tenders. Until then "who beats
    whom" rests on the 7,000 decisions loaded by August.
+10. Re-measure the direct-award bands once requests and contracts are in for
+    a later period (`scripts/backtest_direct_award.py --write`, see
+    `docs/architecture/direct-award.md`); ship the JSON like the odds file.
 
 Found on the way, to fix:
 
@@ -118,6 +121,13 @@ Found on the way, to fix:
 - The Competitors tab's "likely competitors" counts any supplier of the buyer,
   so the Ministry of Finance or ΕΛΤΑ can appear for a cleaning tender. The bid
   report's "who will I face" (bid_signals) does not have this problem.
+- The API keeps SQLAlchemy's default pool (5 connections plus 10). On
+  19 December, while the loaders ran, a few home-page loads in a row filled it
+  with slow analytics queries; `/v1/workspace/me` waited 30 s, failed with 500,
+  and the page sent the user to the login screen as if logged out. Two fixes,
+  not made yet: a larger pool (Postgres allows 100, about 16 in use), and
+  treating a server error in the session check as "try again", not "logged
+  out" (`apps/web/src/lib/auth-provider.ts`, `check`).
 
 - Fixed 19 December: demo entity `00000000-0000-0000-0000-000000000202` held
   ΔΕΗ's ΑΦΜ (090000045), so ΔΕΗ's awards showed as "ΑΛΦΑ ΚΑΘΑΡΙΣΜΟΙ ΙΚΕ".
@@ -134,6 +144,17 @@ Found on the way, to fix:
 - Contract end dates are no longer shown as renewals: the Analytics card and
   the "Renewal signals" figure are gone, and the buyer page lists them as
   plain end dates. The API `/v1/intelligence/renewals` stays.
+- Added 19 December, two parts of "is it worth bidding":
+  - "Πριν την απευθείας ανάθεση" on the home page and the verdict rule
+    `LIKELY_DIRECT_AWARD`: recent requests up to 60,000 euros net in the
+    workspace's field, before any invitation. It reads the radar's
+    `opportunity_scores`, so while the scoring trigger is off it is only as new
+    as the last scoring run. `docs/architecture/direct-award.md`.
+  - Migration 70 (`bid_cost`, `margin_pct` on `business_profiles`), applied to
+    the live database and recorded on 19 December. With both filled in, the
+    verdict's sixth answer "Αξίζει το κόστος;" and the Skip rules
+    `COSTS_MORE_THAN_IT_EARNS` and `NOT_WORTH_COST` apply; empty, nothing
+    changes. The main workspace has neither set.
 
 ## Competitor web and media intelligence — 16 December
 

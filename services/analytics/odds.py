@@ -132,8 +132,17 @@ def estimate(
     return Odds(score=score, newcomer_pct=band["newcomer_pct"], tenders=band["tenders"])
 
 
-def in_words(pct: float) -> str:
-    """A chance people can picture: "3 στους 100", "1 στους 4"."""
+def in_words(pct: float, *, feminine: bool = False) -> str:
+    """A chance people can picture: "3 στους 100", "1 στους 4".
+
+    `feminine` for counts of feminine nouns: "1 στις 4" (αναθέσεις)."""
+    words = _in_words(pct)
+    if feminine:
+        words = words.replace("τους μισούς", "τις μισές").replace("στους", "στις").replace("κανέναν", "καμία")
+    return words
+
+
+def _in_words(pct: float) -> str:
     if pct < 1:
         return "σχεδόν κανέναν"
     if pct < 10:

@@ -108,7 +108,7 @@ async def test_verdict_endpoint_reads_profile_deadlines_and_awards(monkeypatch) 
             }
             assert found["ours"]["verdict"] == "CONSIDER"
             assert f"ΑΛΦΑ {token}" in found["awarded"]["headline"]
-            assert len(found["ours"]["answers"]) == 5
+            assert len(found["ours"]["answers"]) == 6
 
             report = await client.get(f"/v1/bid-reports/{processes['awarded']}")
             assert report.status_code == 200, report.text

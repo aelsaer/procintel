@@ -26,11 +26,13 @@ from services.alerts.evaluate import rule_matches
 from services.analytics.bid_signals import (
     COMPUTABLE,
     CONTESTED,
+    DIRECT_GROUP,
     LOCKED,
     OPEN,
     UNKNOWN,
     BidSignals,
     euros,
+    procedure_category,
 )
 from services.analytics.odds import FULL_HISTORY_MONTHS, LONG_STREAK, in_words
 
@@ -84,6 +86,14 @@ class TenderFacts:
     amount_max: Decimal | None = None
     # requirement_type, title, status, mandatory; UNREVIEWED means nobody looked yet
     requirements: tuple[dict[str, Any], ...] = ()
+    budget_net: Decimal | None = None      # without VAT, from the latest notice or request
+    procedure: str | None = None           # as the latest notice states it
+    requested_on: date | None = None       # the buyer's first request for funds
+    # Measured outcome of requests of this size (services/analytics/direct_award.py),
+    # when nothing is announced yet and a direct award is the clear rule.
+    direct_award: dict[str, Any] | None = None
+    bid_cost: Decimal | None = None        # what preparing one offer costs the company
+    margin_pct: Decimal | None = None      # what it keeps from a contract it wins, in %
 
 
 @dataclass(frozen=True)
@@ -188,6 +198,96 @@ def greek_day(moment: datetime) -> str:
 def _history_too_short(signals: BidSignals) -> bool:
     """True when only the short award history keeps the odds unknown."""
     return any(signal.code == "W-03" and "history_months" in signal.value for signal in signals.signals)
+
+
+# --- what bidding is worth --------------------------------------------------
+
+# Used only when a tender states its amount with VAT alone.
+STANDARD_VAT = 0.24
+
+
+@dataclass(frozen=True)
+class Economics:
+    """What one offer can bring the company, from its own cost and margin.
+
+    The newcomer share is for all companies new to the buyer together, so
+    `best_case` is an upper limit for any one of them, never a forecast."""
+    profit: float              # kept from the contract if won, at the usual winning price
+    cost: float
+    discounted: bool           # the winners' usual discount was applied to the budget
+    one_in: int | None         # must win at least 1 in this many to cover the cost; None: never
+    newcomer_pct: float | None
+    best_case: float | None    # per offer, if it won as often as all newcomers together
+
+
+def is_direct_award(facts: TenderFacts) -> bool:
+    return (facts.announced is False and facts.direct_award is not None) or (
+        procedure_category(facts.procedure) == "DIRECT"
+    )
+
+
+def bid_economics(facts: TenderFacts, signals: BidSignals | None) -> Economics | None:
+    if facts.bid_cost is None or facts.margin_pct is None:
+        return None
+    if facts.budget_net is not None and facts.budget_net > 0:
+        price = float(facts.budget_net)
+    elif facts.budget is not None and facts.budget > 0:
+        price = float(facts.budget) / (1 + STANDARD_VAT)
+    else:
+        return None
+    discount = _values(signals).get("P-01")
+    if discount:
+        price *= 1 - min(max(float(discount["median"]), 0.0), 90.0) / 100
+    profit = price * float(facts.margin_pct) / 100
+    cost = float(facts.bid_cost)
+    one_in = None if profit <= cost else (int(profit // cost) if cost > 0 else 1)
+    newcomer = signals.newcomer_chance_pct if signals is not None else None
+    best_case = newcomer / 100 * profit - cost if newcomer is not None else None
+    return Economics(profit, cost, bool(discount), one_in, newcomer, best_case)
+
+
+# From this many on, the cost of an offer hardly matters.
+EASY_PAYBACK = 50
+
+
+def _is_it_worth_the_cost(facts: TenderFacts, signals: BidSignals | None) -> Answer:
+    question = "Αξίζει το κόστος;"
+    economics = bid_economics(facts, signals)
+    if is_direct_award(facts):
+        text = "Σε απευθείας ανάθεση αρκεί συνήθως μια οικονομική προσφορά, οπότε το κόστος της είναι μικρό."
+        if economics is not None:
+            text += f" Αν την πάρετε, σας μένουν περίπου {euros(economics.profit)}."
+        return Answer("worth", question, text, INFO)
+    if economics is None:
+        if facts.bid_cost is None or facts.margin_pct is None:
+            return Answer("worth", question, "Γράψτε στο προφίλ σας πόσο σας κοστίζει μια προσφορά και τι ποσοστό "
+                          "κέρδους σας μένει, για να δείτε αν ο διαγωνισμός βγάζει το κόστος του.", NEUTRAL)
+        return Answer("worth", question, "Ο προϋπολογισμός δεν είναι γνωστός.", NEUTRAL)
+    usual = " με την τιμή που δίνουν συνήθως οι νικητές" if economics.discounted else ""
+    if economics.one_in is None:
+        return Answer("worth", question, (
+            f"Ακόμη κι αν κερδίσετε{usual}, σας μένουν περίπου {euros(economics.profit)}, λιγότερα από τα "
+            f"{euros(economics.cost)} που κοστίζει η προσφορά."
+        ), BAD)
+    if economics.one_in >= EASY_PAYBACK:
+        payback = (
+            f"Το κόστος της προσφοράς ({euros(economics.cost)}) βγαίνει ακόμη κι αν κερδίζετε 1 στους "
+            f"{EASY_PAYBACK} τέτοιους διαγωνισμούς."
+        )
+    else:
+        payback = (
+            f"Για να βγαίνει το κόστος της προσφοράς ({euros(economics.cost)}), πρέπει να κερδίζετε "
+            f"τουλάχιστον 1 στους {economics.one_in} τέτοιους διαγωνισμούς."
+        )
+    text = f"Αν κερδίσετε{usual}, σας μένουν περίπου {euros(economics.profit)}. {payback}"
+    if economics.best_case is None or economics.newcomer_pct is None:
+        return Answer("worth", question, text, NEUTRAL)
+    together = f"Οι εταιρείες νέες για τον φορέα κερδίζουν όλες μαζί {in_words(economics.newcomer_pct)}"
+    if economics.best_case < 0:
+        return Answer("worth", question, f"{text} {together}, άρα δεν βγαίνει ούτε στην καλύτερη περίπτωση.", BAD)
+    if economics.best_case < economics.cost:
+        return Answer("worth", question, f"{text} {together}: βγαίνει οριακά, μόνο αν είστε από τους ισχυρότερους.", WARN)
+    return Answer("worth", question, f"{text} {together}: αν είστε από τους ισχυρότερους, αξίζει.", GOOD)
 
 
 # --- the five questions the brief answers ------------------------------------
@@ -304,6 +404,36 @@ def _who_will_i_face(signals: BidSignals | None) -> Answer:
 # --- the decision ------------------------------------------------------------
 
 
+def _likely_direct_award(facts: TenderFacts, chance: str | None, value: str, certainty: str, verdict: Any) -> Verdict:
+    """A request for funds that will most likely be given without a tender.
+
+    Most such awards follow a published invitation a few days after the
+    request; some follow none. Either way the company should ask the buyer to
+    send it the invitation, before the contract is signed."""
+    numbers = facts.direct_award or {}
+    share = numbers.get("direct_pct")
+    usual = (
+        f"περίπου {round(share / 10):.0f} στα 10 τέτοια αιτήματα που φτάνουν σε σύμβαση δίνονται έτσι"
+        if share else "τέτοια αιτήματα δίνονται συνήθως έτσι"
+    )
+    when = ""
+    if facts.requested_on is not None and numbers.get("days_p75") is not None:
+        until = facts.requested_on + timedelta(days=int(numbers["days_p75"]))
+        if until < facts.now.astimezone(_ATHENS).date():
+            return verdict(
+                CONSIDER, f"Το αίτημα είναι από {facts.requested_on:%d/%m/%Y}· τέτοια αιτήματα υπογράφονται συνήθως "
+                f"μέσα σε {numbers['days_p75']} ημέρες, άρα μπορεί να έχει ήδη δοθεί. Ρωτήστε τον φορέα.",
+                "LIKELY_DIRECT_AWARD", LOW,
+            )
+        when = f", συνήθως έως {until:%d/%m/%Y}"
+    odds = f"· {chance}" if chance else ""
+    return verdict(
+        value, f"Μάλλον θα δοθεί με απευθείας ανάθεση{when}: {usual}. Ζητήστε από τον φορέα να σας στείλει "
+        f"την πρόσκληση για προσφορές{odds}.",
+        "LIKELY_DIRECT_AWARD", certainty,
+    )
+
+
 def decide(
     facts: TenderFacts, signals: BidSignals | None, limits: Thresholds = DEFAULT_THRESHOLDS,
 ) -> Verdict:
@@ -313,6 +443,7 @@ def decide(
         _at_what_price(facts, signals),
         _is_the_buyer_worth_it(signals, limits),
         _who_will_i_face(signals),
+        _is_it_worth_the_cost(facts, signals),
     ]
     unread = _unread(facts)
     winnability = signals.winnability if signals is not None else UNKNOWN
@@ -352,6 +483,15 @@ def decide(
             "NOT_ELIGIBLE", HIGH,
         )
 
+    direct = is_direct_award(facts)
+    economics = None if direct else bid_economics(facts, signals)
+    if economics is not None and economics.one_in is None:
+        return verdict(
+            SKIP, f"Δεν βγαίνει το κόστος: αν κερδίσετε σας μένουν περίπου {euros(economics.profit)}, λιγότερα "
+            f"από τα {euros(economics.cost)} που κοστίζει η προσφορά.", "COSTS_MORE_THAN_IT_EARNS",
+            MEDIUM if economics.discounted else HIGH,
+        )
+
     if expired:
         return verdict(
             CONSIDER, f"Οι δημοσιεύσεις δεν συμφωνούν: η τελευταία λέει ότι η προθεσμία έληξε στις "
@@ -369,6 +509,8 @@ def decide(
 
     # 3. Too little to compare with, so nothing can be said about the odds.
     if winnability == UNKNOWN or signals is None or signals.newcomer_chance_pct is None:
+        if facts.announced is False and facts.direct_award is not None:
+            return _likely_direct_award(facts, None, CONSIDER, LOW, verdict)
         months = signals.history_months if signals is not None else 0
         if signals is None or not signals.group_size:
             why = "δεν υπάρχουν παρόμοιες αναθέσεις για σύγκριση"
@@ -396,6 +538,22 @@ def decide(
     certainty = LOW if signals.history_months < limits.solid_history_months else (
         MEDIUM if unread or not solid else HIGH
     )
+    if economics is not None and economics.best_case is not None and economics.best_case < 0:
+        return verdict(
+            SKIP, f"Δεν αξίζει το κόστος: για να βγαίνει, πρέπει να κερδίζετε τουλάχιστον "
+            f"1 στους {economics.one_in or 1} τέτοιους διαγωνισμούς, ενώ οι εταιρείες νέες για τον φορέα "
+            f"κερδίζουν όλες μαζί {in_words(signals.newcomer_chance_pct)}.", "NOT_WORTH_COST", certainty,
+        )
+    if facts.announced is False and facts.direct_award is not None:
+        if signals.group_procedures == DIRECT_GROUP:
+            direct_chance = (
+                "σε παρόμοιες απευθείας αναθέσεις, εταιρείες νέες για τον φορέα πήραν "
+                f"{in_words(signals.newcomer_chance_pct, feminine=True)}"
+            )
+        else:
+            direct_chance = chance
+        go = winnability == OPEN and facts.region_match is not False
+        return _likely_direct_award(facts, direct_chance, GO if go else CONSIDER, certainty, verdict)
     if facts.announced is False:
         return verdict(
             CONSIDER, f"Δεν έχει προκηρυχθεί ακόμη: είναι αίτημα του φορέα για τη δαπάνη. Παρακολουθήστε το για "

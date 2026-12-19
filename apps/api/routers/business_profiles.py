@@ -57,6 +57,8 @@ class BusinessProfileResponse(BaseModel):
     procedure_types: list[str]
     amount_min: Decimal | None = None
     amount_max: Decimal | None = None
+    bid_cost: Decimal | None = None
+    margin_pct: Decimal | None = None
     classification_version: int
     classified_at: datetime | None = None
     updated_at: datetime
@@ -76,6 +78,10 @@ class BusinessProfileUpdate(BaseModel):
     procedure_types: list[str] = Field(default_factory=list)
     amount_min: Decimal | None = Field(default=None, ge=0)
     amount_max: Decimal | None = Field(default=None, ge=0)
+    # What one offer costs to prepare and the share of a contract the company
+    # keeps. Left out, the saved values stay; null clears them.
+    bid_cost: Decimal | None = Field(default=None, ge=0, le=10_000_000)
+    margin_pct: Decimal | None = Field(default=None, ge=0, le=100)
     classify: bool = True
 
 
@@ -173,6 +179,8 @@ async def _serialize(conn: AsyncConnection, profile_id: uuid.UUID) -> BusinessPr
         procedure_types=row.procedure_types or [],
         amount_min=row.amount_min,
         amount_max=row.amount_max,
+        bid_cost=row.bid_cost,
+        margin_pct=row.margin_pct,
         classification_version=row.classification_version,
         classified_at=row.classified_at,
         updated_at=row.updated_at,
@@ -416,6 +424,7 @@ async def update_business_profile(
     cpv_prefixes = list(dict.fromkeys(body.cpv_prefixes or inferred_cpv))
     keywords = list(dict.fromkeys(body.keywords or inferred_keywords))
     profile_id = uuid.uuid4()
+    economics = {key: getattr(body, key) for key in ("bid_cost", "margin_pct") if key in body.model_fields_set}
 
     await conn.execute(
         pg_insert(business_profiles)
@@ -427,7 +436,7 @@ async def update_business_profile(
             excluded_keywords=body.excluded_keywords,
             municipality=body.municipality, buyer_types=body.buyer_types,
             procedure_types=body.procedure_types, amount_min=body.amount_min,
-            amount_max=body.amount_max, classified_at=now, updated_at=now,
+            amount_max=body.amount_max, classified_at=now, updated_at=now, **economics,
         )
         .on_conflict_do_update(
             index_elements=[business_profiles.c.tenant_id],
@@ -438,7 +447,7 @@ async def update_business_profile(
                 "excluded_keywords": body.excluded_keywords,
                 "municipality": body.municipality, "buyer_types": body.buyer_types,
                 "procedure_types": body.procedure_types, "amount_min": body.amount_min,
-                "amount_max": body.amount_max, "classified_at": now, "updated_at": now,
+                "amount_max": body.amount_max, "classified_at": now, "updated_at": now, **economics,
                 "classification_version": business_profiles.c.classification_version + 1,
             },
         )
