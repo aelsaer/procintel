@@ -79,7 +79,6 @@ import {
   type RegionActivityResponse,
   type RegionAnalyticsResponse,
   type RelevanceFeedbackResponse,
-  type RenewalWatchResponse,
   type ComingUpResponse,
   type RiskIndicatorResponse,
   type SearchResponse,
@@ -1269,26 +1268,6 @@ function ComingUpSection({ items, loading }: { items: ComingUpResponse[]; loadin
   );
 }
 
-function RenewalsList({ renewals, loading }: { renewals: RenewalWatchResponse[]; loading: boolean }) {
-  if (loading) return <LoadingState label="Ανάγνωση επικείμενων ανανεώσεων" />;
-  if (!renewals.length) return <EmptyState title="Δεν υπάρχουν επικείμενες ανανεώσεις" detail="Καμία ενεργή σύμβαση δεν πλησιάζει στη λήξη της, βάσει του μέσου χρόνου ανάθεσης του φορέα." />;
-
-  return (
-    <div className="compact-list">
-      {renewals.slice(0, 8).map((renewal) => (
-        <Link className="compact-row renewal-row" key={renewal.contract_act_id} href={`/processes/${renewal.process_id}`}>
-          <Clock3 size={15} />
-          <span>
-            <strong>{renewal.title ?? "Χωρίς τίτλο"}</strong>
-            <small>{renewal.buyer_name ?? "Άγνωστος φορέας"} → {renewal.supplier_name ?? "Άγνωστος ανάδοχος"}</small>
-          </span>
-          <strong>{renewal.days_to_end >= 0 ? `σε ${renewal.days_to_end} ημέρες` : `έληξε πριν ${Math.abs(renewal.days_to_end)} ημέρες`}</strong>
-        </Link>
-      ))}
-    </div>
-  );
-}
-
 const RISK_INDICATOR_LABELS: Record<string, string> = {
   HIGH_BUYER_CONCENTRATION: "Υψηλή συγκέντρωση αναθέσεων",
   REPEAT_SAME_CONTRACTOR: "Επαναλαμβανόμενος ανάδοχος",
@@ -1333,13 +1312,12 @@ function MarketOperations({ data }: { data: MarketDashboardResponse | null }) {
   return (
     <section className="market-operations" aria-labelledby="market-operations-title">
       <div className="section-heading compact-heading">
-        <div><span className="eyebrow">Operational intelligence</span><h2 id="market-operations-title">Κύκλος, μεταβολές και ανανεώσεις</h2></div>
+        <div><span className="eyebrow">Operational intelligence</span><h2 id="market-operations-title">Κύκλος και μεταβολές</h2></div>
       </div>
       <div className="analytics-metrics analytics-metrics-secondary">
         <MetricCard label="Τροποποιημένες" value={`${modificationRate.toFixed(1)}%`} detail={`${formatNumber(data.modifications.modified_contracts)} συμβάσεις`} icon={RefreshCw} tone="amber" />
         <MetricCard label="Payment coverage" value={`${paymentRatio.toFixed(1)}%`} detail={`${formatNumber(data.payment_execution.unknown_coverage)} χωρίς κάλυψη`} icon={ReceiptText} tone="green" />
         <MetricCard label="Notice → award" value={`${formatNumber(data.cycle_time.notice_to_award_days)} ημέρες`} detail={`${formatNumber(data.cycle_time.processes_observed)} διαδικασίες`} icon={Clock3} tone="blue" />
-        <MetricCard label="Renewal signals" value={formatNumber(data.signals.upcoming_renewals)} detail="εντός buyer lead time" icon={BellRing} tone="neutral" />
       </div>
       <div className="market-operation-tables">
         <div>
@@ -1583,16 +1561,6 @@ export default function IntelligencePage() {
     queryOptions: { retry: 1, enabled: activeView === "home" },
   });
 
-  const renewalWatch = useCustom<RenewalWatchResponse[]>({
-    url: "/v1/intelligence/renewals",
-    method: "get",
-    config: { query: { active_only: true, ...workspaceFilterQuery(appliedProfile), limit: 10 } },
-    queryOptions: {
-      retry: 1,
-      enabled: activeView === "analytics" && analyticsMode === "market",
-    },
-  });
-
   const riskIndicators = useCustom<RiskIndicatorResponse[]>({
     url: "/v1/intelligence/risk-indicators",
     method: "get",
@@ -1705,9 +1673,6 @@ export default function IntelligencePage() {
   const buyers = Array.isArray(topBuyers.result.data) ? topBuyers.result.data : [];
   const buyersLoading = topBuyers.query.isLoading;
   const buyersError = topBuyers.query.isError;
-  const renewals = Array.isArray(renewalWatch.result.data) ? renewalWatch.result.data : [];
-  const renewalsLoading = renewalWatch.query.isLoading;
-  const renewalsError = renewalWatch.query.isError;
   const riskIndicatorList = Array.isArray(riskIndicators.result.data) ? riskIndicators.result.data : [];
   const riskIndicatorsLoading = riskIndicators.query.isLoading;
   const riskIndicatorsError = riskIndicators.query.isError;
@@ -2259,11 +2224,6 @@ export default function IntelligencePage() {
                   <div className="section-heading compact-heading"><div><span className="eyebrow">Buyer intelligence</span><h2 id="buyer-title">Φορείς με τη μεγαλύτερη καταγεγραμμένη αξία</h2></div></div>
                   {buyersError && <ErrorState error={topBuyers.query.error} title="Δεν είναι διαθέσιμα τα buyer analytics" />}
                   {!buyersError && <BuyerLeaderboard buyers={buyers} loading={buyersLoading} />}
-                </section>
-                <section className="analytics-card renewals-pipeline" aria-labelledby="renewals-title">
-                  <div className="section-heading compact-heading"><div><span className="eyebrow">Renewal pipeline</span><h2 id="renewals-title">Επικείμενες ανανεώσεις</h2></div></div>
-                  {renewalsError && <ErrorState error={renewalWatch.query.error} title="Δεν είναι διαθέσιμο το renewal pipeline" />}
-                  {!renewalsError && <RenewalsList renewals={renewals} loading={renewalsLoading} />}
                 </section>
                 <section className="analytics-card risk-indicators" aria-labelledby="risk-title">
                   <div className="section-heading compact-heading"><div><span className="eyebrow">Risk &amp; anomaly indicators</span><h2 id="risk-title">Ασυνήθιστα μοτίβα προς εξέταση</h2></div></div>

@@ -497,7 +497,7 @@ export default function ProcessPage({ params }: { params: Promise<{ id: string }
 
       <div hidden={activeTab !== "buyer"} className="detail-tab-panel">
         <Section title="Buyer history" eyebrow="Canonical buyer intelligence">
-          {process.buyer?.entity_id ? <div className="buyer-history-callout"><Landmark size={22} /><div><strong>{process.buyer.name}</strong><p>Άνοιξε το πλήρες προφίλ για spend trend, CPV mix, top suppliers, concentration και renewal signals.</p></div><Link className="button button-secondary" href={`/buyers/${process.buyer.entity_id}`}>Προφίλ φορέα</Link></div> : <EmptyState title="Δεν έχει ταυτοποιηθεί φορέας" />}
+          {process.buyer?.entity_id ? <div className="buyer-history-callout"><Landmark size={22} /><div><strong>{process.buyer.name}</strong><p>Άνοιξε το πλήρες προφίλ για spend trend, CPV mix, top suppliers, concentration και λήξεις συμβάσεων.</p></div><Link className="button button-secondary" href={`/buyers/${process.buyer.entity_id}`}>Προφίλ φορέα</Link></div> : <EmptyState title="Δεν έχει ταυτοποιηθεί φορέας" />}
         </Section>
       </div>
 

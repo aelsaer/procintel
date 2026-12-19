@@ -130,8 +130,8 @@ export default function BuyerPage({ params }: { params: Promise<{ id: string }> 
           <div className="compact-list">{intelligence?.cpv_mix.map((row) => <div className="compact-row" key={row.cpv_prefix}><BarChart3 size={16} /><span>CPV {row.cpv_prefix}<small>{row.acts} πράξεις</small></span><strong>{formatAmount(row.value === null ? null : Number(row.value))}</strong></div>)}</div>
           {intelligence && !intelligence.cpv_mix.length ? <EmptyState title="Δεν υπάρχει CPV ιστορικό" /> : null}
         </Section>
-        <Section title="Procurement calendar" eyebrow="Renewal watch">
-          <div className="compact-list">{intelligence?.renewals.map((renewal) => <Link className="compact-row" href={`/processes/${renewal.process_id}`} key={renewal.contract_act_id}><CalendarClock size={16} /><span>{renewal.end_date ? new Intl.DateTimeFormat("el-GR", { dateStyle: "medium" }).format(new Date(renewal.end_date)) : "Χωρίς λήξη"}<small>{renewal.days_to_end ?? "—"} ημέρες έως λήξη</small></span><Badge tone={renewal.renewal_watch_active ? "amber" : "neutral"}>{renewal.renewal_watch_active ? "watch active" : "outside window"}</Badge></Link>)}</div>
+        <Section title="Λήξεις συμβάσεων" eyebrow="Ημερολόγιο φορέα">
+          <div className="compact-list">{intelligence?.renewals.map((renewal) => <Link className="compact-row" href={`/processes/${renewal.process_id}`} key={renewal.contract_act_id}><CalendarClock size={16} /><span>{renewal.end_date ? new Intl.DateTimeFormat("el-GR", { dateStyle: "medium" }).format(new Date(renewal.end_date)) : "Χωρίς λήξη"}<small>{renewal.days_to_end ?? "—"} ημέρες έως λήξη</small></span></Link>)}</div>
           {intelligence && !intelligence.renewals.length ? <EmptyState title="Δεν υπάρχουν επερχόμενες λήξεις" /> : null}
         </Section>
       </div>
