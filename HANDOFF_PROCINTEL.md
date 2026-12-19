@@ -119,11 +119,21 @@ Found on the way, to fix:
   so the Ministry of Finance or ΕΛΤΑ can appear for a cleaning tender. The bid
   report's "who will I face" (bid_signals) does not have this problem.
 
-- Entity `00000000-0000-0000-0000-000000000202` is left over from demo data: it
-  holds ΔΕΗ's ΑΦΜ (090000045) but is named "ΑΛΦΑ ΚΑΘΑΡΙΣΜΟΙ ΙΚΕ", so ΔΕΗ's
-  awards show under that name. ΓΕΜΗ has the right name for it.
-- Mistyped ΑΦΜ create companies: 1,151 fail the check digit. They split a
-  company's wins.
+- Fixed 19 December: demo entity `00000000-0000-0000-0000-000000000202` held
+  ΔΕΗ's ΑΦΜ (090000045), so ΔΕΗ's awards showed as "ΑΛΦΑ ΚΑΘΑΡΙΣΜΟΙ ΙΚΕ".
+  [scripts/data_fixes/2026-12-19_split_dei_from_demo_company.sql](scripts/data_fixes/2026-12-19_split_dei_from_demo_company.sql)
+  moved everything ΔΕΗ's to its own entity (`77811df1-…`), keeping only the
+  demo tender. Re-running it changes nothing. Run it on any database restored
+  from before that date.
+- Mistyped ΑΦΜ: 7,295 companies with awards or payments carry an ΑΦΜ that
+  fails the check digit (19 December). Nothing is merged. The review list
+  comes from `scripts/review_mistyped_afm.py`; 3,040 have one likely real
+  company (same name, one digit off), about 1,350 need a look, 1,047 are
+  foreign VAT numbers, 1,862 have no suggestion. The user decides; merging
+  waits for that.
+- Contract end dates are no longer shown as renewals: the Analytics card and
+  the "Renewal signals" figure are gone, and the buyer page lists them as
+  plain end dates. The API `/v1/intelligence/renewals` stays.
 
 ## Competitor web and media intelligence — 16 December
 
