@@ -145,31 +145,11 @@ _CANDIDATES = sa.text(
               SELECT 1 FROM act_locations place WHERE place.act_id = a.id
                  AND UPPER(place.nuts_code) LIKE ANY(CAST(:nuts_likes AS TEXT[]))))
     )
+    , candidate AS MATERIALIZED (
     SELECT s.*, cpv.codes AS cpv_codes, cpv.main_codes AS main_cpv_codes, cpv.cpv_class,
            place.nuts_codes, place.location_names,
            buyer.entity_id AS buyer_id, buyer_entity.canonical_name AS buyer_name,
-           supplier.names AS supplier_names,
-           EXISTS (
-               SELECT 1 FROM act_parties again_buyer
-               JOIN procurement_acts again ON again.id = again_buyer.act_id
-               JOIN act_cpv_codes again_cpv ON again_cpv.act_id = again.id AND again_cpv.is_primary
-                    AND LEFT(again_cpv.cpv_code, 4) = cpv.cpv_class
-               WHERE again_buyer.entity_id = buyer.entity_id
-                 AND again_buyer.party_role IN ('BUYER', 'CONTRACTING_AUTHORITY')
-                 AND again.act_type = 'CONTRACT' AND again.is_current AND again.process_id <> s.process_id
-                 AND again.amount_net BETWEEN s.amount_net / 2 AND s.amount_net * 2
-                 AND COALESCE(again.submission_date, again.decision_date) >= s.signed_on + CAST(:before_from AS INTEGER)
-           ) AS signed_again,
-           (SELECT notice.process_id FROM act_parties notice_buyer
-              JOIN procurement_acts notice ON notice.id = notice_buyer.act_id
-              JOIN act_cpv_codes notice_cpv ON notice_cpv.act_id = notice.id
-                   AND LEFT(notice_cpv.cpv_code, 4) = cpv.cpv_class
-             WHERE notice_buyer.entity_id = buyer.entity_id
-               AND notice_buyer.party_role IN ('BUYER', 'CONTRACTING_AUTHORITY')
-               AND notice.act_type IN ('NOTICE', 'TED_NOTICE') AND notice.is_current
-               AND notice.process_id <> s.process_id
-               AND notice.publication_date >= s.signed_on + CAST(:before_from AS INTEGER)
-             ORDER BY notice.publication_date DESC LIMIT 1) AS announced_process_id
+           supplier.names AS supplier_names
     FROM signed s
     JOIN LATERAL (
         SELECT ARRAY_AGG(code.cpv_code ORDER BY code.cpv_code) AS codes,
@@ -195,6 +175,67 @@ _CANDIDATES = sa.text(
                    AS location_names
         FROM act_locations place WHERE place.act_id = s.id
     ) place ON TRUE
+    ),
+    -- The candidates' buyers' later contracts and notices, read once and
+    -- matched to every candidate by a join. Checked per candidate, a big
+    -- buyer's whole history was read again for each of its contracts: 447 s
+    -- for 1,873 contracts on 21 Dec 2026. The later acts are read first and
+    -- kept apart (MATERIALIZED): started from the buyers' parties instead, the
+    -- planner fetched 2.2 M acts one by one (85 s). The date bounds here only
+    -- narrow the read; the conditions that decide are the ones below, unchanged.
+    later_contract_act AS MATERIALIZED (
+        SELECT again.id, again.process_id, again.amount_net,
+               COALESCE(again.submission_date, again.decision_date) AS signed_on
+        FROM procurement_acts again
+        WHERE again.act_type = 'CONTRACT' AND again.is_current
+          AND (again.submission_date >= CAST(:signed_from AS DATE) + CAST(:before_from AS INTEGER)
+               OR again.submission_date IS NULL)
+    ),
+    later_contract AS MATERIALIZED (
+        SELECT party.entity_id AS buyer_id, LEFT(code.cpv_code, 4) AS cpv_class, again.process_id,
+               again.amount_net, again.signed_on
+        FROM later_contract_act again
+        JOIN act_parties party ON party.act_id = again.id
+             AND party.party_role IN ('BUYER', 'CONTRACTING_AUTHORITY')
+        JOIN act_cpv_codes code ON code.act_id = again.id AND code.is_primary
+        WHERE party.entity_id IN (SELECT buyer_id FROM candidate)
+    ),
+    later_notice_act AS MATERIALIZED (
+        SELECT notice.id, notice.process_id, notice.publication_date
+        FROM procurement_acts notice
+        WHERE notice.act_type IN ('NOTICE', 'TED_NOTICE') AND notice.is_current
+          AND notice.publication_date >= CAST(:signed_from AS DATE) + CAST(:before_from AS INTEGER)
+    ),
+    later_notice AS MATERIALIZED (
+        SELECT party.entity_id AS buyer_id, LEFT(code.cpv_code, 4) AS cpv_class, notice.process_id,
+               notice.publication_date
+        FROM later_notice_act notice
+        JOIN act_parties party ON party.act_id = notice.id
+             AND party.party_role IN ('BUYER', 'CONTRACTING_AUTHORITY')
+        JOIN act_cpv_codes code ON code.act_id = notice.id
+        WHERE party.entity_id IN (SELECT buyer_id FROM candidate)
+    ),
+    signed_again AS (
+        SELECT DISTINCT c.id
+        FROM candidate c
+        JOIN later_contract again ON again.buyer_id = c.buyer_id AND again.cpv_class = c.cpv_class
+        WHERE again.process_id <> c.process_id
+          AND again.amount_net BETWEEN c.amount_net / 2 AND c.amount_net * 2
+          AND again.signed_on >= c.signed_on + CAST(:before_from AS INTEGER)
+    ),
+    announced AS (
+        SELECT DISTINCT ON (c.id) c.id, notice.process_id
+        FROM candidate c
+        JOIN later_notice notice ON notice.buyer_id = c.buyer_id AND notice.cpv_class = c.cpv_class
+        WHERE notice.process_id <> c.process_id
+          AND notice.publication_date >= c.signed_on + CAST(:before_from AS INTEGER)
+        ORDER BY c.id, notice.publication_date DESC, notice.process_id
+    )
+    SELECT candidate.*,
+           candidate.id IN (SELECT id FROM signed_again) AS signed_again,
+           announced.process_id AS announced_process_id
+    FROM candidate
+    LEFT JOIN announced ON announced.id = candidate.id
     """
 )
 

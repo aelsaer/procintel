@@ -17,31 +17,100 @@ Switching the app to that candidate would lose workspaces, users, documents and
 ΓΕΜΗ data. The 1 December measurements ("3% of contracts name a supplier")
 describe `procintel`; the live database has 13–15%.
 
-## 21 December — the nightly cycle stuck in TED matching
+## 21 December — the nightly cycle stuck in TED matching, and the slow pages
 
 - The 02:30 cycle on 21 Dec: ΚΗΜΔΗΣ stopped after 56 min on "rate limited"
-  (375 records saved; the rest of 16–21 Dec is still missing). TED then ran
-  from 03:26 Athens and was still running at 10:00, about 2 minutes per notice.
-  Scoring, the measurements and web intel had not run yet.
+  (375 records saved). TED then ran from 03:26 Athens at about 2 minutes per
+  notice, so scoring, the measurements and web intel never ran.
 - Cause: `services/ingestion/connectors/ted/resolve.py` `_buyer_match_clause`
   combined the process's buyer column with an EXISTS over the act parties
   using OR, so Postgres could use neither index and scanned all of
-  procurement_acts (3.3 M rows, 6.5 GB) for each notice. It took over 3 minutes
-  per notice for an ordinary buyer.
-- Fixed (uncommitted, NOT deployed): one IN over two indexed lookups. On live
-  data it takes 0.07 s per notice and 13.7 s for the largest buyer. 11 of the
-  12 existing TED links come back identical; the twelfth notice was later moved
-  into its own process, so either version now sees two candidates. New test:
-  `tests/integration/test_ted_buyer_match_db.py`, which also passes against the
-  old code.
-- To take effect, rebuild and restart `ingestion-scheduler`. That stops the
-  running TED step, and its connector_runs row stays RUNNING.
-- ITML's 2,302 opportunity scores (computed 20 Dec 23:01 Athens) still use the
-  noisy keywords from the e2e incident. The keyword fix at 00:20 was a direct
-  SQL update and did not rescore, so ITML needs a rescore: save the profile
-  again, or let the next nightly run it.
-- Only 12 of 15,156 TED notices are linked to a ΚΗΜΔΗΣ process. This is an
-  older matching weakness, not looked at yet.
+  procurement_acts (3.3 M rows, 6.5 GB) for each notice.
+- Fixed and pushed (a3d3bfa): one IN over two indexed lookups. On live data it
+  takes 0.07 s per notice; 11 of the 12 existing TED links come back the same
+  (the twelfth notice was later moved into its own process). Test:
+  `tests/integration/test_ted_buyer_match_db.py`. The scheduler was rebuilt and
+  restarted at 10:25 Athens; that stopped the stuck TED step, and its
+  connector_runs row stays RUNNING.
+- ITML was rescored at 10:26 Athens. The scores from 20 Dec 23:01 still used
+  the noisy keywords from the e2e incident, because the keyword fix at 00:20
+  was a direct SQL update. The same steps as a profile save:
+  - classification_version bumped from 300 to 301;
+  - the 8 noisy KEYWORD terms in business_profile_terms set inactive (the
+    home page builds its keyword suggestions from active terms);
+  - a rescoring job queued; it finished at 10:51 with 1,246 scored tenders
+    (2,302 with the noisy keywords).
+- ANALYZE on the whole database, then VACUUM (ANALYZE) on the 15 main tables:
+  7 minutes. Crash recovery had reset the table counters, so autovacuum would
+  not have started on its own. The opportunities list went from 70–135 s to
+  2.8 s.
+- Coming-up was the remaining slow page: 447 s, past the API's 300 s timeout.
+  For each of the 1,873 candidate contracts it read the buyer's whole history
+  again (6.6 M act lookups). Rewritten (`services/analytics/coming_up.py`,
+  uncommitted) to read the later contracts and notices once and join them to
+  the candidates: 26.8 s, against 352 s for the old query in the same
+  conditions. On live data it gives the same contracts and the same "signed
+  again" flags. 10 contracts name another announced tender, each a tie on
+  publication date: the old query picked one at random, the new one picks by
+  process id.
+- The direct-award watch takes about 15 s warm (its two history queries take
+  7.3 s and 6.3 s), and its plans are sensible; left as is.
+- Started from the new image, with ΚΗΜΔΗΣ at 60 requests a minute because it
+  refused us overnight:
+  - the ΚΗΜΔΗΣ catch-up `procintel-catchup-1221` (`run-once`; it then runs
+    TED, the marts, scoring and web intel);
+  - the history retry pass `procintel-load-a-1221` (scripts/load_khmdhs_ranges.sh
+    with the same steps, resuming). One day, 2026-06-09 requests, keeps timing
+    out on the ΚΗΜΔΗΣ side and is retried in later rounds.
+  The old containers procintel-load-a and procintel-catchup-1220 are left
+  stopped.
+- Dropped the 35 test databases (about 850 MB). Freed 5.5 GB of Docker build
+  cache older than two days. Not touched:
+  - the old databases (slices, the 1 Dec candidate, `procintel`,
+    restore_check; about 10 GB);
+  - 72 stopped containers (about 24 GB of writable layers);
+  - unused images (about 54 GB).
+  C: gains nothing until Docker's disk file is compacted. That needs Docker
+  Desktop closed and `wsl --shutdown`, so it has to be done from Windows.
+- Only 12 of 15,156 TED notices are linked to a ΚΗΜΔΗΣ process: an older
+  matching weakness, not looked at yet.
+- Evening of 21 Dec, the catch-up and the history pass:
+  - The catch-up's TED step for Greece, 13–21 Dec, took 2 minutes with the
+    fix. The EU benchmark countries ran too, and grouping by references
+    linked 99,289 acts.
+  - ΚΗΜΔΗΣ 16–21 Dec failed again on "rate limited", after 1 h 40 min at
+    60 requests a minute. Its records came in, but the partition is not
+    marked done.
+  - The catch-up then spent hours in the enrichment queue: 10,000 document
+    downloads, and 4,000 ΓΕΜΗ lookups at 8 a minute, so over 8 hours. This
+    is its normal budget, not a hang.
+  - The history pass `procintel-load-a-1221` finished at 11:47 Athens. One
+    day is still missing: requests for 2026-06-09, which ΚΗΜΔΗΣ keeps
+    refusing.
+- Stopped containers: removed the 47 that held no data files. Kept 13 that
+  hold files the live database points to; they must not be removed until
+  their files are copied out:
+  - `procintel-khmdhs-doc-drain-v1` and `-v2` hold the original PDFs of
+    39,016 of the 47,542 documents (19,262 and 19,621 files, about 18.4 GB).
+    These rows have `documents.object_uri = 'data/documents/<xx>/<sha>.pdf'`,
+    a relative path. It resolves under `/app` inside a container, and no
+    running container has those files, so the originals cannot be opened in
+    the app. Their text is in `document_pages` for all 39,016, so search
+    and the reader work. The fix: copy the files into the documents volume
+    with the same `<xx>/<sha>.pdf` layout, then set object_uri to
+    `/var/lib/procintel/documents/...`.
+  - Raw payloads under `/app/raw` (adamChain, ΑΝΑΠΤΥΞΗ 2007–13 and 2014–20,
+    Διαύγεια, ΓΕΜΗ) are in `procintel-khmdhs-adamchain-drain-v1`/`-v2`,
+    `procintel-v7-khmdhs-drain-v3`…`-v6`, `procintel-anaptyxi-2007-drain-v1`,
+    `procintel-anaptyxi-2014-drain-v1`, `procintel-diavgeia-drain-v1` and
+    `procintel-candidate-gemi-drain-v3`/`-v4`. source_records has about
+    121k relative `raw/...` payload_uri rows. The ΚΗΜΔΗΣ notice ones checked
+    are in the raw volume; the drain ones may exist only in these containers.
+  - `docker-keycloak-workspace-bootstrap-1` is a compose service and is kept.
+- Unused images: not removed. Most belong to other projects (consentis,
+  hivemind-poc, proposal-evaluator, r3-mydas, playwright) or are base images
+  (python, node), and pulling images currently fails here (the Docker
+  credential helper errors).
 
 ## 20 December — bid economics, mistyped ΑΦΜ, the remaining verdict questions
 
