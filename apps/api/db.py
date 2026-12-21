@@ -41,11 +41,25 @@ def get_engine() -> AsyncEngine:
             _to_asyncpg_url(database_url),
             pool_pre_ping=True,
             pool_recycle=1800,
-            # Compiling a plan took 6 of the 16 seconds of the opportunities
-            # list; page queries never run long enough to earn that back.
-            connect_args={"server_settings": {"jit": "off"}},
+            # SQLAlchemy's default 5 + 10 filled up with slow analytics pages
+            # during the history load, and the session check then failed.
+            pool_size=_int_env("PROCINTEL_DB_POOL_SIZE", 10),
+            max_overflow=_int_env("PROCINTEL_DB_MAX_OVERFLOW", 20),
+            connect_args={"server_settings": {
+                # Compiling a plan took 6 of the 16 seconds of the opportunities
+                # list; page queries never run long enough to earn that back.
+                "jit": "off",
+                # No page waits this long; a query that does was left behind by
+                # a browser that has gone and only holds a connection.
+                "statement_timeout": str(_int_env("PROCINTEL_API_STATEMENT_TIMEOUT_MS", 300_000)),
+            }},
         )
     return _engines[key]
+
+
+def _int_env(name: str, default: int) -> int:
+    value = os.environ.get(name, "").strip()
+    return int(value) if value else default
 
 
 async def get_conn() -> AsyncIterator[AsyncConnection]:

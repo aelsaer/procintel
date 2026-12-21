@@ -17,6 +17,103 @@ Switching the app to that candidate would lose workspaces, users, documents and
 ΓΕΜΗ data. The 1 December measurements ("3% of contracts name a supplier")
 describe `procintel`; the live database has 13–15%.
 
+## 21 December — the nightly cycle stuck in TED matching
+
+- The 02:30 cycle on 21 Dec: ΚΗΜΔΗΣ stopped after 56 min on "rate limited"
+  (375 records saved; the rest of 16–21 Dec is still missing). TED then ran
+  from 03:26 Athens and was still running at 10:00, about 2 minutes per notice.
+  Scoring, the measurements and web intel had not run yet.
+- Cause: `services/ingestion/connectors/ted/resolve.py` `_buyer_match_clause`
+  combined the process's buyer column with an EXISTS over the act parties
+  using OR, so Postgres could use neither index and scanned all of
+  procurement_acts (3.3 M rows, 6.5 GB) for each notice. It took over 3 minutes
+  per notice for an ordinary buyer.
+- Fixed (uncommitted, NOT deployed): one IN over two indexed lookups. On live
+  data it takes 0.07 s per notice and 13.7 s for the largest buyer. 11 of the
+  12 existing TED links come back identical; the twelfth notice was later moved
+  into its own process, so either version now sees two candidates. New test:
+  `tests/integration/test_ted_buyer_match_db.py`, which also passes against the
+  old code.
+- To take effect, rebuild and restart `ingestion-scheduler`. That stops the
+  running TED step, and its connector_runs row stays RUNNING.
+- ITML's 2,302 opportunity scores (computed 20 Dec 23:01 Athens) still use the
+  noisy keywords from the e2e incident. The keyword fix at 00:20 was a direct
+  SQL update and did not rescore, so ITML needs a rescore: save the profile
+  again, or let the next nightly run it.
+- Only 12 of 15,156 TED notices are linked to a ΚΗΜΔΗΣ process. This is an
+  older matching weakness, not looked at yet.
+
+## 20 December — bid economics, mistyped ΑΦΜ, the remaining verdict questions
+
+Migrations 73–76 are applied live and recorded in `schema_migrations`. All of
+this is deployed. It is uncommitted on branch `bid-intelligence-dec-2026`.
+
+- **Measured figures are renewed by the nightly cycle (evening of 20 Dec):**
+  see `docs/architecture/measured-figures.md`.
+  - The five measured sets (odds, coming up, direct award, repeat purchase,
+    country payment record) are measured again weekly (odds monthly) on
+    periods computed from the loaded data, stored in `analytics_calibrations`
+    (migration 76) and read by every process within 10 minutes.
+  - The shipped JSON files are only the first-start defaults.
+  - The help page (`/help#figures`) shows each set's period, date, next
+    measurement and main numbers, plus how the verdict did on the odds sample.
+  - By hand: `python -m services.analytics.recalibrate --force [--only NAME]`.
+  - The nightly web step now also reads the own company's filed statements
+    (`financials --refresh-when-due`).
+  - First live run, 20 Dec 21:45–23:22 Athens (`--force`): all five stored;
+    96 minutes, of which the odds took 70. Next due 27 Dec (odds 17 Jan).
+  - The browser suite rewrote the ITML profile's keywords (its restore step
+    saved with classification on). Keywords put back to empty by hand at
+    00:20 on 21 Dec; the restore now saves with `classify: false`. Scores
+    and stored verdicts are recomputed by the 02:30 run.
+  - The database has been slow since the 20 Dec crash: the opportunities list
+    takes about 70 s and the first coming-up list about 225 s (the browser
+    tests allow 30 s). Planner statistics are present, but the crash reset the
+    activity counters autovacuum relies on; `shared_buffers` is the 128 MB
+    default. Not yet investigated with query plans.
+
+- **Mistyped ΑΦΜ (merges authorized by the owner for this list only):**
+  `scripts/fix_mistyped_afm.py`.
+  - Merged 4,558 records (4,318 typing errors and 240 with the same registered
+    name). Every moved row is logged in `entity_merge_moves` (migration 73).
+    The typo ΑΦΜ is kept as `AFM_ALIAS`.
+  - Plan file: `~/procintel-reviews/mistyped-afm-merge-plan-2026-12-20.csv`.
+  - `--undo-all` reverts everything. After the loaders finish, run
+    `--sweep` to move rows they added to merged records since then.
+  - 7,979 active records still carry a checksum-failing ΑΦΜ with no safe
+    match. They are left alone on purpose.
+- **Bid cost and margin per tender:** `services/product/bid_cost.py`.
+  - The cost is estimated from the procedure, budget, pages, terms and
+    guarantee. A request not yet announced, at an amount where a direct award
+    is the clear rule, is costed as a direct award.
+  - The margin comes from the company's filed accounts (`company_financials`,
+    migration 74, read by `python -m services.web_intel.cli financials`).
+    ITML: 18% from 2025.
+  - The profile can override both (`bid_cost`, `margin_pct`, `bid_day_rate`).
+- **Price check:** awards that only repeat the budget (49% of competitive
+  awards) are left out. Unit prices come from contract line items
+  (`services/analytics/unit_prices.py`).
+- **"Can I bid?":**
+  - Documents up to 1,500 pages are read (OCR up to 200 pages).
+  - The reader flags terms reserved to one company (`reserved_to`).
+  - ΕΣΗΔΗΣ full notices are not collected: its terms forbid unauthorised
+    automated collection, it has no robots.txt and it sits behind bot
+    protection. The ΚΗΜΔΗΣ open-data API (CC BY 4.0) stays the source.
+- **Does the buyer pay / do contracts finish, and "Τι άλλαξε;":** see
+  `docs/architecture/payments-and-changes.md`.
+  - Payments are given as ranges because 95% of unlinked payments name no
+    contract.
+  - Each buyer's record is kept per day in `buyer_payment_records`
+    (migration 75).
+  - The country figures are measured again every week by the nightly cycle.
+- **Still to do when the loaders finish:**
+  1. Run the references linker.
+  2. Switch the scoring trigger back on.
+  3. Run `enrich_existing` and `finalize_data_plane`.
+  4. Run `python -m services.analytics.recalibrate --force`, so the measured
+     sets use the completed history at once instead of at their next due date.
+  5. Run `fix_mistyped_afm.py --sweep`.
+
 ## Live database upgrade in progress — 16 December
 
 The product owner chose to upgrade `procintel_candidate_20260807` in place
@@ -121,18 +218,25 @@ Found on the way, to fix:
 - The Competitors tab's "likely competitors" counts any supplier of the buyer,
   so the Ministry of Finance or ΕΛΤΑ can appear for a cleaning tender. The bid
   report's "who will I face" (bid_signals) does not have this problem.
-- The API keeps SQLAlchemy's default pool (5 connections plus 10). On
-  19 December, while the loaders ran, a few home-page loads in a row filled it
-  with slow analytics queries; `/v1/workspace/me` waited 30 s, failed with 500,
-  and the page sent the user to the login screen as if logged out. Two fixes,
-  not made yet: a larger pool (Postgres allows 100, about 16 in use), and
-  treating a server error in the session check as "try again", not "logged
-  out" (`apps/web/src/lib/auth-provider.ts`, `check`).
-- The Analytics tab's risk indicators (`/v1/intelligence/risk-indicators`,
-  `services/analytics/risk_indicators.py`) ran for over 75 minutes during the
-  load on 19 December, and kept running after the API that asked was replaced
-  (cancelled by hand). There is no statement timeout; with the pool above, a
-  few such calls block every screen.
+- Fixed 19 December, the false logouts. While the loaders ran, slow
+  analytics queries filled the API's pool (SQLAlchemy's default 5 + 10);
+  `/v1/workspace/me` then failed with 500 and the page sent the user to the
+  login screen. Changes:
+  - API pool 10 + 20 (`PROCINTEL_DB_POOL_SIZE`, `PROCINTEL_DB_MAX_OVERFLOW`;
+    one API process, Postgres allows 100) and a 5-minute limit on any API
+    query (`PROCINTEL_API_STATEMENT_TIMEOUT_MS`). Workers have their own
+    engines and no such limit.
+  - The session check (`apps/web/src/lib/auth-provider.ts`) retries a busy
+    server after 1 s and 3 s; only a 401 sends the user to the login screen.
+    `apps/web/e2e/session-check.spec.ts`.
+  - Risk indicators: 30 s per indicator (`RISK_INDICATOR_SECONDS`), each in
+    its own savepoint; a slow one is left out. On 19 December under the load,
+    `historical_benchmark_deviation` and `procurement_fragmentation` took
+    over 60 s, `high_buyer_concentration` 16 s, the rest under 10 s.
+  - The home page asked for the opportunities list and the data-coverage
+    summary every 15 s; now every 5 minutes. The coverage summary is cached
+    for 10 minutes (`DATA_COVERAGE_CACHE_SECONDS`), and the API no longer
+    waits for it at start-up.
 
 - Fixed 19 December: demo entity `00000000-0000-0000-0000-000000000202` held
   ΔΕΗ's ΑΦΜ (090000045), so ΔΕΗ's awards showed as "ΑΛΦΑ ΚΑΘΑΡΙΣΜΟΙ ΙΚΕ".

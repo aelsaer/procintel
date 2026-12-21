@@ -28,6 +28,7 @@ import { BidReportPanel } from "@/components/bid-report-panel";
 import { RequirementReadingSection } from "@/components/requirement-reading";
 import { TenderVerdictSection } from "@/components/tender-verdict";
 import { LotPrices } from "@/components/lot-prices";
+import { WhatChangedSection } from "@/components/what-changed";
 
 function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
@@ -227,7 +228,7 @@ export default function ProcessPage({ params }: { params: Promise<{ id: string }
   const tabs = [
     ["overview", "Overview"], ["documents", "Documents"], ["bid", "Bid workspace"], ["buyer", "Buyer history"],
     ["competitors", "Competitors"], ["similar", "Similar contracts"],
-    ["lifecycle", "Lifecycle"], ["funding", "Funding"], ["notes", "Notes"],
+    ["lifecycle", "Τι άλλαξε"], ["funding", "Funding"], ["notes", "Notes"],
   ] as const;
 
   return (
@@ -398,7 +399,9 @@ export default function ProcessPage({ params }: { params: Promise<{ id: string }
         <BidWorkspacePanel processId={id} />
       </div>
 
-      <div hidden={activeTab !== "lifecycle"} className="detail-tab-panel"><Section title="Χρονολόγιο">
+      <div hidden={activeTab !== "lifecycle"} className="detail-tab-panel">
+        <WhatChangedSection processId={id} enabled={activeTab === "lifecycle"} />
+        <Section title="Χρονολόγιο">
         {timelineQuery.query.isLoading && <LoadingState label="Φόρτωση χρονολογίου" />}
         {timelineQuery.query.isError && <ErrorState error={timelineQuery.query.error} />}
         {timelineQuery.result && (

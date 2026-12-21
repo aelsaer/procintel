@@ -172,6 +172,29 @@ export interface ProcessTimelineResponse {
   nodes: TimelineNode[];
 }
 
+export interface BuyerPaymentRecord {
+  buyer_id: string;
+  notes: string[];
+  tone: "GOOD" | "WARN" | "UNKNOWN";
+}
+
+export interface ProcessChangeEvent {
+  on: string;
+  scope: "TENDER" | "AROUND";
+  kind: string;
+  text: string;
+  adam: string | null;
+  url: string | null;
+  process_id: string | null;
+}
+
+export interface ProcessChangesResponse {
+  process_id: string;
+  changes: string[];
+  events: ProcessChangeEvent[];
+  note: string;
+}
+
 export interface BidTask {
   id: string;
   title: string;
@@ -248,6 +271,8 @@ export interface ReadingRequirement {
   quote_found: "EXACT" | "CLOSE" | "MISSING";
   company_status: "MET" | "NOT_MET" | "UNKNOWN";
   company_reason: string;
+  /** Only the holder of this company or product can meet the term. */
+  reserved_to?: string | null;
 }
 
 /** GET/POST /v1/requirement-readings/{id} — the tender's terms as the AI model read them. */
@@ -491,6 +516,8 @@ export interface CpvMarketResponse {
     procedure_mix: Record<string, number>;
     discount: { p25: number; median: number; p75: number } | null;
     discount_sample: number;
+    /** Awards stating exactly the budget (often copied), left out of the discount. */
+    discount_at_budget?: number;
     bids: { median: number; min: number; max: number } | null;
     bids_sample: number;
     median_window_days: number | null;
@@ -1354,6 +1381,13 @@ export interface BusinessProfileResponse {
   amount_max: number | string | null;
   bid_cost: number | string | null;
   margin_pct: number | string | null;
+  bid_day_rate: number | string | null;
+  /** Used per tender when bid_cost / bid_day_rate are empty. */
+  default_day_rate: number;
+  /** Used when margin_pct is empty: from the company's filed accounts, else assumed. */
+  estimated_margin_pct: number;
+  /** The year of the accounts it comes from; null when assumed. */
+  estimated_margin_year: number | null;
   classification_version: number;
   classified_at: string | null;
   updated_at: string;
@@ -1723,6 +1757,21 @@ export interface PublicStatusResponse {
   generated_at: string;
   components: Array<{ name: string; status: string }>;
   incidents: Array<Record<string, unknown>>;
+}
+
+export interface MeasuredFigure {
+  name: string;
+  title: string;
+  used_for: string;
+  every_days: number;
+  source: "DATABASE" | "FILE" | null;
+  measured_on: string | null;
+  period_from: string | null;
+  period_to: string | null;
+  next_measurement: string | null;
+  runs: number;
+  sample: number;
+  lines: string[];
 }
 
 export interface SectorProfileResponse {

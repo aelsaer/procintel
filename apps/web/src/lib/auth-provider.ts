@@ -11,6 +11,26 @@ function clearClientSession() {
   window.localStorage.removeItem(LOCAL_SESSION_KEY);
 }
 
+const SESSION_CHECK_RETRY_MS = [1_000, 3_000];
+
+/** No answer, a timeout, rate limiting or a server error: not a verdict on the session. */
+export function isServerTrouble(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false;
+  return error.status === 0 || error.status === 408 || error.status === 429 || error.status >= 500;
+}
+
+async function getMeRetryingBusyServer() {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await api.getMe();
+    } catch (error) {
+      const delay = SESSION_CHECK_RETRY_MS[attempt];
+      if (delay === undefined || !isServerTrouble(error)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+}
+
 export const procurementAuthProvider: AuthProvider = {
   login: async ({ token, mode, redirectTo }: { token?: string; mode?: "local"; redirectTo?: string }) => {
     if (token && typeof window !== "undefined") {
@@ -51,10 +71,14 @@ export const procurementAuthProvider: AuthProvider = {
       if (!oidcConfigured && !hasLegacyToken && !hasLocalSession) return { authenticated: false };
     }
     try {
-      await api.getMe();
+      await getMeRetryingBusyServer();
       return { authenticated: true };
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) clearClientSession();
+      // A busy or unreachable server says nothing about the session. Sending
+      // the user to the login screen then looked like being logged out; keep
+      // them on the page, where each panel shows its own error.
+      if (isServerTrouble(error)) return { authenticated: true, error: error as Error };
       return { authenticated: false, error: error as Error };
     }
   },

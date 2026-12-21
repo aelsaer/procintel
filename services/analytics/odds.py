@@ -9,22 +9,24 @@ docs/architecture/verdict.md).
 The raw average is not a chance: with a few months of awards loaded, old
 suppliers still look new. `odds_calibration.json` therefore says what really
 happened to past tenders with the same score and the same depth of history.
-It is written by `scripts/backtest_bid_signals.py --calibrate` from one half
-of the sample and checked on the other half. Without a calibration for the
-loaded depth there is no estimate.
+It is measured every month by the nightly cycle (services/analytics/recalibrate.py,
+or by hand with `scripts/backtest_bid_signals.py --calibrate`) from one half of
+the sample and checked on the other half. Without a calibration for the loaded
+depth there is no estimate.
 
 This is a base rate for newcomers as a group, not the reader's own chance.
 """
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
-from functools import lru_cache
-from pathlib import Path
 from typing import Any
 
-CALIBRATION_PATH = Path(__file__).with_name("odds_calibration.json")
+from . import calibrations
+
+# The figures shipped with the code; the nightly cycle stores newer ones
+# (services/analytics/calibrations.py).
+CALIBRATION_PATH = calibrations.FILES["odds"]
 
 # Below LOCKED_BELOW newcomers practically never win; from OPEN_FROM at least
 # one tender in five goes to one.
@@ -79,11 +81,9 @@ def calibrate(samples: list[tuple[float, bool]]) -> list[dict[str, Any]]:
     ]
 
 
-@lru_cache(maxsize=1)
 def load_calibration() -> tuple[dict[str, Any], ...]:
-    if not CALIBRATION_PATH.exists():
-        return ()
-    return tuple(json.loads(CALIBRATION_PATH.read_text(encoding="utf-8"))["entries"])
+    data = calibrations.current("odds")
+    return tuple(data["entries"]) if data else ()
 
 
 def find_entry(

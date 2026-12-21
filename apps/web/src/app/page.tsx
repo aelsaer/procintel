@@ -166,6 +166,7 @@ const DEFAULT_PROFILE: BusinessProfile = {
   companyAfm: "",
   bidCost: "",
   marginPct: "",
+  bidDayRate: "",
 };
 
 /** "1.500" and "1500,50" as typed in Greece; null when empty or not a number. */
@@ -724,6 +725,7 @@ function ProfileHome({
   savedAt,
   dirty,
   companyRecords,
+  bidEstimates,
 }: {
   profile: BusinessProfile;
   appliedProfile: BusinessProfile;
@@ -747,12 +749,14 @@ function ProfileHome({
   savedAt: string | null;
   dirty: boolean;
   companyRecords: string[];
+  bidEstimates: { dayRate: number; marginPct: number; marginYear: number | null } | null;
 }) {
   const updating = updatePhase === "saving" || updatePhase === "scoring";
   const [manualCpv, setManualCpv] = useState("");
 
   function setField(
-    key: "nutsCode" | "municipality" | "amountMin" | "dateFrom" | "dateTo" | "companyAfm" | "bidCost" | "marginPct",
+    key: "nutsCode" | "municipality" | "amountMin" | "dateFrom" | "dateTo" | "companyAfm" | "bidCost" | "marginPct"
+      | "bidDayRate",
     value: string,
   ) {
     onProfileChange({ ...profile, [key]: value });
@@ -993,11 +997,26 @@ function ProfileHome({
           </label>
           <label className="field-control">
             <span>Κόστος μιας προσφοράς σε διαγωνισμό (€)</span>
-            <input inputMode="decimal" value={profile.bidCost ?? ""} onChange={(event) => setField("bidCost", event.target.value)} placeholder="π.χ. 800" />
+            <input inputMode="decimal" value={profile.bidCost ?? ""} onChange={(event) => setField("bidCost", event.target.value)} placeholder="κενό: εκτίμηση ανά διαγωνισμό" />
+            <small className="field-hint">
+              Κενό: το κόστος εκτιμάται για κάθε διαγωνισμό από τις ημέρες εργασίας που θέλει και την εγγυητική.
+            </small>
+          </label>
+          <label className="field-control">
+            <span>Κόστος μιας ημέρας εργασίας για προσφορά (€)</span>
+            <input inputMode="decimal" value={profile.bidDayRate ?? ""} onChange={(event) => setField("bidDayRate", event.target.value)} placeholder={bidEstimates ? `κενό: ${formatCurrency(bidEstimates.dayRate)}` : "π.χ. 160"} />
+            <small className="field-hint">Μισθός και εισφορές για μία ημέρα· χρησιμοποιείται όταν το κόστος προσφοράς είναι κενό.</small>
           </label>
           <label className="field-control">
             <span>Τι σας μένει από μια σύμβαση (%)</span>
-            <input inputMode="decimal" value={profile.marginPct ?? ""} onChange={(event) => setField("marginPct", event.target.value)} placeholder="π.χ. 12" />
+            <input inputMode="decimal" value={profile.marginPct ?? ""} onChange={(event) => setField("marginPct", event.target.value)} placeholder={bidEstimates ? `κενό: ${`${formatNumber(Math.round(bidEstimates.marginPct))}%`}` : "π.χ. 12"} />
+            {bidEstimates && (
+              <small className="field-hint">
+                {bidEstimates.marginYear
+                  ? `Κενό: ${`${formatNumber(Math.round(bidEstimates.marginPct))}%`}, τα κέρδη προ φόρων στο σύνολο των εσόδων σας το ${bidEstimates.marginYear} (ισολογισμός ΓΕΜΗ).`
+                  : `Κενό: ${`${formatNumber(Math.round(bidEstimates.marginPct))}%`}, υπόθεση· οι λογαριασμοί σας δεν έχουν διαβαστεί.`}
+              </small>
+            )}
           </label>
         </div>
       </details>
@@ -1774,7 +1793,9 @@ export default function IntelligencePage() {
     },
     queryOptions: {
       retry: 1,
-      refetchInterval: 15_000,
+      // The list changes when scoring runs, and the page refetches it itself
+      // after a profile re-score; polling every 15 s only loaded the database.
+      refetchInterval: 300_000,
       enabled: activeView === "home" || activeView === "opportunities",
     },
   });
@@ -1903,6 +1924,7 @@ export default function IntelligencePage() {
       companyAfm: saved.company_afm ?? (typeof preferences.companyAfm === "string" ? preferences.companyAfm : ""),
       bidCost: savedNumber(saved.bid_cost),
       marginPct: savedNumber(saved.margin_pct),
+      bidDayRate: savedNumber(saved.bid_day_rate),
     };
     let active = true;
     queueMicrotask(() => {
@@ -1998,6 +2020,7 @@ export default function IntelligencePage() {
         amount_max: null,
         bid_cost: parseEuros(profileDraft.bidCost),
         margin_pct: parsePercent(profileDraft.marginPct),
+        bid_day_rate: parseEuros(profileDraft.bidDayRate),
         // A half-typed ΑΦΜ is left out, so the saved one stays.
         ...(/^\d{9}$/.test(profileDraft.companyAfm) ? { company_afm: profileDraft.companyAfm }
           : profileDraft.companyAfm === "" ? { company_afm: null } : {}),
@@ -2015,6 +2038,7 @@ export default function IntelligencePage() {
         municipality: saved.municipality ?? "",
         bidCost: savedNumber(saved.bid_cost),
         marginPct: savedNumber(saved.margin_pct),
+        bidDayRate: savedNumber(saved.bid_day_rate),
         companyAfm: saved.company_afm ?? profileDraft.companyAfm,
       };
       setProfileDraft(nextProfile);
@@ -2227,6 +2251,11 @@ export default function IntelligencePage() {
             savedAt={profileSavedAt}
             dirty={profileDirty}
             companyRecords={(persistedProfile.result.data?.company_records ?? []).map((record) => record.name)}
+            bidEstimates={persistedProfile.result.data ? {
+              dayRate: Number(persistedProfile.result.data.default_day_rate ?? 160),
+              marginPct: Number(persistedProfile.result.data.estimated_margin_pct ?? 10),
+              marginYear: persistedProfile.result.data.estimated_margin_year ?? null,
+            } : null}
           />
         )}
 

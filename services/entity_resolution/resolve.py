@@ -47,6 +47,18 @@ async def find_or_create_entity_by_afm(
     row = existing.first()
     if row is not None:
         return row.entity_id
+    # A mistyped ΑΦΜ already merged into the company it belongs to
+    # (services/entity_resolution/merge.py): later records with the same typo
+    # go to that company instead of creating the duplicate again.
+    alias = (await conn.execute(
+        select(entity_identifiers.c.entity_id).where(
+            entity_identifiers.c.scheme == "AFM_ALIAS",
+            entity_identifiers.c.value_normalized == afm_normalized,
+            entity_identifiers.c.is_current.is_(True),
+        ).limit(1)
+    )).first()
+    if alias is not None:
+        return alias.entity_id
 
     entity_id = uuid.uuid4()
     display_name = name or afm_normalized

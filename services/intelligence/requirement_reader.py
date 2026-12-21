@@ -80,7 +80,10 @@ SCHEMA: dict[str, Any] = {
             "items": {
                 "type": "object",
                 "additionalProperties": False,
-                "required": ["kind", "requirement", "threshold", "source", "quote", "company_status", "company_reason"],
+                "required": [
+                    "kind", "requirement", "threshold", "source", "quote", "company_status", "company_reason",
+                    "reserved_to",
+                ],
                 "properties": {
                     "kind": {"type": "string", "enum": list(KINDS)},
                     "requirement": {"type": "string"},
@@ -89,6 +92,7 @@ SCHEMA: dict[str, Any] = {
                     "quote": {"type": "string"},
                     "company_status": {"type": "string", "enum": ["MET", "NOT_MET", "UNKNOWN"]},
                     "company_reason": {"type": "string"},
+                    "reserved_to": {"type": ["string", "null"]},
                 },
             },
         },
@@ -106,6 +110,7 @@ INSTRUCTIONS = """\
 - πιστοποιήσεις, π.χ. ISO (CERTIFICATE)
 - εγγύηση συμμετοχής ή καλής εκτέλεσης, με ποσό ή ποσοστό (GUARANTEE)
 - άλλο υποχρεωτικό όρο συμμετοχής (OTHER)
+- όρο που μόνο μία συγκεκριμένη εταιρεία μπορεί να πληροί (OTHER): να είναι ο κατασκευαστής ή ο κάτοχος των δικαιωμάτων ενός ονομαστικά αναφερόμενου λογισμικού ή προϊόντος, ο αποκλειστικός αντιπρόσωπός του, ή να έχει ήδη αναπτύξει ή να συντηρεί το συγκεκριμένο σύστημα του φορέα, ή ονομαστικό προϊόν χωρίς «ή ισοδύναμο»
 
 Παράλειψε τους λόγους αποκλεισμού που ισχύουν σε κάθε διαγωνισμό (ποινικό μητρώο, φορολογική και ασφαλιστική ενημερότητα, πτώχευση, σύγκρουση συμφερόντων), τις τεχνικές προδιαγραφές του αντικειμένου και τους τυπικούς όρους υποβολής (γλώσσα, ηλεκτρονική υπογραφή, ισχύς προσφοράς, τρόπος υποβολής, τιμολόγηση). Το αν επιτρέπονται ενώσεις ή στήριξη σε τρίτους γράφεται στο joint_bids, όχι στους όρους.
 
@@ -118,6 +123,7 @@ INSTRUCTIONS = """\
 - quote: μία συνεχόμενη φράση έως 200 χαρακτήρες, αντιγραμμένη αυτούσια από εκείνο το απόσπασμα, χωρίς αποσιωπητικά.
 - company_status: σύγκρινε με τα στοιχεία της εταιρείας. MET μόνο αν τα στοιχεία το αποδεικνύουν· NOT_MET μόνο αν τα στοιχεία το αποκλείουν· σε κάθε άλλη περίπτωση UNKNOWN. Οι συμβάσεις της εταιρείας που σου δίνονται είναι μόνο οι πρόσφατες δημόσιες· αν λείπει ένα έργο από αυτές, η κατάσταση είναι UNKNOWN.
 - company_reason: μία πρόταση με το στοιχείο της εταιρείας που χρησιμοποίησες, ή τι πρέπει να επιβεβαιώσει ο ιδιοκτήτης.
+- reserved_to: μόνο για όρο που μόνο μία εταιρεία μπορεί να πληροί, το όνομα της εταιρείας ή του προϊόντος όπως γράφεται (π.χ. «κάτοχος των δικαιωμάτων του λογισμικού Χ» → «Χ»)· αλλιώς null. null και όταν ο όρος δέχεται «ή ισοδύναμο» ή οποιονδήποτε εξουσιοδοτημένο συνεργάτη.
 
 Γράψε μόνο όρους που υπάρχουν στα αποσπάσματα. Μην επινοείς όρια ή αριθμούς.
 deadline (ημερομηνία και ώρα λήξης προσφορών), award_criterion, lots (τμήματα), joint_bids (αν επιτρέπονται ενώσεις ή στήριξη σε ικανότητες τρίτων): από τα αποσπάσματα, αλλιώς null.
@@ -145,6 +151,9 @@ class ReadRequirement:
     company_status: str
     company_reason: str
     document_title: str | None = None
+    # The one company or product only whose holder can meet the term; kept
+    # only when the quote was found on its page.
+    reserved_to: str | None = None
 
     @property
     def requirement_type(self) -> str:
@@ -287,6 +296,34 @@ _CONTRACTS = sa.text(
 )
 
 
+_TURNOVER = sa.text(
+    """
+    SELECT DISTINCT ON (fiscal_year) fiscal_year, turnover
+    FROM company_financials
+    WHERE entity_id = ANY(CAST(:own_ids AS UUID[])) AND turnover IS NOT NULL
+    ORDER BY fiscal_year DESC, statement_year DESC
+    """
+)
+
+
+def turnover_lines(years: list[Any]) -> list[str]:
+    """Turnover per year from the filed statements, and the average of the
+    last three years, the figure tenders usually set a minimum for."""
+    if not years:
+        return []
+    years = sorted(years, key=lambda row: row["fiscal_year"], reverse=True)
+    line = "Κύκλος εργασιών από τους ισολογισμούς στο ΓΕΜΗ: " + ", ".join(
+        f"{row['fiscal_year']}: {_euros(row['turnover'])}" for row in years[:5]
+    ) + "."
+    last_three = years[:3]
+    consecutive = [row["fiscal_year"] for row in last_three] == list(
+        range(last_three[0]["fiscal_year"], last_three[0]["fiscal_year"] - 3, -1))
+    if len(last_three) == 3 and consecutive:
+        average = sum(float(row["turnover"]) for row in last_three) / 3
+        line += (f" Μέσος όρος {last_three[-1]['fiscal_year']}–{last_three[0]['fiscal_year']}: {_euros(average)}.")
+    return [line]
+
+
 def _euros(value: Any) -> str:
     return f"{float(value):,.0f}".replace(",", ".") + " €"
 
@@ -305,8 +342,9 @@ def _certificate_lines(certificates: list[dict[str, Any]], today: date) -> list[
 async def company_facts(
     conn: AsyncConnection, own_ids: list[str], *, today: date, certificates: list[dict[str, Any]] | None = None,
 ) -> str:
-    """A short, people-free fact sheet: registry record, public contracts and
-    the certificates the workspace has entered."""
+    """A short, people-free fact sheet: registry record, public contracts,
+    turnover from the filed statements and the certificates the workspace
+    has entered."""
     certificate_lines = _certificate_lines(certificates or [], today)
     if not own_ids:
         return "\n".join(
@@ -340,8 +378,11 @@ async def company_facts(
             )
     else:
         lines.append("Καμία δημόσια σύμβαση στα δεδομένα από 07/2025.")
+    turnover = turnover_lines((await conn.execute(_TURNOVER, {"own_ids": own_ids})).mappings().all())
+    lines.extend(turnover)
     lines.extend(certificate_lines)
-    unknown = "κύκλος εργασιών, " + ("άλλες πιστοποιήσεις, " if certificate_lines else "πιστοποιήσεις (ISO κ.λπ.), ")
+    unknown = ("" if turnover else "κύκλος εργασιών, ") + (
+        "άλλες πιστοποιήσεις, " if certificate_lines else "πιστοποιήσεις (ISO κ.λπ.), ")
     lines.append(f"Δεν είναι γνωστά: {unknown}προσωπικό, ασφάλιση, συμβάσεις με ιδιώτες ή πριν από 07/2025.")
     return "\n".join(lines)
 
@@ -417,13 +458,15 @@ async def read_requirements(
         status = item["company_status"]
         if status == "NOT_MET" and item["kind"] not in CAN_BE_NOT_MET:
             status = "UNKNOWN"
+        found = quote_found(item["quote"], _with_next_page(chosen, index)) if index is not None else "MISSING"
+        reserved = (item.get("reserved_to") or "").strip() or None
         result.requirements.append(ReadRequirement(
             kind=item["kind"], requirement=item["requirement"], threshold=item.get("threshold"),
             document_id=page.document_id if page else None, page_number=page.page_number if page else None,
-            quote=item["quote"],
-            quote_found=quote_found(item["quote"], _with_next_page(chosen, index)) if index is not None else "MISSING",
+            quote=item["quote"], quote_found=found,
             company_status=status, company_reason=item["company_reason"],
             document_title=page.document_title if page else None,
+            reserved_to=reserved if found != "MISSING" else None,
         ))
     return result
 
@@ -483,6 +526,7 @@ def checklist_items(result: dict[str, Any]) -> list[dict[str, Any]]:
             "source_excerpt": item.get("quote"),
             "has_certificate": False,
             "source": AI_READING,
+            "reserved_to": item.get("reserved_to"),
         })
     return items
 

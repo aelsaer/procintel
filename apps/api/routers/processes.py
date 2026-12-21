@@ -18,6 +18,7 @@ from packages.domain.tables import procurement_acts, procurement_lots, procureme
 from services.analytics.unit_prices import benchmark_line
 from packages.schemas.responses import ProcessDetailResponse, ProcessTimelineResponse, TimelineNode
 from services.intelligence.tender_brief import load_tender_publication_bundle
+from services.product.what_changed import tender_changes
 
 from ..db import get_conn
 from ..queries import load_identifiers, parse_uuid_or_422
@@ -164,6 +165,34 @@ async def get_process_timeline(
         )
 
     return ProcessTimelineResponse(process_id=process_id, nodes=nodes)
+
+
+class ChangeEvent(BaseModel):
+    on: str
+    scope: str          # TENDER: on the tender itself; AROUND: near its dates
+    kind: str
+    text: str
+    adam: str | None = None
+    url: str | None = None
+    process_id: str | None = None
+
+
+class ProcessChangesResponse(BaseModel):
+    process_id: str
+    changes: list[str]
+    events: list[ChangeEvent]
+    note: str
+
+
+@router.get("/{process_id}/changes", response_model=ProcessChangesResponse)
+async def get_process_changes(process_id: str, conn: AsyncConnection = Depends(get_conn)) -> dict:
+    """What changed on the tender and what happened around it: dated facts
+    with their sources, never a guessed cause."""
+    pid = parse_uuid_or_422(process_id, label="process id")
+    found = await tender_changes(conn, pid)
+    if found is None:
+        raise HTTPException(status_code=404, detail=f"No process found for id {process_id}")
+    return found.to_dict()
 
 
 @router.get("/{process_id}/similar-contracts", response_model=list[SimilarContractResponse])

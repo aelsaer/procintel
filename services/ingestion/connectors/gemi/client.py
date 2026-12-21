@@ -168,3 +168,11 @@ class GemiClient:
             raw_body=response.content,
             http_status=response.status_code,
         )
+
+    async def download_document(self, url: str) -> bytes:
+        """A filed document (a PDF) from a link ΓΕΜΗ itself gave in a
+        company's documents list. Links to other hosts are refused."""
+        if httpx.URL(url).host != httpx.URL(self._config.base_url).host:
+            raise GemiInvalidResponseError("Not a ΓΕΜΗ document link")
+        response = await self._request(url, query_label=f"document={url}")
+        return response.content

@@ -12,6 +12,8 @@ type BusinessProfile = {
   procedure_types: string[];
   amount_min: string | number | null;
   amount_max: string | number | null;
+  excluded_cpv_prefixes?: string[];
+  excluded_keywords?: string[];
 };
 
 type PipelineItem = {
@@ -41,7 +43,11 @@ async function restoreProfile(request: APIRequestContext, profile: BusinessProfi
       procedure_types: profile.procedure_types,
       amount_min: profile.amount_min,
       amount_max: profile.amount_max,
-      classify: true,
+      excluded_cpv_prefixes: profile.excluded_cpv_prefixes ?? [],
+      excluded_keywords: profile.excluded_keywords ?? [],
+      // Put back exactly what was saved: with classify on, an empty keyword
+      // list would be filled with the classifier's guesses from the description.
+      classify: false,
     },
   });
   expect(response.ok()).toBeTruthy();
@@ -578,4 +584,12 @@ test("the profile keeps what an offer costs and what a contract leaves", async (
   await economics.locator("summary").click();
   await expect(economics.getByLabel("Κόστος μιας προσφοράς σε διαγωνισμό (€)")).toBeVisible();
   await expect(economics.getByLabel("Τι σας μένει από μια σύμβαση (%)")).toBeVisible();
+  // Left empty, each tender gets an estimate; the form says what it will use.
+  await expect(economics.getByLabel("Κόστος μιας ημέρας εργασίας για προσφορά (€)")).toBeVisible();
+  await expect(economics.getByText("Κενό: το κόστος εκτιμάται για κάθε διαγωνισμό")).toBeVisible();
+  const margin = economics.getByLabel("Τι σας μένει από μια σύμβαση (%)");
+  if (!(await margin.inputValue())) {
+    await expect(margin).toHaveAttribute("placeholder", /^κενό: \d+%$/);
+    await expect(economics.getByText(/^Κενό: \d+%, /)).toBeVisible();
+  }
 });

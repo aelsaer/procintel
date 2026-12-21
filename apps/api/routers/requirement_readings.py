@@ -39,6 +39,8 @@ class ReadingRequirement(BaseModel):
     quote_found: Literal["EXACT", "CLOSE", "MISSING"]
     company_status: Literal["MET", "NOT_MET", "UNKNOWN"]
     company_reason: str
+    # Only one named company or product's holder can meet the term.
+    reserved_to: str | None = None
 
 
 class RequirementReadingResponse(BaseModel):

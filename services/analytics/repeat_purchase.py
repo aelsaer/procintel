@@ -18,21 +18,19 @@ Title matching is plain word overlap. It finds repeats that say what they are
 
 from __future__ import annotations
 
-import json
 import re
 import unicodedata
 from dataclasses import dataclass
 from datetime import date
-from functools import lru_cache
-from pathlib import Path
 from typing import Any, Iterable
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from services.analytics import calibrations
 from services.analytics.quality_gate import eligible_act_sql
 
-CALIBRATION_PATH = Path(__file__).with_name("repeat_purchase_calibration.json")
+CALIBRATION_PATH = calibrations.FILES["repeat_purchase"]
 
 # Two titles describe the same purchase from this share of shared words on.
 SIMILAR_FROM = 0.6
@@ -135,11 +133,8 @@ def find_repeat(
     )
 
 
-@lru_cache(maxsize=1)
 def load_calibration() -> dict[str, Any]:
-    if not CALIBRATION_PATH.exists():
-        return {}
-    return json.loads(CALIBRATION_PATH.read_text(encoding="utf-8"))
+    return calibrations.current("repeat_purchase") or {}
 
 
 def repeat_odds(cpv_division: str | None, calibration: dict[str, Any] | None = None) -> dict[str, Any] | None:

@@ -19,7 +19,11 @@ class DocumentPipelineConfig:
     max_download_attempts: int = 5
     max_redirects: int = 5
     max_page_pixels: int = 40_000_000  # §23.2 decompression-bomb guard for rasterized pages (~6300x6300)
-    max_pages: int = 200  # refuses to OCR unbounded page counts from a hostile/corrupt PDF
+    # Pages read from one PDF: refuses unbounded page counts from a hostile or
+    # corrupt file. Tender documents run past 200 pages (the old cap) and their
+    # text layer is cheap to read; OCR, the costly part, has its own cap.
+    max_pages: int = 1500
+    max_ocr_pages: int = 200  # scanned pages OCR'd per PDF; the rest are marked SKIPPED_OCR_LIMIT
     ocr_lang: str = "ell+eng"  # Greek primary, English fallback (tesseract multi-lang string)
     ocr_psm: int = 6  # assume a single uniform block of text — reasonable default for scanned tender docs
     ocr_oem: int = 1  # LSTM engine only

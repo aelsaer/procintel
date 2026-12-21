@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import uuid
+from datetime import date
+from typing import Any
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
@@ -320,4 +322,90 @@ async def save_filings(conn: AsyncConnection, entity_id: uuid.UUID, filings: Ite
             """
         ), {"id": uuid.uuid4(), "entity_id": entity_id, **filing.__dict__})
         count += 1
+    return count
+
+
+# --- figures from filed financial statements -----------------------------------
+
+
+async def own_companies(conn: AsyncConnection) -> list[tuple[uuid.UUID, str | None]]:
+    """The workspaces' own companies (the ΑΦΜ in their profiles) with their ΓΕΜΗ number."""
+    rows = await conn.execute(sa.text(
+        """
+        SELECT DISTINCT afm.entity_id,
+               (SELECT gemi.value_normalized FROM entity_identifiers gemi
+                 WHERE gemi.entity_id = afm.entity_id AND gemi.scheme = 'GEMI' AND gemi.is_current
+                 ORDER BY gemi.value_normalized LIMIT 1) AS gemi_number
+        FROM business_profiles profile
+        JOIN entity_identifiers afm
+          ON afm.scheme = 'AFM' AND afm.is_current AND afm.value_normalized = profile.company_afm
+        WHERE profile.company_afm IS NOT NULL
+        """
+    ))
+    return [(row.entity_id, row.gemi_number) for row in rows]
+
+
+async def statement_due(conn: AsyncConnection, entity_id: uuid.UUID, *, today: date) -> bool:
+    """Whether last year's financial statement may have been filed but is not
+    listed: then the company's ΓΕΜΗ filings are worth listing again."""
+    latest = (await conn.execute(sa.text(
+        """
+        SELECT MAX(fiscal_year) FROM company_filings
+        WHERE entity_id = :entity_id AND kind = 'FINANCIAL_STATEMENTS'
+        """
+    ), {"entity_id": entity_id})).scalar()
+    return latest is None or latest < today.year - 1
+
+
+async def statements_to_read(conn: AsyncConnection, entity_id: uuid.UUID, *, latest: int) -> list[Any]:
+    """The company's latest filed financial statements not read yet."""
+    rows = await conn.execute(sa.text(
+        """
+        SELECT filing.reference, filing.fiscal_year, filing.document_url
+        FROM company_filings filing
+        WHERE filing.entity_id = :entity_id AND filing.kind = 'FINANCIAL_STATEMENTS'
+          AND filing.fiscal_year IS NOT NULL AND filing.document_url IS NOT NULL
+        ORDER BY filing.fiscal_year DESC, filing.registered_on DESC NULLS LAST
+        LIMIT :latest
+        """
+    ), {"entity_id": entity_id, "latest": latest})
+    read = set((await conn.execute(sa.text(
+        "SELECT DISTINCT statement_year FROM company_financials WHERE entity_id = :entity_id"
+    ), {"entity_id": entity_id})).scalars())
+    return [row for row in rows if row.fiscal_year not in read]
+
+
+async def save_financials(
+    conn: AsyncConnection, entity_id: uuid.UUID, figures: Iterable[Any], *,
+    filing_reference: str | None, document_url: str | None,
+) -> int:
+    """Stores each year's figures; a later statement replaces an earlier one's."""
+    figures = list(figures)
+    if not figures:
+        return 0
+    statement_year = max(year.fiscal_year for year in figures)
+    count = 0
+    for year in figures:
+        result = await conn.execute(sa.text(
+            """
+            INSERT INTO company_financials (entity_id, fiscal_year, turnover, other_income, gross_profit,
+                                            profit_before_tax, profit_after_tax, statement_year,
+                                            filing_reference, document_url)
+            VALUES (:entity_id, :fiscal_year, :turnover, :other_income, :gross_profit,
+                    :profit_before_tax, :profit_after_tax, :statement_year, :filing_reference, :document_url)
+            ON CONFLICT (entity_id, fiscal_year) DO UPDATE SET
+                turnover = EXCLUDED.turnover, other_income = EXCLUDED.other_income,
+                gross_profit = EXCLUDED.gross_profit, profit_before_tax = EXCLUDED.profit_before_tax,
+                profit_after_tax = EXCLUDED.profit_after_tax, statement_year = EXCLUDED.statement_year,
+                filing_reference = EXCLUDED.filing_reference, document_url = EXCLUDED.document_url,
+                read_at = now()
+            WHERE company_financials.statement_year <= EXCLUDED.statement_year
+            """
+        ), {
+            "entity_id": entity_id, "fiscal_year": year.fiscal_year, "turnover": year.turnover,
+            "other_income": year.other_income, "gross_profit": year.gross_profit,
+            "profit_before_tax": year.profit_before_tax, "profit_after_tax": year.profit_after_tax,
+            "statement_year": statement_year, "filing_reference": filing_reference, "document_url": document_url,
+        })
+        count += result.rowcount
     return count

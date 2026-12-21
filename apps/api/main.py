@@ -69,14 +69,28 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    """Warm operational aggregates before accepting the first user request."""
+    """Warm operational aggregates in the background. The API answers at once;
+    a request for the coverage summary that arrives first waits for this one
+    instead of starting its own. Waiting here took up to four minutes during
+    the history load, longer than the health check allows."""
+    warming: asyncio.Task[None] | None = None
     if os.environ.get("DATABASE_URL"):
-        try:
-            async with get_engine().connect() as conn:
-                await analytics.data_coverage(conn)
-        except Exception:
-            logger.exception("Could not warm the data coverage cache")
-    yield
+        warming = asyncio.create_task(_warm_data_coverage())
+    try:
+        yield
+    finally:
+        if warming is not None and not warming.done():
+            warming.cancel()
+
+
+async def _warm_data_coverage() -> None:
+    try:
+        async with get_engine().connect() as conn:
+            await analytics.data_coverage(conn)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.exception("Could not warm the data coverage cache")
 
 
 _production = os.environ.get("PROCINTEL_ENV", "development").lower() == "production"

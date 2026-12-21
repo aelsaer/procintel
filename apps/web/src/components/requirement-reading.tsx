@@ -62,6 +62,11 @@ function Term({ item }: { item: ReadingRequirement }) {
         <span>{item.requirement}</span>
       </div>
       {item.threshold && <strong className="reading-threshold">{item.threshold}</strong>}
+      {item.reserved_to && item.company_status !== "MET" && (
+        <strong className="reading-reserved">
+          <AlertTriangle size={13} aria-hidden="true" /> Μάλλον μόνο για «{item.reserved_to}»: ο όρος ταιριάζει σε μία εταιρεία.
+        </strong>
+      )}
       <small className="reading-reason">{item.company_reason}</small>
       <details className="reading-source">
         <summary>

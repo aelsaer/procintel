@@ -162,7 +162,7 @@ export default function CpvMarketPage({
 
         <Section title="Τιμή και ανταγωνισμός" eyebrow="Για την προσφορά σας">
           <dl className="market-facts">
-            <div><dt>Έκπτωση νικητών κάτω από τον προϋπολογισμό</dt><dd>{s.discount ? `${Math.round(s.discount.p25)}–${Math.round(s.discount.p75)}% (διάμεσος ${Math.round(s.discount.median)}%)` : `ανεπαρκή στοιχεία (${s.discount_sample})`}</dd></div>
+            <div><dt>Έκπτωση νικητών κάτω από τον προϋπολογισμό</dt><dd>{s.discount ? `${Math.round(s.discount.p25)}–${Math.round(s.discount.p75)}% (διάμεσος ${Math.round(s.discount.median)}%, ${s.discount_sample.toLocaleString("el-GR")} διαγωνισμοί)` : `ανεπαρκή στοιχεία (${s.discount_sample})`}{s.discount_at_budget ? <small className="field-hint">Δεν μετρήθηκαν {s.discount_at_budget.toLocaleString("el-GR")} κατακυρώσεις που γράφουν ακριβώς τον προϋπολογισμό (συχνά αντιγραμμένο αντί για την τιμή του νικητή).</small> : null}</dd></div>
             <div><dt>Προσφορές ανά διαγωνισμό</dt><dd>{s.bids ? `διάμεσος ${Math.round(s.bids.median)} (εύρος ${Math.round(s.bids.min)}–${Math.round(s.bids.max)})` : `ανεπαρκή στοιχεία (${s.bids_sample})`}</dd></div>
             <div><dt>Διάμεση προθεσμία υποβολής</dt><dd>{s.median_window_days !== null ? `${Math.round(s.median_window_days)} ημέρες` : `ανεπαρκή στοιχεία (${s.window_sample})`}</dd></div>
             <div><dt>Αναθέσεις χωρίς διαγωνισμό</dt><dd>{pct(s.non_competitive_share_pct)}</dd></div>

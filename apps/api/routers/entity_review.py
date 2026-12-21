@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from packages.auth.jwt_verifier import AuthenticatedUser
 from packages.domain.tables import audit_log, entities, entity_match_candidates, entity_merge_log
+from services.entity_resolution import merge as entity_merge
 from services.entity_resolution.candidates import generate_match_candidates
 
 from ..auth import require_role
@@ -147,19 +148,17 @@ async def review_candidate(
             (candidate.entity_b_id, candidate.entity_a_id)
             if body.action == "MERGE_A_INTO_B" else (candidate.entity_a_id, candidate.entity_b_id)
         )
-        merged = (await conn.execute(sa.select(entities).where(entities.c.id == merged_id).with_for_update())).one()
-        survivor = (await conn.execute(sa.select(entities).where(entities.c.id == surviving_id).with_for_update())).one()
-        if merged.status != "ACTIVE" or survivor.status != "ACTIVE":
-            raise HTTPException(status_code=409, detail="Both entities must be active")
-        await conn.execute(entities.update().where(entities.c.id == merged_id).values(
-            status="MERGED", merged_into_id=surviving_id, updated_at=now,
-        ))
-        await conn.execute(entity_merge_log.insert().values(
-            id=uuid.uuid4(), surviving_entity_id=surviving_id, merged_entity_id=merged_id,
-            match_candidate_id=target, merge_reason=body.notes or "Manual entity review",
-            evidence={"score": float(candidate.score), "breakdown": candidate.score_breakdown},
-            performed_by=user.email or user.subject,
-        ))
+        try:
+            # Moves the duplicate's awards, payments and the rest to the
+            # survivor (the analytics read rows by entity id); undo moves them back.
+            await entity_merge.merge_entities(
+                conn, merged_id=merged_id, surviving_id=surviving_id,
+                reason=body.notes or "Manual entity review",
+                evidence={"score": float(candidate.score), "breakdown": candidate.score_breakdown},
+                performed_by=user.email or user.subject, match_candidate_id=target,
+            )
+        except entity_merge.MergeError as exc:
+            raise HTTPException(status_code=409, detail="Both entities must be active") from exc
         await conn.execute(entity_match_candidates.update().where(entity_match_candidates.c.id == target).values(
             status="MANUALLY_CONFIRMED", reviewed_by=user_id, reviewed_at=now, review_notes=body.notes,
         ))
@@ -204,12 +203,7 @@ async def undo_merge(
     if row.reverted_at is not None:
         raise HTTPException(status_code=409, detail="Merge has already been reverted")
     now = datetime.now(timezone.utc)
-    await conn.execute(entities.update().where(
-        entities.c.id == row.merged_entity_id, entities.c.merged_into_id == row.surviving_entity_id,
-    ).values(status="ACTIVE", merged_into_id=None, updated_at=now))
-    await conn.execute(entity_merge_log.update().where(entity_merge_log.c.id == target).values(
-        reverted_at=now, reverted_by=user.email or user.subject,
-    ))
+    await entity_merge.undo_merge(conn, target, reverted_by=user.email or user.subject)
     if row.match_candidate_id:
         await conn.execute(entity_match_candidates.update().where(entity_match_candidates.c.id == row.match_candidate_id).values(
             status="MANUALLY_SPLIT", reviewed_at=now,

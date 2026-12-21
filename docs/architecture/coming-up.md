@@ -7,8 +7,8 @@ supplier and value, and how often such contracts were in fact signed again.
 | Part | Where |
 |---|---|
 | Rules and query | `services/analytics/coming_up.py` |
-| Measured rates | `services/analytics/coming_up_calibration.json` |
-| Measurement | `scripts/backtest_coming_up.py` |
+| Measured rates | the latest `coming_up` row of `analytics_calibrations` ([measured-figures.md](measured-figures.md)); `coming_up_calibration.json` until the first one |
+| Measurement | `services/analytics/backtests/coming_up.py`, weekly in the nightly cycle; by hand `scripts/backtest_coming_up.py` |
 | API | `GET /v1/intelligence/coming-up` (`horizon_days`, `limit`) |
 | Screen | "Τι έρχεται" on the home page, `ComingUpSection` in `apps/web/src/app/page.tsx` |
 
@@ -61,7 +61,10 @@ an estimate, not a promise: the right moment to talk to the buyer.
 
 ## Recalibrating
 
+The nightly cycle measures again every week, on the contracts signed in the 137
+days that end 395 days before the last award loaded. By hand, for another period:
+
     python scripts/backtest_coming_up.py --since 2025-07-01 --until 2025-11-15 --write
 
-The anchor period must end 395 days before the last contract loaded. Once more
-than a year of anchors is loaded, widen it; seasonal buying may move the rates.
+`--write` stores it in `analytics_calibrations`; the anchor period must end 395
+days before the last contract loaded.

@@ -16,7 +16,7 @@ import {
   PageHeader,
   Section,
 } from "@/components/procurement-ui";
-import type { BuyerSuppliersResponse, BuyerSummaryResponse } from "@/lib/api";
+import type { BuyerPaymentRecord, BuyerSuppliersResponse, BuyerSummaryResponse } from "@/lib/api";
 import { formatAmount } from "@/lib/format";
 import { EvidenceDrawer } from "@/components/evidence-drawer";
 import { GreeceNutsMap } from "@/components/greece-nuts-map";
@@ -52,6 +52,11 @@ export default function BuyerPage({ params }: { params: Promise<{ id: string }> 
   });
   const intelligenceQuery = useCustom<BuyerIntelligence>({
     url: `/v1/intelligence/buyers/${id}`,
+    method: "get",
+    queryOptions: { retry: 1 },
+  });
+  const paymentQuery = useCustom<BuyerPaymentRecord>({
+    url: `/v1/buyers/${id}/payment-record`,
     method: "get",
     queryOptions: { retry: 1 },
   });
@@ -123,6 +128,19 @@ export default function BuyerPage({ params }: { params: Promise<{ id: string }> 
         error={stakeholderQuery.query.error}
         onRefresh={() => stakeholderQuery.query.refetch()}
       />
+
+      <Section title="Πληρωμές και ολοκλήρωση συμβάσεων" eyebrow="Από τις εγγραφές ΚΗΜΔΗΣ" className="buyer-payment-record">
+        {paymentQuery.query.isLoading ? <LoadingState label="Μέτρηση πληρωμών" /> : null}
+        {paymentQuery.query.isError ? <ErrorState title="Δεν είναι διαθέσιμο" error={paymentQuery.query.error} /> : null}
+        {paymentQuery.query.isSuccess && paymentQuery.result.data.notes.length > 0 ? (
+          <ul className={`payment-record-notes tone-${paymentQuery.result.data.tone.toLowerCase()}`}>
+            {paymentQuery.result.data.notes.map((note) => <li key={note}>{note}</li>)}
+          </ul>
+        ) : null}
+        {paymentQuery.query.isSuccess && paymentQuery.result.data.notes.length === 0 ? (
+          <EmptyState title="Δεν υπάρχουν ακόμη αρκετές συμβάσεις από το 2026 για μέτρηση" />
+        ) : null}
+      </Section>
 
       <div className="two-column intelligence-sections">
         <Section title="CPV κατανομή" eyebrow="Recorded procurement mix">

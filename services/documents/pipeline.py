@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from packages.domain.tables import (
     document_compliance_fields,
+    documents,
     procurement_acts,
     source_records,
 )
@@ -186,8 +187,14 @@ async def process_document(
         source_url=url,
     )
     if not upsert_result.is_new:
-        # Same content already fully processed — skip re-running OCR/extraction.
-        return ProcessDocumentResult(document_id=upsert_result.document_id, is_new=False, page_count=0)
+        # Same content already processed: skip re-running OCR/extraction,
+        # unless an older, lower page cap left it unread and it now fits.
+        earlier = (await conn.execute(
+            select(documents.c.text_extraction_status, documents.c.page_count)
+            .where(documents.c.id == upsert_result.document_id)
+        )).one()
+        if earlier.text_extraction_status != "SKIPPED_PAGE_LIMIT" or (earlier.page_count or 0) > config.max_pages:
+            return ProcessDocumentResult(document_id=upsert_result.document_id, is_new=False, page_count=0)
 
     pdf_document = open_pdf(downloaded.payload)
     try:
@@ -212,6 +219,7 @@ async def process_document(
     page_writes: list[PageWrite] = []
     any_ocr = False
     skipped_oversized_pages = 0
+    ocr_pages = skipped_ocr_pages = 0
     all_amounts: list[ExtractedAmount] = []
 
     for page_content in text_layer_pages:
@@ -220,7 +228,19 @@ async def process_document(
             extraction_method = "TEXT_LAYER"
             ocr_mean_confidence = None
             field_confidence_scale = 1.0
+        elif ocr_pages >= config.max_ocr_pages:
+            skipped_ocr_pages += 1
+            page_writes.append(
+                PageWrite(
+                    page_number=page_content.page_number,
+                    text="",
+                    extraction_method="SKIPPED_OCR_LIMIT",
+                    ocr_mean_confidence=None,
+                )
+            )
+            continue
         else:
+            ocr_pages += 1
             try:
                 image = rasterize_page(pdf_document, page_number=page_content.page_number, config=config)
             except PdfPageTooLargeError:
@@ -379,6 +399,8 @@ async def process_document(
         text_extraction_status=(
             "PARTIAL_PIXEL_LIMIT"
             if skipped_oversized_pages
+            else "PARTIAL_OCR_LIMIT"
+            if skipped_ocr_pages
             else "OCR_DONE"
             if any_ocr
             else "TEXT_LAYER"

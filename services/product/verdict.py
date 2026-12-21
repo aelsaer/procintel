@@ -34,8 +34,12 @@ from services.analytics.bid_signals import (
     euros,
     procedure_category,
 )
+from services.analytics.payment_record import PaymentRecord
+from services.analytics.payment_record import describe as describe_payments
 from services.analytics.odds import FULL_HISTORY_MONTHS, LOCKED_BELOW, LONG_STREAK, OPEN_FROM, in_words
-from services.intelligence.requirement_reader import to_confirm
+from services.intelligence.requirement_reader import CONFIRM_CHARS, _clip, to_confirm
+
+from .bid_cost import CostEstimate, MarginEstimate
 
 _ATHENS = ZoneInfo("Europe/Athens")
 
@@ -95,6 +99,11 @@ class TenderFacts:
     direct_award: dict[str, Any] | None = None
     bid_cost: Decimal | None = None        # what preparing one offer costs the company
     margin_pct: Decimal | None = None      # what it keeps from a contract it wins, in %
+    # Estimated for this tender when the profile does not state them (bid_cost.py).
+    cost_estimate: CostEstimate | None = None
+    margin_estimate: MarginEstimate | None = None
+    # The tender's items against signed contracts (services/analytics/unit_prices.py).
+    unit_prices: dict[str, Any] | None = None
     # The workspace's own company: the records carrying the ΑΦΜ in its profile.
     own_supplier_ids: frozenset[str] = frozenset()
     # Its earlier awards from this buyer: {"awards": count, "last_on": date}.
@@ -105,6 +114,13 @@ class TenderFacts:
     # and what happened to measured repeats: signed_on, supplier_names, yours,
     # new_supplier_pct, same_supplier_pct, cases, scope (CPV division or None).
     repeat: dict[str, Any] | None = None
+    # What changed on the tender and around it, one sentence each
+    # (services/product/what_changed.py). None: not looked up.
+    changes: tuple[str, ...] | None = None
+    # Does the buyer pay, do its contracts finish (services/analytics/payment_record.py),
+    # and the country's record measured the same way, for comparison.
+    payment_record: PaymentRecord | None = None
+    country_payments: PaymentRecord | None = None
 
 
 @dataclass(frozen=True)
@@ -242,6 +258,18 @@ class Economics:
     one_in: int | None         # must win at least 1 in this many to cover the cost; None: never
     newcomer_pct: float | None
     best_case: float | None    # per offer, if it won as often as all newcomers together
+    cost_estimate: CostEstimate | None = None      # set when the cost was estimated
+    margin_estimate: MarginEstimate | None = None  # set when the margin was estimated
+
+    @property
+    def estimated(self) -> bool:
+        return self.cost_estimate is not None or self.margin_estimate is not None
+
+    def estimate_note(self) -> str:
+        parts = [estimate.describe() for estimate in (self.cost_estimate, self.margin_estimate) if estimate]
+        if not parts:
+            return ""
+        return f" Εκτίμηση για αυτόν τον διαγωνισμό: {'· '.join(parts)}. Διορθώστε τα στο προφίλ σας."
 
 
 def is_direct_award(facts: TenderFacts) -> bool:
@@ -251,7 +279,12 @@ def is_direct_award(facts: TenderFacts) -> bool:
 
 
 def bid_economics(facts: TenderFacts, signals: BidSignals | None) -> Economics | None:
-    if facts.bid_cost is None or facts.margin_pct is None:
+    cost_estimate = facts.cost_estimate if facts.bid_cost is None else None
+    margin_estimate = facts.margin_estimate if facts.margin_pct is None else None
+    bid_cost = facts.bid_cost if facts.bid_cost is not None else (cost_estimate.amount if cost_estimate else None)
+    margin_pct = facts.margin_pct if facts.margin_pct is not None else (
+        margin_estimate.pct if margin_estimate else None)
+    if bid_cost is None or margin_pct is None:
         return None
     if facts.budget_net is not None and facts.budget_net > 0:
         price = float(facts.budget_net)
@@ -262,12 +295,12 @@ def bid_economics(facts: TenderFacts, signals: BidSignals | None) -> Economics |
     discount = _values(signals).get("P-01")
     if discount:
         price *= 1 - min(max(float(discount["median"]), 0.0), 90.0) / 100
-    profit = price * float(facts.margin_pct) / 100
-    cost = float(facts.bid_cost)
+    profit = price * float(margin_pct) / 100
+    cost = float(bid_cost)
     one_in = None if profit <= cost else (int(profit // cost) if cost > 0 else 1)
     newcomer = signals.newcomer_chance_pct if signals is not None else None
     best_case = newcomer / 100 * profit - cost if newcomer is not None else None
-    return Economics(profit, cost, bool(discount), one_in, newcomer, best_case)
+    return Economics(profit, cost, bool(discount), one_in, newcomer, best_case, cost_estimate, margin_estimate)
 
 
 # From this many on, the cost of an offer hardly matters.
@@ -281,9 +314,19 @@ def _is_it_worth_the_cost(facts: TenderFacts, signals: BidSignals | None) -> Ans
         text = "Σε απευθείας ανάθεση αρκεί συνήθως μια οικονομική προσφορά, οπότε το κόστος της είναι μικρό."
         if economics is not None:
             text += f" Αν την πάρετε, σας μένουν περίπου {euros(economics.profit)}."
+            if economics.margin_estimate is not None:
+                text += f" Εκτίμηση: {economics.margin_estimate.describe()}. Διορθώστε το στο προφίλ σας."
         return Answer("worth", question, text, INFO)
+    answer = _worth_answer(facts, economics, question)
+    if economics is None or not economics.estimated:
+        return answer
+    return Answer(answer.key, answer.question, answer.answer + economics.estimate_note(), answer.tone)
+
+
+def _worth_answer(facts: TenderFacts, economics: Economics | None, question: str) -> Answer:
     if economics is None:
-        if facts.bid_cost is None or facts.margin_pct is None:
+        no_cost = facts.bid_cost is None and facts.cost_estimate is None
+        if no_cost or (facts.margin_pct is None and facts.margin_estimate is None):
             return Answer("worth", question, "Γράψτε στο προφίλ σας πόσο σας κοστίζει μια προσφορά και τι ποσοστό "
                           "κέρδους σας μένει, για να δείτε αν ο διαγωνισμός βγάζει το κόστος του.", NEUTRAL)
         return Answer("worth", question, "Ο προϋπολογισμός δεν είναι γνωστός.", NEUTRAL)
@@ -317,10 +360,28 @@ def _is_it_worth_the_cost(facts: TenderFacts, signals: BidSignals | None) -> Ans
 # --- the five questions the brief answers ------------------------------------
 
 
+def reserved_terms(facts: TenderFacts) -> list[dict[str, Any]]:
+    """Terms the reading found reserved to one named company or product, that
+    the company is not known to meet (it would be MET if it held them)."""
+    return [
+        item for item in facts.requirements
+        if item.get("reserved_to") and item.get("status") != "MET" and item.get("mandatory", True)
+    ]
+
+
+def _reserved_sentence(items: list[dict[str, Any]]) -> str:
+    first = items[0]
+    term = _clip(str(first.get("source_excerpt") or first.get("title") or ""), CONFIRM_CHARS)
+    return f"ένας όρος ταιριάζει μόνο σε «{first['reserved_to']}»: «{term}»"
+
+
 def _can_i_bid(facts: TenderFacts) -> Answer:
     question = "Μπορώ να συμμετάσχω;"
     notes: list[str] = []
     tone = GOOD
+    if reserved := reserved_terms(facts):
+        notes.append(_sentence(f"Μάλλον όχι: {_reserved_sentence(reserved)}. Ελέγξτε τον όρο στη διακήρυξη"))
+        tone = BAD
     if facts.field_match is False:
         notes.append("Δεν ταιριάζει με τους κωδικούς CPV και τις λέξεις του προφίλ σας.")
         tone = BAD
@@ -361,10 +422,37 @@ def _can_i_win(facts: TenderFacts, signals: BidSignals | None) -> Answer:
     return Answer("can_win", question, " ".join(reasons), tone)
 
 
+def _versus(difference_pct: float) -> str:
+    if abs(difference_pct) < 0.5:
+        return "στην ίδια τιμή με"
+    return f"{abs(difference_pct):.0f}% {'κάτω από' if difference_pct < 0 else 'πάνω από'}"
+
+
+def unit_price_text(unit_prices: dict[str, Any] | None) -> str:
+    """What signed contracts paid for the tender's own items."""
+    if not unit_prices:
+        return ""
+    parts = []
+    if unit_prices.get("compared"):
+        parts.append(
+            f"Για {unit_prices['compared']} από τα {unit_prices['items']} είδη, άλλοι φορείς πλήρωσαν σε συμβάσεις "
+            f"στο διάμεσο {_versus(unit_prices['median_difference_pct'])} την τιμή του προϋπολογισμού εδώ."
+        )
+    if unit_prices.get("bought_before"):
+        parts.append(
+            f"Ο ίδιος φορέας είχε αγοράσει {unit_prices['bought_before']} από τα είδη με σύμβαση· η τελευταία τιμή "
+            f"του ήταν στο διάμεσο {_versus(unit_prices['bought_before_difference_pct'])} την τιμή εδώ."
+        )
+    return " ".join(parts)
+
+
 def _at_what_price(facts: TenderFacts, signals: BidSignals | None) -> Answer:
     question = "Σε τι τιμή;"
     price = _values(signals).get("P-01")
+    items = unit_price_text(facts.unit_prices)
     if not price:
+        if items:
+            return Answer("price", question, items, INFO)
         return Answer("price", question, "Δεν υπάρχουν αρκετές τιμές νικητών για σύγκριση.", NEUTRAL)
     low, high = max(0.0, price["p25"]), max(0.0, price["p75"])
     sample = next(s.sample for s in signals.signals if s.code == "P-01")
@@ -378,15 +466,34 @@ def _at_what_price(facts: TenderFacts, signals: BidSignals | None) -> Answer:
         if facts.budget and facts.budget > 0:
             budget = float(facts.budget)
             text += f" Εδώ αυτό σημαίνει {euros(budget * (1 - high / 100))} έως {euros(budget * (1 - low / 100))}."
+    if price.get("at_budget"):
+        text += (f" Δεν μετρήθηκαν άλλοι {price['at_budget']}, όπου η κατακύρωση γράφει ακριβώς τον προϋπολογισμό "
+                 "(συχνά αντιγραμμένο αντί για την τιμή του νικητή).")
+    if items:
+        text += f" {items}"
     return Answer("price", question, text, INFO)
 
 
-def _is_the_buyer_worth_it(signals: BidSignals | None, limits: Thresholds) -> Answer:
+def _payments_known(record: PaymentRecord | None) -> bool:
+    return record is not None and any(
+        figure is not None and not figure.wide for figure in (record.paid_in_time, record.paid_in_full))
+
+
+def _is_the_buyer_worth_it(signals: BidSignals | None, limits: Thresholds, facts: TenderFacts | None = None) -> Answer:
     question = "Αξίζει ο φορέας;"
     values = _values(signals)
     notes: list[str] = []
     tone = GOOD
     payment, cancelled, concentration = values.get("B-03"), values.get("B-05"), values.get("B-01")
+    record = facts.payment_record if facts is not None else None
+    if record is not None:
+        # Measured with the uncertainty stated; replaces the median delay,
+        # which ignored unpaid contracts.
+        payment = None
+        record_notes, record_tone = describe_payments(record, facts.country_payments)
+        notes.extend(record_notes)
+        if record_tone == WARN:
+            tone = WARN
     if payment:
         notes.append(f"Πληρώνει συνήθως σε {payment['buyer_median_days']:.0f} ημέρες από τη σύμβαση.")
         if payment["buyer_median_days"] > limits.slow_payment_days:
@@ -407,8 +514,9 @@ def _is_the_buyer_worth_it(signals: BidSignals | None, limits: Thresholds) -> An
             tone = WARN
     if not notes:
         return Answer("buyer", question, "Δεν υπάρχουν αρκετά στοιχεία για πληρωμές, ακυρώσεις ή αναδόχους.", NEUTRAL)
-    if not payment:
-        notes.append("Δεν ξέρουμε ακόμη πόσο γρήγορα πληρώνει.")
+    if not payment and not _payments_known(record):
+        if record is None or (record.paid_in_time is None and record.paid_in_full is None):
+            notes.append("Δεν ξέρουμε ακόμη πόσο γρήγορα πληρώνει.")
         tone = WARN if tone == WARN else NEUTRAL
     return Answer("buyer", question, " ".join(notes), tone)
 
@@ -512,6 +620,23 @@ def _likely_direct_award(facts: TenderFacts, chance: str | None, value: str, cer
     )
 
 
+NO_CHANGES = ("Δεν έχει αλλάξει κάτι από τη δημοσίευση και δεν βρήκαμε παρόμοια αγορά του φορέα "
+              "τα τελευταία 3 χρόνια.")
+MAX_CHANGES_SHOWN = 3
+
+
+def _what_changed(facts: TenderFacts) -> Answer:
+    """What happened, in the source's terms; never why."""
+    question = "Τι άλλαξε;"
+    if not facts.changes:
+        return Answer("changed", question, NO_CHANGES, NEUTRAL)
+    shown = " ".join(facts.changes[:MAX_CHANGES_SHOWN])
+    more = len(facts.changes) - MAX_CHANGES_SHOWN
+    if more > 0:
+        shown += f" Και {more} ακόμη στην ενότητα «Τι άλλαξε»."
+    return Answer("changed", question, shown, INFO)
+
+
 def decide(
     facts: TenderFacts, signals: BidSignals | None, limits: Thresholds = DEFAULT_THRESHOLDS,
 ) -> Verdict:
@@ -519,10 +644,12 @@ def decide(
         _can_i_bid(facts),
         _can_i_win(facts, signals),
         _at_what_price(facts, signals),
-        _is_the_buyer_worth_it(signals, limits),
+        _is_the_buyer_worth_it(signals, limits, facts),
         _who_will_i_face(signals, facts.own_supplier_ids),
         _is_it_worth_the_cost(facts, signals),
     ]
+    if facts.changes is not None:
+        answers.append(_what_changed(facts))
     unread = _unread(facts)
     winnability = signals.winnability if signals is not None else UNKNOWN
     solid = (
@@ -561,13 +688,20 @@ def decide(
             "NOT_ELIGIBLE", HIGH,
         )
 
+    if reserved := reserved_terms(facts):
+        return verdict(
+            SKIP, _sentence(f"Μάλλον όχι: {_reserved_sentence(reserved)}, εκτός αν είστε εσείς ή συνεργάτης τους"),
+            "RESERVED_TO_ONE", MEDIUM,
+        )
+
     direct = is_direct_award(facts)
     economics = None if direct else bid_economics(facts, signals)
     if economics is not None and economics.one_in is None:
+        cost = "που εκτιμάμε ότι κοστίζει" if economics.cost_estimate else "που κοστίζει"
         return verdict(
             SKIP, f"Δεν βγαίνει το κόστος: αν κερδίσετε σας μένουν περίπου {euros(economics.profit)}, λιγότερα "
-            f"από τα {euros(economics.cost)} που κοστίζει η προσφορά.", "COSTS_MORE_THAN_IT_EARNS",
-            MEDIUM if economics.discounted else HIGH,
+            f"από τα {euros(economics.cost)} {cost} η προσφορά.", "COSTS_MORE_THAN_IT_EARNS",
+            LOW if economics.estimated else (MEDIUM if economics.discounted else HIGH),
         )
 
     if expired:
@@ -640,6 +774,8 @@ def decide(
         MEDIUM if unread or not solid else HIGH
     )
     if economics is not None and economics.best_case is not None and economics.best_case < 0:
+        if economics.estimated and certainty == HIGH:
+            certainty = MEDIUM  # the cost or the margin is an estimate
         return verdict(
             SKIP, f"Δεν αξίζει το κόστος: για να βγαίνει, πρέπει να κερδίζετε τουλάχιστον "
             f"1 στους {economics.one_in or 1} τέτοιους διαγωνισμούς, ενώ οι εταιρείες νέες για τον φορέα "

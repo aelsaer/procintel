@@ -76,7 +76,9 @@ export function DataCoveragePanel({ compact = false, onOpen }: { compact?: boole
   const response = useCustom<DataCoverageResponse>({
     url: "/v1/analytics/data-coverage",
     method: "get",
-    queryOptions: { retry: 1, refetchInterval: 15_000 },
+    // The server keeps this for 10 minutes; asking every 15 s only kept its slow
+    // rebuild running during the history load.
+    queryOptions: { retry: 1, refetchInterval: 300_000 },
   });
   const data = response.query.isSuccess ? response.result.data : null;
 

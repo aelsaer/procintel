@@ -8,10 +8,15 @@ that is down or ΓΕΜΗ without an API key only skips that part.
 * websites: the next `websites` winners whose site was not read in 30 days;
 * media search: the next `media_search` winners not searched in 30 days;
 * filings: the next `filings` winners with no ΓΕΜΗ filings stored
-  (needs GEMI_API_KEY; ΓΕΜΗ allows 8 requests a minute).
+  (needs GEMI_API_KEY; ΓΕΜΗ allows 8 requests a minute);
+* financials: turnover and profit of the workspaces' own companies from
+  their latest filed statements, read once each (the bid margin comes from
+  them); their filings are listed again while last year's statement is
+  missing, so a newly filed one is read within a day (needs GEMI_API_KEY).
 
 Budgets come from DAILY_WEB_INTEL_WEBSITES, DAILY_WEB_INTEL_MEDIA_SEARCH and
-DAILY_WEB_INTEL_FILINGS; 0 switches a part off.
+DAILY_WEB_INTEL_FILINGS; 0 switches a part off. DAILY_WEB_INTEL_FINANCIALS=false
+switches the financials off.
 """
 
 from __future__ import annotations
@@ -33,6 +38,7 @@ class DailyWebIntelBudgets:
     media_search: int = 15
     filings: int = 40
     feeds: bool = True
+    financials: bool = True
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] = os.environ) -> "DailyWebIntelBudgets":
@@ -47,6 +53,7 @@ class DailyWebIntelBudgets:
             media_search=number("DAILY_WEB_INTEL_MEDIA_SEARCH", cls.media_search),
             filings=number("DAILY_WEB_INTEL_FILINGS", cls.filings),
             feeds=environ.get("DAILY_WEB_INTEL_FEEDS", "true").lower() not in {"0", "false", "no"},
+            financials=environ.get("DAILY_WEB_INTEL_FINANCIALS", "true").lower() not in {"0", "false", "no"},
         )
 
 
@@ -95,6 +102,17 @@ async def run_daily_web_intel(
             except Exception as exc:  # noqa: BLE001
                 results["filings"] = f"FAILED -> {type(exc).__name__}: {exc}"
         log(f"web intel filings: {_describe(results['filings'])}")
+
+    if budgets.financials:
+        if not os.environ.get("GEMI_API_KEY"):
+            results["financials"] = "inactive -> GEMI_API_KEY is not set"
+        else:
+            try:
+                results["financials"] = await cli.run_financials(
+                    engine, parser.parse_args(["financials", "--refresh-when-due"]))
+            except Exception as exc:  # noqa: BLE001
+                results["financials"] = f"FAILED -> {type(exc).__name__}: {exc}"
+        log(f"web intel financials: {_describe(results['financials'])}")
     return results
 
 

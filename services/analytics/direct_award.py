@@ -14,8 +14,8 @@ supplier (services/analytics/repeat_purchase.py); it is listed after the
 others, with that supplier named, unless the earlier supplier is the
 workspace's own company, which comes first.
 
-`direct_award_calibration.json` (from `scripts/backtest_direct_award.py`) says,
-per amount band, how often such requests ended in a direct award, how often
+A measurement, repeated every week by the nightly cycle
+(services/analytics/recalibrate.py), says per amount band how often such requests ended in a direct award, how often
 without a public invitation, how many days after the request it was signed,
 and how often a supplier new to the buyer got it. Only bands where a direct
 award is the clear rule are used.
@@ -29,14 +29,13 @@ import uuid
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
-from functools import lru_cache
-from pathlib import Path
 from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from services.alerts.evaluate import rule_matches
+from services.analytics import calibrations
 from services.analytics.odds import OPEN_FROM
 from services.analytics.opportunity_scoring import profile_taxonomy_match_mode
 from services.analytics.quality_gate import eligible_act_sql
@@ -48,7 +47,7 @@ from services.analytics.repeat_purchase import (
     repeat_odds,
 )
 
-CALIBRATION_PATH = Path(__file__).with_name("direct_award_calibration.json")
+CALIBRATION_PATH = calibrations.FILES["direct_award"]
 
 # Net amounts. Contracts under 2,500 euro need not be published, so below that
 # nothing can be measured.
@@ -76,11 +75,8 @@ def amount_band(amount_net: Decimal | float | None) -> str | None:
     return f"{BAND_EDGES[-1]}+"
 
 
-@lru_cache(maxsize=1)
 def load_calibration() -> dict[str, Any]:
-    if not CALIBRATION_PATH.exists():
-        return {}
-    return json.loads(CALIBRATION_PATH.read_text(encoding="utf-8"))
+    return calibrations.current("direct_award") or {}
 
 
 def direct_bands(calibration: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
@@ -268,6 +264,7 @@ async def direct_award_watch_for_tenant(
     A request stays on the list until its usual signing window closes or the
     buyer publishes an invitation, award or contract for it. Only requests the
     last scoring run saw are listed, so the list is as fresh as the radar."""
+    await calibrations.refresh_if_stale(conn)
     calibration = load_calibration() if calibration is None else calibration
     bands = direct_bands(calibration)
     measured = calibration.get("requests") or {}

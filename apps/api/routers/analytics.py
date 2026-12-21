@@ -366,7 +366,7 @@ def _score_opportunity(
 async def data_coverage(conn: AsyncConnection = Depends(get_conn)) -> DataCoverageResponse:
     global _data_coverage_cache, _data_coverage_refresh_task
 
-    ttl_seconds = max(5.0, float(os.environ.get("DATA_COVERAGE_CACHE_SECONDS", "30")))
+    ttl_seconds = max(5.0, float(os.environ.get("DATA_COVERAGE_CACHE_SECONDS", "600")))
     now = time.monotonic()
     if _data_coverage_cache:
         if (

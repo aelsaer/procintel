@@ -80,6 +80,26 @@ def name_keys(name: str) -> list[str]:
     return [key for key in dict.fromkeys(keys) if _usable(key)]
 
 
+_FORM_FAMILIES = {
+    "AE": ("ΑΕ", "ΑΤΕ", "ΑΒΕΕ", "ΑΕΒΕ", "ΑΒΕΤΕ", "ΑΤΕΒΕ", "ΑΤΕΕ", "ΑΕΕ", "ΑΞΤΕ", "ΕΒΕΕ", "ΜΑΕ", "ΑΝΩΝΥΜΗ",
+           "ΑΝΩΝΥΜΟΣ", "SA", "AE", "SMSA"),
+    "EPE": ("ΕΠΕ", "ΜΕΠΕ", "EPE", "ΠΕΡΙΟΡΙΣΜΕΝΗΣ"),
+    "IKE": ("ΙΚΕ", "ΜΙΚΕ", "IKE", "PC", "SMPC", "ΙΔΙΩΤΙΚΗ", "ΚΕΦΑΛΑΙΟΥΧΙΚΗ"),
+    "OE": ("ΟΕ", "ΟΜΟΡΡΥΘΜΗ"),
+    "EE": ("ΕΕ", "ΕΤΕΡΟΡΡΥΘΜΗ"),
+    "LTD": ("LTD", "LIMITED"),
+    "GMBH": ("GMBH",), "INC": ("INC",), "SRL": ("SRL",), "SPA": ("SPA",),
+}
+_FAMILY_OF = {fold(plain_text(token)): family for family, tokens in _FORM_FAMILIES.items() for token in tokens}
+
+
+def legal_form_families(name: str) -> frozenset[str]:
+    """The company forms a name carries (AE for Α.Ε./ΑΝΩΝΥΜΗ/ΑΒΕΕ, IKE, EPE,
+    OE, EE…). Empty for a person's name, which others can share; two names
+    with different forms (ΑΝΕΛΙΞΗ Ο.Ε. and ΑΝΕΛΙΞΗ Ι.Κ.Ε.) are two companies."""
+    return frozenset(_FAMILY_OF[token] for token in _tokens(name) if token in _FAMILY_OF)
+
+
 def _usable(key: str) -> bool:
     tokens = key.split()
     if not tokens or sum(ch.isalpha() for ch in key) < 4:

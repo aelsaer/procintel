@@ -15,6 +15,9 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from packages.domain.tables import act_parties, entities, procurement_acts
 from packages.schemas.responses import BuyerSuppliersResponse, BuyerSummaryResponse, SupplierShareResponse
 
+from services.analytics.payment_record import buyer_payment_record, describe
+from services.analytics.payment_record import national as national_payments
+
 from ..db import get_conn
 from ..queries import load_entity_vat, parse_uuid_or_422
 
@@ -53,6 +56,20 @@ async def get_buyer(buyer_id: str, conn: AsyncConnection = Depends(get_conn)) ->
         total_contract_value=agg_row.total_value if agg_row is not None else None,
         contract_count=agg_row.contract_count if agg_row is not None else 0,
     )
+
+
+@router.get("/{buyer_id}/payment-record")
+async def get_buyer_payment_record(buyer_id: str, conn: AsyncConnection = Depends(get_conn)) -> dict:
+    """Does the buyer pay, and do its contracts finish: ranges from the
+    source's own links, next to the country's record measured the same way."""
+    bid = parse_uuid_or_422(buyer_id, label="buyer id")
+    if (await conn.execute(select(entities.c.id).where(entities.c.id == bid))).first() is None:
+        raise HTTPException(status_code=404, detail=f"No entity found for id {buyer_id}")
+    record = await buyer_payment_record(conn, bid)
+    country = national_payments()
+    notes, tone = describe(record, country)
+    return {"buyer_id": str(bid), "record": record.as_dict(), "country": country.as_dict() if country else None,
+            "notes": notes, "tone": tone}
 
 
 @router.get("/{buyer_id}/suppliers", response_model=BuyerSuppliersResponse)

@@ -467,6 +467,17 @@ entity_merge_log = sa.Table(
     sa.Column("reverted_by", sa.Text),
 )
 
+entity_merge_moves = sa.Table(
+    "entity_merge_moves",
+    metadata,
+    sa.Column("id", UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()")),
+    sa.Column("merge_log_id", UUID(as_uuid=True), sa.ForeignKey("entity_merge_log.id", ondelete="CASCADE"), nullable=False),
+    sa.Column("table_name", sa.Text, nullable=False),
+    sa.Column("column_name", sa.Text, nullable=False),
+    sa.Column("row_key", sa.Text, nullable=False),
+    sa.Column("previous", JSONB),
+)
+
 entity_company_snapshots = sa.Table(
     "entity_company_snapshots",
     metadata,
@@ -1242,6 +1253,7 @@ business_profiles = sa.Table(
     sa.Column("amount_max", sa.Numeric(18, 2)),
     sa.Column("bid_cost", sa.Numeric(12, 2)),     # what preparing one offer costs the company
     sa.Column("margin_pct", sa.Numeric(5, 2)),    # what it keeps from a contract it wins, in %
+    sa.Column("bid_day_rate", sa.Numeric(10, 2)),  # one working day on an offer, for the per-tender estimate
     sa.Column("company_afm", sa.Text),            # the workspace's own company (9 digits)
     sa.Column("classification_version", sa.Integer, nullable=False, server_default="1"),
     sa.Column("classified_at", sa.TIMESTAMP(timezone=True)),
@@ -2340,4 +2352,41 @@ company_filings = sa.Table(
     sa.Column("document_url", sa.Text),
     sa.Column("created_at", sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.func.now()),
     sa.UniqueConstraint("entity_id", "source", "reference"),
+)
+buyer_payment_records = sa.Table(
+    "buyer_payment_records",
+    metadata,
+    sa.Column("buyer_entity_id", UUID(as_uuid=True), sa.ForeignKey("entities.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("computed_on", sa.Date, nullable=False),
+    sa.Column("record", JSONB, nullable=False),
+    sa.Column("computed_at", sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.func.now()),
+)
+
+analytics_calibrations = sa.Table(
+    "analytics_calibrations",
+    metadata,
+    sa.Column("id", sa.BigInteger, primary_key=True),
+    sa.Column("name", sa.Text, nullable=False),
+    sa.Column("period_from", sa.Date),
+    sa.Column("period_to", sa.Date),
+    sa.Column("data", JSONB, nullable=False),
+    sa.Column("computed_at", sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.func.now()),
+)
+
+company_financials = sa.Table(
+    "company_financials",
+    metadata,
+    sa.Column("id", UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()")),
+    sa.Column("entity_id", UUID(as_uuid=True), sa.ForeignKey("entities.id"), nullable=False),
+    sa.Column("fiscal_year", sa.Integer, nullable=False),
+    sa.Column("turnover", sa.Numeric(16, 2)),
+    sa.Column("other_income", sa.Numeric(16, 2)),
+    sa.Column("gross_profit", sa.Numeric(16, 2)),
+    sa.Column("profit_before_tax", sa.Numeric(16, 2)),
+    sa.Column("profit_after_tax", sa.Numeric(16, 2)),
+    sa.Column("statement_year", sa.Integer, nullable=False),
+    sa.Column("filing_reference", sa.Text),
+    sa.Column("document_url", sa.Text),
+    sa.Column("read_at", sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.func.now()),
+    sa.UniqueConstraint("entity_id", "fiscal_year", name="uq_company_financials_year"),
 )

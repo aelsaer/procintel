@@ -10,8 +10,8 @@ it, who will I face, is it worth the cost.
 | Rules, wording, the five answers | `services/product/verdict.py` (pure) |
 | Facts for one tender and workspace; stored list verdicts | `services/product/tender_decision.py` |
 | Market facts as of the tender's date | `services/analytics/bid_signals.py` |
-| Newcomer odds and their calibration | `services/analytics/odds.py`, `odds_calibration.json` |
-| Backtest and calibration run | `scripts/backtest_bid_signals.py` |
+| Newcomer odds and their calibration | `services/analytics/odds.py`; the calibration in use is the latest `odds` row of `analytics_calibrations` ([measured-figures.md](measured-figures.md)), `odds_calibration.json` until the first one |
+| Backtest and calibration run | `services/analytics/backtests/odds.py`, monthly in the nightly cycle; by hand `scripts/backtest_bid_signals.py` |
 | API | `GET /v1/bid-reports/{id}/verdict` (not metered), `verdict` in the bid report, `verdict*` in `/v1/intelligence/opportunities` |
 | Screen | `apps/web/src/components/tender-verdict.tsx`: top of the tender page, the report, and the list |
 
@@ -89,7 +89,7 @@ software, a licence, a yearly maintenance. When a request's title closely
 matches a contract the same buyer signed in the 400 days before (word overlap
 of 0.6 or more, `services/analytics/repeat_purchase.py`), it is a repeat.
 Measured on requests of 1 July – 15 August 2026 that ended in a direct award
-(`scripts/backtest_repeat_purchase.py`, `repeat_purchase_calibration.json`):
+(`services/analytics/backtests/repeat_purchase.py`, measured again every week):
 
 | | Repeats | Earlier supplier got it | A supplier new to the buyer got it | New supplier, non-repeats |
 |---|---|---|---|---|
@@ -148,16 +148,23 @@ same 500 December tenders, separating them moved newcomer wins from 40% to 43%
 where the verdict was Go, and from 13% (4 of 30) to 0 of 53 where it was not.
 
 The average is a score, not a chance. With a few months of awards loaded, old
-suppliers still look new. `odds_calibration.json` maps score bands to what
+suppliers still look new. The odds calibration maps score bands to what
 happened to past tenders with the same depth of history. Half of the sample
-sets the bands and the other half checks them; both are in the file.
+sets the bands and the other half checks them; both are stored, with how the
+verdict itself did on the sample (newcomer wins where it said Go, Consider,
+Skip). The help page shows both ([measured-figures.md](measured-figures.md)).
 
 A calibration made on less than a year of history is valid only at its own
 depth. While older years are loading, the signals keep using the newest months
 that the calibration describes (`usable_months`), so deeper history changes
 nothing until the calibration is run again. One made on a year or more stays
-valid as history grows. The file holds both: 3-4 months (17 December) and
-12-17 months (18 December):
+valid as history grows. The shipped file holds both: 3-4 months (17 December)
+and 12-17 months (18 December).
+
+The nightly cycle calibrates again every 28 days (services/analytics/recalibrate.py):
+up to 2,500 tenders and 2,500 direct awards from the last six months, each with a
+year or more of history before it. The new full-history entry replaces the old
+one of its procedures group; shallow entries stay. By hand, for another period:
 
 ```bash
 for kind in COMPETITIVE DIRECT; do
@@ -166,8 +173,8 @@ for kind in COMPETITIVE DIRECT; do
 done
 ```
 
-Choose a period whose awards have at least 12 months of history before them,
-then rebuild the images: the file ships with the code.
+`--calibrate` stores the result in `analytics_calibrations`; running processes
+use it within ten minutes. No image rebuild is needed.
 
 Tenders awarded July to mid-December 2026, 3,000 of them, with 12-17 months of
 history (the "check" half never set the bands):

@@ -11,10 +11,14 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from packages.domain.tables import tender_verdicts
+from services.analytics import calibrations
 from services.analytics.bid_signals import BidSignals, compute_bid_signals, procedure_category
+from services.analytics.payment_record import buyer_payment_record
+from services.analytics.payment_record import national as national_payments
 from services.analytics.direct_award import likely_direct_award
 from services.analytics.opportunity_scoring import profile_taxonomy_match_mode
 from services.analytics.quality_gate import eligible_act_sql
+from services.analytics.unit_prices import tender_unit_prices
 from services.analytics.repeat_purchase import (
     LOOKBACK_DAYS,
     find_repeat,
@@ -24,14 +28,16 @@ from services.analytics.repeat_purchase import (
 )
 from services.intelligence.requirement_reader import checklist_items
 
-from .verdict import TenderFacts, Verdict, decide, profile_fit
+from .bid_cost import CostEstimate, MarginEstimate, estimate_cost, margin_from_accounts
+from .what_changed import tender_changes
+from .verdict import STANDARD_VAT, TenderFacts, Verdict, decide, profile_fit
 
 DIRECT_AWARD = "Απευθείας ανάθεση"
 
 _PROFILE = sa.text(
     """
     SELECT cpv_prefixes, keywords, excluded_cpv_prefixes, excluded_keywords,
-           nuts_codes, municipality, amount_min, amount_max, bid_cost, margin_pct,
+           nuts_codes, municipality, amount_min, amount_max, bid_cost, margin_pct, bid_day_rate,
            ARRAY(SELECT DISTINCT identifier.entity_id::TEXT FROM entity_identifiers identifier
                   WHERE identifier.scheme = 'AFM' AND identifier.value_normalized = profile.company_afm
                     AND identifier.is_current) AS own_ids,
@@ -43,6 +49,51 @@ _PROFILE = sa.text(
     WHERE profile.tenant_id = CAST(:tenant_id AS uuid)
     """
 )
+
+_READING_SIZE = sa.text(
+    """
+    SELECT pages_total, jsonb_array_length(COALESCE(result->'requirements', '[]'::jsonb)) AS terms,
+           result->>'participation_guarantee' AS guarantee
+    FROM tender_requirement_readings
+    WHERE tenant_id = CAST(:tenant_id AS uuid) AND process_id = CAST(:process_id AS uuid)
+      AND status = 'READ' AND result IS NOT NULL
+    """
+)
+
+_OWN_ACCOUNTS = sa.text(
+    """
+    SELECT fiscal_year, turnover, other_income, profit_before_tax
+    FROM company_financials WHERE entity_id = ANY(CAST(:own_ids AS uuid[]))
+    """
+)
+
+
+async def estimate_bid_economics(
+    conn: AsyncConnection, *, profile: dict[str, Any], process_id: uuid.UUID, tenant_id: uuid.UUID,
+    procedure: str | None, budget_net: Decimal | None, own_ids: Iterable[str], direct: bool = False,
+) -> tuple[CostEstimate | None, MarginEstimate | None]:
+    """The cost of an offer for this tender and what a contract leaves, for
+    what the profile does not state. A request not yet announced whose amount
+    makes a direct award the clear rule is costed as a direct award."""
+    cost = margin = None
+    if profile.get("bid_cost") is None:
+        reading = (await conn.execute(_READING_SIZE, {
+            "tenant_id": str(tenant_id), "process_id": str(process_id),
+        })).mappings().first()
+        cost = estimate_cost(
+            procedure_category="DIRECT" if direct else procedure_category(procedure),
+            budget_net=float(budget_net) if budget_net else None,
+            pages_total=reading["pages_total"] if reading else None,
+            terms=reading["terms"] if reading else None,
+            guarantee_text=reading["guarantee"] if reading else None,
+            day_rate=float(profile["bid_day_rate"]) if profile.get("bid_day_rate") else None,
+        )
+    if profile.get("margin_pct") is None:
+        own = sorted(own_ids)
+        years = (await conn.execute(_OWN_ACCOUNTS, {"own_ids": own})).mappings().all() if own else []
+        margin = margin_from_accounts(years)
+    return cost, margin
+
 
 _TENDER = sa.text(
     f"""
@@ -143,6 +194,7 @@ async def load_tender_facts(
     requirements: Iterable[dict[str, Any]],
     now: datetime | None = None,
 ) -> TenderFacts:
+    await calibrations.refresh_if_stale(conn)
     params = {"process_id": str(process_id), "tenant_id": str(tenant_id)}
     row = (await conn.execute(_PROFILE, params)).mappings().first()
     profile = dict(row) if row is not None else None
@@ -185,6 +237,14 @@ async def load_tender_facts(
             before=tender["requested_on"] or today, main_cpv_codes=list(tender["main_cpv_codes"] or ()),
             own_ids=own_ids,
         )
+    cost_estimate = margin_estimate = None
+    if profile is not None:
+        cost_estimate, margin_estimate = await estimate_bid_economics(
+            conn, profile=profile, process_id=process_id, tenant_id=tenant_id,
+            procedure=tender["procedure_type"], budget_net=tender["budget_net"] or (
+                budget / Decimal(str(1 + STANDARD_VAT)) if budget else None),
+            own_ids=own_ids, direct=direct,
+        )
     return TenderFacts(
         now=now,
         deadline=deadline,
@@ -206,10 +266,16 @@ async def load_tender_facts(
         direct_award=direct_award,
         bid_cost=profile["bid_cost"] if profile else None,
         margin_pct=profile["margin_pct"] if profile else None,
+        cost_estimate=cost_estimate,
+        margin_estimate=margin_estimate,
+        unit_prices=await tender_unit_prices(conn, process_id),
         own_supplier_ids=own_ids,
         known_to_buyer=known_to_buyer,
         call_off=call_off,
         repeat=repeat,
+        changes=tuple(found.changes) if (found := await tender_changes(conn, process_id, today=today)) else (),
+        payment_record=await buyer_payment_record(conn, buyer_id, today=today) if buyer_id is not None else None,
+        country_payments=national_payments(),
     )
 
 

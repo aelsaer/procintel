@@ -32,6 +32,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from . import calibrations
 from .odds import FULL_HISTORY_MONTHS, LOCKED_BELOW, LONG_STREAK, OPEN_FROM, Odds, estimate, in_words, usable_months
 from .web_presence import load_web_presence
 
@@ -76,6 +77,9 @@ class AwardedProcess:
     supplier_ids: tuple[uuid.UUID, ...]
     max_bids: int | None = None
     discount: Decimal | None = None
+    # The award states exactly the budget, often the budget copied into the
+    # award, so it is not counted as a price (price_discount).
+    at_budget: bool = False
     window_days: int | None = None
     payment_delay_days: int | None = None
     procedure_type: str | None = None
@@ -616,19 +620,25 @@ def build_signals(
             {"buyer_median_days": buyer_median, "group_median_days": group_median},
         ))
 
-    # P-01 award discount against budget.
+    # P-01 award discount against budget; awards that only repeat the budget are left out.
     discounts = [
         float(item.discount) * 100 for item in group
         if item.discount is not None and Decimal("-1") < item.discount < Decimal("1")
     ]
+    at_budget = sum(1 for item in group if item.at_budget)
     if len(discounts) < min_sample:
         signals.append(_insufficient("P-01", len(discounts), min_sample))
     else:
-        q = quantiles(discounts)
+        q = {**quantiles(discounts), "at_budget": at_budget,
+             "at_budget_pct": percent(at_budget, at_budget + len(discounts))}
+        left_out = (
+            f" Σε άλλους {at_budget} η κατακύρωση γράφει ακριβώς τον προϋπολογισμό (συχνά αντιγραμμένο) "
+            "και δεν μετρήθηκαν." if at_budget else ""
+        )
         signals.append(Signal(
             "P-01", COMPUTABLE,
             f"Οι ανάδοχοι κέρδισαν με {q['p25']:.0f}–{q['p75']:.0f}% κάτω από τον προϋπολογισμό "
-            f"(διάμεσος {q['median']:.0f}%, {len(discounts)} διαγωνισμοί).",
+            f"(διάμεσος {q['median']:.0f}%, {len(discounts)} διαγωνισμοί).{left_out}",
             len(discounts), q,
         ))
 
@@ -780,6 +790,31 @@ def build_signals(
     return signals, winnability, reasons, odds
 
 
+# --- what the winner offered ------------------------------------------------
+
+# A contract this far below a budget-valued award shows the real price; below
+# a fifth of the budget it is more likely a part of the tender (one lot).
+CONTRACT_PRICE_RANGE = (Decimal("0.2"), Decimal("0.995"))
+
+
+def price_discount(
+    estimated: Decimal | None, awarded: Decimal | None, contract: Decimal | None,
+) -> tuple[Decimal | None, bool]:
+    """The winner's discount against the budget, and whether the award only
+    repeats the budget. Half the awards in the data state exactly the budget;
+    many are the budget copied into the award (the signed contract is often
+    far lower), so they are not counted as prices. When the contract is lower,
+    its price is the discount."""
+    if not estimated or estimated <= 0 or not awarded or awarded <= 0:
+        return None, False
+    if awarded != estimated:
+        return round((estimated - awarded) / estimated, 4), False
+    low, high = CONTRACT_PRICE_RANGE
+    if contract and estimated * low < contract < estimated * high:
+        return round((estimated - contract) / estimated, 4), False
+    return None, True
+
+
 # --- database access ---------------------------------------------------------
 
 _TARGET_SQL = sa.text(
@@ -793,7 +828,8 @@ _TARGET_SQL = sa.text(
 _AWARDED_SQL = """
     SELECT process_id, buyer_entity_id, supplier_entity_ids,
            COALESCE(first_award_on, first_contract_on) AS awarded_on,
-           max_bids_submitted, award_discount_ratio, submission_window_days,
+           max_bids_submitted, estimated_value_net, awarded_value_net, first_contract_value_net,
+           submission_window_days,
            days_contract_to_first_payment, procedure_type,
            COALESCE(valued_total_net, awarded_value_net, first_contract_value_net) AS value_net,
            allocated_supplier_ids, allocated_values_net
@@ -815,6 +851,7 @@ _MONTHLY_AWARDS_SQL = sa.text(
 
 
 def _row_to_awarded(row: Any) -> AwardedProcess:
+    discount, at_budget = price_discount(row.estimated_value_net, row.awarded_value_net, row.first_contract_value_net)
     return AwardedProcess(
         process_id=row.process_id,
         buyer_entity_id=row.buyer_entity_id,
@@ -822,7 +859,8 @@ def _row_to_awarded(row: Any) -> AwardedProcess:
         # Some buyers enter themselves as the supplier; that is not a winner.
         supplier_ids=tuple(s for s in row.supplier_entity_ids or () if s != row.buyer_entity_id),
         max_bids=row.max_bids_submitted,
-        discount=row.award_discount_ratio,
+        discount=discount,
+        at_budget=at_budget,
         window_days=row.submission_window_days,
         payment_delay_days=row.days_contract_to_first_payment,
         procedure_type=row.procedure_type,
@@ -942,6 +980,7 @@ async def compute_bid_signals(
     calibrated for; `all_history` drops that second limit (to calibrate).
     `procedure_hint` stands in for a procedure the process does not state yet
     (a request for funds that will most likely become a direct award)."""
+    await calibrations.refresh_if_stale(conn)
     target_row = (await conn.execute(_TARGET_SQL, {"process_id": process_id})).mappings().first()
     if target_row is None:
         return None

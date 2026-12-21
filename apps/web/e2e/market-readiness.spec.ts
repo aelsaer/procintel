@@ -318,16 +318,17 @@ test("European analytics consumes the shared date and CPV scope", async ({ page 
 
 test("committee report, proposal production, and daily document tools are reachable", async ({ page, request }) => {
   await page.goto(`/processes/${PROCESS_ID}`);
-  const verdict = page.getByRole("region", { name: "Να συμμετάσχω;" });
+  const verdict = page.getByRole("region", { name: "Να συμμετάσχω;", exact: true });
   await expect(verdict.locator(".tender-verdict-label")).toHaveText(/^(Ναι, προχωρήστε|Ναι, με συνεργάτη|Θέλει σκέψη|Όχι, προσπεράστε)$/);
   await expect(verdict.locator(".tender-verdict-headline")).not.toBeEmpty();
   for (const question of ["Μπορώ να συμμετάσχω;", "Μπορώ να κερδίσω;", "Σε τι τιμή;", "Αξίζει ο φορέας;", "Ποιους θα αντιμετωπίσω;"]) {
     await expect(verdict.getByText(question)).toBeVisible();
   }
+  await expect(verdict.getByRole("link", { name: "Πώς και πότε μετρήθηκαν τα ποσοστά" })).toHaveAttribute("href", "/help#figures");
   await page.getByRole("button", { name: "BID / NO-BID" }).click();
   const report = page.getByRole("dialog", { name: "BID / NO-BID" });
   await expect(report).toBeVisible();
-  await expect(report.getByRole("region", { name: "Να συμμετάσχω;" })).toBeVisible();
+  await expect(report.getByRole("region", { name: "Να συμμετάσχω;", exact: true })).toBeVisible();
   await expect(report.getByRole("heading", { name: "Κίνδυνοι και blockers" })).toBeVisible();
   await expect(report.getByRole("heading", { name: "Υποχρεωτικές απαιτήσεις" })).toBeVisible();
   await expect(report.getByRole("heading", { name: "Incumbent και ανταγωνιστές" })).toBeVisible();
@@ -369,6 +370,17 @@ test("commercial workspace and public SaaS pages expose plans, support, help, an
   await page.goto("/help");
   await expect(page.getByRole("heading", { name: "Σύντομες, πρακτικές ροές εργασίας" })).toBeVisible();
   await expect(page.getByText("Χρειάζεστε ανθρώπινη βοήθεια;")).toBeVisible();
+  // Every measured figure the answers use, with its period, date and next measurement.
+  const figures = page.locator("#figures");
+  await expect(figures.getByRole("heading", { name: "Τα ποσοστά που χρησιμοποιούμε" })).toBeVisible();
+  for (const name of ["odds", "coming_up", "direct_award", "repeat_purchase", "payment_record"]) {
+    const item = figures.locator(`[data-figure="${name}"]`);
+    await expect(item.getByText("Περίοδος", { exact: true })).toBeVisible();
+    await expect(item.getByText("Επόμενη μέτρηση", { exact: true })).toBeVisible();
+    await expect(item.locator("li").first()).toBeVisible();
+  }
+  await expect(figures.getByText("Πληρωμές και ολοκλήρωση συμβάσεων σε όλη τη χώρα")).toBeVisible();
+  await expectNoHorizontalOverflow(page);
 
   await page.goto("/status");
   await expect(page.getByRole("heading", { name: /Όλα τα συστήματα λειτουργούν|Υπάρχει υποβάθμιση υπηρεσίας/ })).toBeVisible();

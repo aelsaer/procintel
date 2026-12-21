@@ -11,6 +11,9 @@ maintenance cycle once per day. `run-forever` remains available for
 deployments that prefer frequent due-job polling; it never runs the web
 intelligence step (competitor websites, media, ΓΕΜΗ filings), which
 `run-once` and `run-daily` run last unless `--no-web-intel` is given.
+Before it, they measure again the figures the answers rely on when a
+measurement is due (services/analytics/recalibrate.py) unless
+`--no-recalibration` is given.
 """
 
 from __future__ import annotations
@@ -32,6 +35,7 @@ from services.analytics.opportunity_scoring import (
     score_opportunities_for_tenant,
     tenant_ids_with_business_profiles,
 )
+from services.analytics.recalibrate import recalibrate_due
 from services.analytics.refresh import refresh_all_marts
 from services.competitors.bidder_scan import scan_documents
 from services.competitors.participation import backfill_winner_participations
@@ -165,6 +169,7 @@ async def _run_once(
     logical_timezone: str = DEFAULT_DAILY_TIMEZONE,
     *,
     with_web_intel: bool = False,
+    with_recalibration: bool = False,
 ) -> None:
     jobs, skip_reasons = default_jobs(raw_root=raw_root)
     for reason in skip_reasons:
@@ -555,6 +560,16 @@ async def _run_once(
                 await conn.rollback()
                 print(f"expired exports: FAILED -> {type(exc).__name__}: {exc}")
 
+        # After delivery, so a long measurement never holds up alerts; after
+        # the marts, because the periods come from process_rollups. The
+        # verdicts stored tonight used the figures in use; pages opened from
+        # now on use the new ones.
+        if with_recalibration:
+            try:
+                await recalibrate_due(engine)
+            except Exception as exc:  # noqa: BLE001 - keep the cycle's outcome
+                print(f"recalibration: FAILED -> {type(exc).__name__}: {exc}")
+
         # Last, so slow public websites never hold up alerts and delivery;
         # after the marts, because the companies come from process_rollups.
         if with_web_intel:
@@ -602,6 +617,8 @@ async def _run_daily(
     run_immediately: bool,
     max_sleep_seconds: float,
     with_web_intel: bool = True,
+    *,
+    with_recalibration: bool = True,
 ) -> None:
     if run_immediately:
         await _run_once(
@@ -617,6 +634,7 @@ async def _run_daily(
             scoring_lookback_days,
             str(schedule.timezone),
             with_web_intel=with_web_intel,
+            with_recalibration=with_recalibration,
         )
 
     while True:
@@ -642,6 +660,7 @@ async def _run_daily(
                 scoring_lookback_days,
                 str(schedule.timezone),
                 with_web_intel=with_web_intel,
+                with_recalibration=with_recalibration,
             )
         except Exception as exc:  # noqa: BLE001 - keep the unattended scheduler alive for the next day
             print(f"daily ingestion cycle: FAILED -> {type(exc).__name__}: {exc}")
@@ -673,6 +692,11 @@ def main() -> None:
             "--no-web-intel",
             action="store_true",
             help="skip the competitor website, media and ΓΕΜΗ filings step (run-once and run-daily)",
+        )
+        sub.add_argument(
+            "--no-recalibration",
+            action="store_true",
+            help="skip measuring again the figures the answers rely on (run-once and run-daily)",
         )
         sub.add_argument(
             "--geospatial-max-jobs",
@@ -752,6 +776,7 @@ def main() -> None:
                 args.scoring_lookback_days,
                 args.timezone,
                 with_web_intel=not args.no_web_intel,
+                with_recalibration=not args.no_recalibration,
             )
         )
     elif args.command == "run-daily":
@@ -771,6 +796,7 @@ def main() -> None:
                 args.run_immediately,
                 args.max_sleep_seconds,
                 not args.no_web_intel,
+                with_recalibration=not args.no_recalibration,
             )
         )
     elif args.command == "run-forever":

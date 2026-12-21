@@ -40,6 +40,7 @@ from services.analytics.bid_signals import (
     euros,
     newcomer_wins,
     percent,
+    price_discount,
     procedure_category,
     quantiles,
     value_shares,
@@ -212,8 +213,8 @@ _MARKET_SQL = sa.text(
     """
     SELECT process_id, buyer_entity_id, supplier_entity_ids, nuts_code, primary_cpv_code,
            COALESCE(first_award_on, first_contract_on) AS awarded_on,
-           max_bids_submitted, award_discount_ratio, submission_window_days,
-           days_contract_to_first_payment, procedure_type,
+           max_bids_submitted, estimated_value_net, awarded_value_net, first_contract_value_net,
+           submission_window_days, days_contract_to_first_payment, procedure_type,
            COALESCE(valued_total_net, awarded_value_net, first_contract_value_net) AS value_net,
            allocated_supplier_ids, allocated_values_net
     FROM process_rollups
@@ -252,12 +253,17 @@ async def compute_cpv_market(
     raw_rows = (await conn.execute(_MARKET_SQL, {
         "period_from": period_from, "as_of": as_of, "cpv_like": f"{cpv}%", "nuts": region,
     })).all()
+    priced = {
+        row.process_id: price_discount(row.estimated_value_net, row.awarded_value_net, row.first_contract_value_net)
+        for row in raw_rows
+    }
     rows = [
         MarketAward(
             award=AwardedProcess(
                 process_id=row.process_id, buyer_entity_id=row.buyer_entity_id, awarded_on=row.awarded_on,
                 supplier_ids=tuple(row.supplier_entity_ids or ()), max_bids=row.max_bids_submitted,
-                discount=row.award_discount_ratio, window_days=row.submission_window_days,
+                discount=priced[row.process_id][0], at_budget=priced[row.process_id][1],
+                window_days=row.submission_window_days,
                 payment_delay_days=row.days_contract_to_first_payment, procedure_type=row.procedure_type,
                 value_net=row.value_net,
                 allocations=tuple(zip(row.allocated_supplier_ids or (), row.allocated_values_net or ())),
@@ -336,6 +342,8 @@ async def compute_cpv_market(
         "procedure_mix": dict(categories),
         "discount": quantiles(discounts) if len(discounts) >= min_sample else None,
         "discount_sample": len(discounts),
+        # Awards that state exactly the budget, often copied, left out of the discount.
+        "discount_at_budget": sum(1 for a in awards if a.at_budget),
         "bids": quantiles(bids) if len(bids) >= min_sample else None,
         "bids_sample": len(bids),
         "median_window_days": statistics.median(windows) if len(windows) >= min_sample else None,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import uuid
 import json
 import datetime as dt
@@ -1379,7 +1380,13 @@ async def risk_indicators(
     limit_per_indicator: int = Query(default=25, ge=1, le=100),
     conn: AsyncConnection = Depends(get_conn),
 ) -> list[RiskIndicatorResponse]:
-    instances = await compute_risk_indicators(conn, limit_per_indicator=limit_per_indicator)
+    # Under the history load two of these ran for over an hour and held a
+    # connection after the browser had gone; each now gets a time limit.
+    instances = await compute_risk_indicators(
+        conn,
+        limit_per_indicator=limit_per_indicator,
+        seconds_per_indicator=float(os.environ.get("RISK_INDICATOR_SECONDS", "30")),
+    )
     return [
         RiskIndicatorResponse(
             indicator_type=instance.indicator_type,

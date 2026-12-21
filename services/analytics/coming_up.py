@@ -4,8 +4,8 @@ A contract's end date does not tell when the buyer buys again: a window around
 it sees a new award no more often than any other window (checked 18 Dec 2026).
 Buyers do repeat many purchases yearly, services most of all. So the list shows
 contracts in the workspace's field signed about a year ago, and beside each the
-measured share of such contracts that were signed again around the same date
-(`coming_up_calibration.json`, from `scripts/backtest_coming_up.py`).
+measured share of such contracts that were signed again around the same date,
+measured again every week by the nightly cycle (services/analytics/recalibrate.py).
 """
 
 from __future__ import annotations
@@ -16,8 +16,6 @@ import uuid
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
-from functools import lru_cache
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -25,10 +23,11 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from services.alerts.evaluate import rule_matches
+from services.analytics import calibrations
 from services.analytics.opportunity_scoring import candidate_taxonomy_scope, profile_taxonomy_match_mode
 from services.analytics.quality_gate import eligible_act_sql
 
-CALIBRATION_PATH = Path(__file__).with_name("coming_up_calibration.json")
+CALIBRATION_PATH = calibrations.FILES["coming_up"]
 
 # Days after the signing date. "year" is the promise; the other two are the
 # comparison that shows the promise means something.
@@ -66,11 +65,8 @@ def term_band(signed_on: date, end_date: date | None) -> str:
     return "YEAR"
 
 
-@lru_cache(maxsize=1)
 def load_calibration() -> dict[str, Any]:
-    if not CALIBRATION_PATH.exists():
-        return {}
-    return json.loads(CALIBRATION_PATH.read_text(encoding="utf-8"))
+    return calibrations.current("coming_up") or {}
 
 
 # A group is shown only where the anniversary beats both comparison windows
@@ -224,6 +220,7 @@ async def coming_up_for_tenant(
     """Contracts in the workspace's field and region that may be signed again soon.
 
     Empty when the workspace has no field yet or no group has a timing signal."""
+    await calibrations.refresh_if_stale(conn)
     groups = timed_groups(calibration)
     row = (await conn.execute(_PROFILE, {"tenant_id": str(tenant_id)})).mappings().first()
     if not groups or row is None or not (row["cpv_prefixes"] or row["keywords"]):

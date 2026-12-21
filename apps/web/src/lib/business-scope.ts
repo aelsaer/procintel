@@ -15,6 +15,8 @@ export interface BusinessScope {
   bidCost?: string;
   /** What the company keeps from a contract it wins, in %; "" when not given. */
   marginPct?: string;
+  /** What a working day on an offer costs, in euros; "" for the default. */
+  bidDayRate?: string;
 }
 
 function unique(values: string[]): string[] {
@@ -77,5 +79,6 @@ export function businessScopeFingerprint(scope: BusinessScope): string {
     companyAfm: scope.companyAfm,
     bidCost: scope.bidCost ?? "",
     marginPct: scope.marginPct ?? "",
+    bidDayRate: scope.bidDayRate ?? "",
   });
 }

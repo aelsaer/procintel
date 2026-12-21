@@ -60,7 +60,7 @@ test("process 360 exposes every intelligence tab and evidence drawer", async ({ 
     ["Buyer history", "Buyer history"],
     ["Competitors", "Ανταγωνιστικό τοπίο"],
     ["Similar contracts", "Similar contracts"],
-    ["Lifecycle", "Χρονολόγιο"],
+    ["Τι άλλαξε", "Τι άλλαξε και τι έγινε γύρω του"],
     ["Funding", "Χρηματοδοτούμενα έργα"],
     ["Notes", "Σημειώσεις"],
   ] as const;

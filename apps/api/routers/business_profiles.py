@@ -24,6 +24,7 @@ from packages.domain.tables import (
 from services.analytics.profile_classification import CpvCatalogEntry, ClassifiedTerm, classify_business_description
 from services.analytics.scoring_worker import process_scoring_job_by_tenant
 from services.ingestion.connectors.khmdhs.afm import valid_greek_afm
+from services.product.bid_cost import ASSUMED_MARGIN_PCT, DEFAULT_DAY_RATE, margin_from_accounts
 
 from ..auth import get_current_user, require_role
 from ..db import get_tenant_scoped_conn
@@ -68,6 +69,11 @@ class BusinessProfileResponse(BaseModel):
     amount_max: Decimal | None = None
     bid_cost: Decimal | None = None
     margin_pct: Decimal | None = None
+    bid_day_rate: Decimal | None = None
+    # Used for each tender when the fields above are empty (services/product/bid_cost.py).
+    default_day_rate: float = DEFAULT_DAY_RATE
+    estimated_margin_pct: float = ASSUMED_MARGIN_PCT
+    estimated_margin_year: int | None = None  # None: assumed, the company's accounts were not read
     classification_version: int
     classified_at: datetime | None = None
     updated_at: datetime
@@ -91,6 +97,8 @@ class BusinessProfileUpdate(BaseModel):
     # keeps. Left out, the saved values stay; null clears them.
     bid_cost: Decimal | None = Field(default=None, ge=0, le=10_000_000)
     margin_pct: Decimal | None = Field(default=None, ge=0, le=100)
+    # What a working day on an offer costs, for the per-tender estimate.
+    bid_day_rate: Decimal | None = Field(default=None, ge=0, le=100_000)
     # The company's own ΑΦΜ, so the verdict knows its contracts. Left out, the
     # saved value stays; null clears it.
     company_afm: str | None = Field(default=None, max_length=20)
@@ -198,11 +206,17 @@ async def _serialize(conn: AsyncConnection, profile_id: uuid.UUID) -> BusinessPr
         )
     ).all()
     records = []
+    margin = margin_from_accounts([])
     if row.company_afm:
         records = [
             CompanyRecord(id=str(record.id), name=" ".join(str(record.canonical_name).replace(",", " ").split()))
             for record in (await conn.execute(_COMPANY_RECORDS, {"afm": row.company_afm})).all()
         ]
+        if records:
+            margin = margin_from_accounts((await conn.execute(sa.text(
+                "SELECT fiscal_year, turnover, other_income, profit_before_tax FROM company_financials "
+                "WHERE entity_id = ANY(CAST(:ids AS uuid[]))"
+            ), {"ids": [record.id for record in records]})).mappings().all())
     return BusinessProfileResponse(
         id=str(row.id),
         company_name=row.company_name,
@@ -221,6 +235,9 @@ async def _serialize(conn: AsyncConnection, profile_id: uuid.UUID) -> BusinessPr
         amount_max=row.amount_max,
         bid_cost=row.bid_cost,
         margin_pct=row.margin_pct,
+        bid_day_rate=row.bid_day_rate,
+        estimated_margin_pct=round(margin.pct, 1),
+        estimated_margin_year=margin.fiscal_year,
         classification_version=row.classification_version,
         classified_at=row.classified_at,
         updated_at=row.updated_at,
@@ -465,7 +482,8 @@ async def update_business_profile(
     keywords = list(dict.fromkeys(body.keywords or inferred_keywords))
     profile_id = uuid.uuid4()
     # Fields a client may leave out to keep what is saved.
-    kept = {key: getattr(body, key) for key in ("bid_cost", "margin_pct") if key in body.model_fields_set}
+    kept = {key: getattr(body, key) for key in ("bid_cost", "margin_pct", "bid_day_rate")
+            if key in body.model_fields_set}
     if "company_afm" in body.model_fields_set:
         kept["company_afm"] = company_afm(body.company_afm)
 

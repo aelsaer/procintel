@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import { useCustom } from "@refinedev/core";
+import Link from "next/link";
 import { Badge } from "@/components/procurement-ui";
 import type { TenderVerdict, VerdictCertainty, VerdictTone, VerdictValue } from "@/lib/api";
 
@@ -54,6 +55,9 @@ export function VerdictCard({ data }: { data: TenderVerdict }) {
           </div>
         ))}
       </dl>
+      <footer className="tender-verdict-figures">
+        <Link href="/help#figures">Πώς και πότε μετρήθηκαν τα ποσοστά</Link>
+      </footer>
     </section>
   );
 }

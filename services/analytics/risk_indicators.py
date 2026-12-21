@@ -17,6 +17,7 @@ the legally applicable threshold for any individual procedure.
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -25,6 +26,8 @@ from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncConnection
+
+logger = logging.getLogger(__name__)
 
 NON_ACCUSATORY_MESSAGE = "Εντοπίστηκε ασυνήθιστο μοτίβο που απαιτεί περαιτέρω εξέταση."
 
@@ -835,25 +838,50 @@ async def missing_expected_linked_acts(
     return instances
 
 
-async def compute_risk_indicators(conn: AsyncConnection, *, limit_per_indicator: int = 25) -> list[RiskIndicatorInstance]:
+async def compute_risk_indicators(
+    conn: AsyncConnection,
+    *,
+    limit_per_indicator: int = 25,
+    seconds_per_indicator: float | None = None,
+) -> list[RiskIndicatorInstance]:
     """Runs every implemented §28 indicator and returns them combined,
-    highest-confidence-first within each type's own natural ordering. Each
-    query is independent — one indicator failing (e.g. a mart not yet
-    refreshed) should not be allowed to hide the others, so callers that want
-    partial-failure isolation should call the individual functions directly;
-    this aggregator assumes a healthy database, matching every other
-    read-mostly analytics endpoint in this codebase."""
+    highest-confidence-first within each type's own natural ordering.
+
+    With `seconds_per_indicator`, each indicator gets that long and runs in
+    its own savepoint: one that is too slow or fails is left out and the
+    others are still returned. Without it, any failure fails the call."""
+    indicators = (
+        high_buyer_concentration,
+        repeat_same_contractor,
+        few_distinct_suppliers,
+        repeated_modifications,
+        large_value_increase,
+        unusual_award_to_contract_delay,
+        company_inactive_in_later_snapshot,
+        short_submission_deadline,
+        historical_benchmark_deviation,
+        awards_near_threshold,
+        procurement_fragmentation,
+        missing_expected_linked_acts,
+    )
     instances: list[RiskIndicatorInstance] = []
-    instances += await high_buyer_concentration(conn, limit=limit_per_indicator)
-    instances += await repeat_same_contractor(conn, limit=limit_per_indicator)
-    instances += await few_distinct_suppliers(conn, limit=limit_per_indicator)
-    instances += await repeated_modifications(conn, limit=limit_per_indicator)
-    instances += await large_value_increase(conn, limit=limit_per_indicator)
-    instances += await unusual_award_to_contract_delay(conn, limit=limit_per_indicator)
-    instances += await company_inactive_in_later_snapshot(conn, limit=limit_per_indicator)
-    instances += await short_submission_deadline(conn, limit=limit_per_indicator)
-    instances += await historical_benchmark_deviation(conn, limit=limit_per_indicator)
-    instances += await awards_near_threshold(conn, limit=limit_per_indicator)
-    instances += await procurement_fragmentation(conn, limit=limit_per_indicator)
-    instances += await missing_expected_linked_acts(conn, limit=limit_per_indicator)
+    if seconds_per_indicator is None:
+        for indicator in indicators:
+            instances += await indicator(conn, limit=limit_per_indicator)
+        return instances
+
+    await conn.execute(
+        sa.text("SELECT set_config('statement_timeout', :ms, true)"),
+        {"ms": str(int(seconds_per_indicator * 1000))},
+    )
+    for indicator in indicators:
+        savepoint = await conn.begin_nested()
+        try:
+            found = await indicator(conn, limit=limit_per_indicator)
+        except Exception:
+            await savepoint.rollback()
+            logger.warning("Risk indicator %s left out: too slow or failed", indicator.__name__, exc_info=True)
+            continue
+        await savepoint.commit()
+        instances += found
     return instances

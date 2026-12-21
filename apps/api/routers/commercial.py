@@ -25,6 +25,7 @@ from packages.domain.tables import (
     support_tickets,
     tenant_subscriptions,
 )
+from services.analytics import calibrations, figures
 from services.product.entitlements import effective_entitlements, verify_stripe_signature
 from services.product.billing import reconcile_event, portal_session, stripe_request
 
@@ -557,6 +558,29 @@ async def public_status(
         components=components,
         incidents=[dict(item) for item in incidents],
     )
+
+
+class MeasuredFigure(BaseModel):
+    name: str
+    title: str
+    used_for: str
+    every_days: int
+    source: Literal["DATABASE", "FILE"] | None
+    measured_on: str | None
+    period_from: str | None
+    period_to: str | None
+    next_measurement: str | None
+    runs: int
+    sample: int
+    lines: list[str]
+
+
+@router.get("/v1/help/figures", response_model=list[MeasuredFigure])
+async def measured_figures(conn: AsyncConnection = Depends(get_conn)) -> list[dict[str, Any]]:
+    """Every measured figure the answers rely on: what it is used for, the
+    period and date of the measurement in use, the next one, its main numbers."""
+    await calibrations.refresh_if_stale(conn)
+    return figures.listing()
 
 
 @router.get("/v1/help/articles")

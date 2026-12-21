@@ -8,9 +8,9 @@ so the company can ask the buyer to send it the invitation in time.
 
 | Part | Where |
 |---|---|
-| Bands, list, cache | `services/analytics/direct_award.py`, `direct_award_calibration.json` |
-| Repeats and call-offs | `services/analytics/repeat_purchase.py`, `repeat_purchase_calibration.json` |
-| Measurement | `scripts/backtest_direct_award.py`, `scripts/backtest_repeat_purchase.py` |
+| Bands, list, cache | `services/analytics/direct_award.py`; figures in `analytics_calibrations` ([measured-figures.md](measured-figures.md)) |
+| Repeats and call-offs | `services/analytics/repeat_purchase.py`; figures in `analytics_calibrations` |
+| Measurement | `services/analytics/backtests/`, weekly in the nightly cycle; by hand `scripts/backtest_direct_award.py`, `scripts/backtest_repeat_purchase.py` |
 | Verdict rule | `LIKELY_DIRECT_AWARD` in `services/product/verdict.py` |
 | API | `GET /v1/intelligence/direct-award-watch` |
 | Screen | "Πριν την απευθείας ανάθεση" on the home page (`DirectAwardSection`) |
@@ -72,7 +72,10 @@ Results are cached for an hour per profile.
 
 ## Recalibrating
 
-After loading more history, or every few months:
+The nightly cycle measures both again every week: requests in the 90 days (45
+for repeats, which also need a year of contracts before them) that end 120 days
+before the last award loaded. By hand, for another period (`--write` stores it
+in `analytics_calibrations`):
 
     DATABASE_URL=postgresql://... python scripts/backtest_direct_award.py \
         --since 2026-04-01 --until 2026-06-30 --write

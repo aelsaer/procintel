@@ -20,6 +20,8 @@ import os
 import uuid
 from collections import Counter
 from collections.abc import Sequence
+from datetime import date
+from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
@@ -273,6 +275,70 @@ async def run_filings(engine: AsyncEngine, args: argparse.Namespace) -> Counter[
     return totals
 
 
+# --- figures from financial statements -------------------------------------------
+
+
+async def run_financials(engine: AsyncEngine, args: argparse.Namespace, client: Any = None) -> Counter[str]:
+    """Reads the latest filed statements of the workspaces' own companies (or
+    the companies given), listing their ΓΕΜΗ filings first when none are stored."""
+    from services.ingestion.connectors.gemi.client import CompanyNotFoundError, GemiClient
+    from services.ingestion.connectors.gemi.config import GemiConnectorConfig
+
+    from .filings import parse_filings
+    from .financials import read_statement
+
+    async with engine.connect() as conn:
+        targets = await store.own_companies(conn)
+        if args.entity_id:
+            gemi = dict((await conn.execute(sa.text(
+                "SELECT entity_id, value_normalized FROM entity_identifiers "
+                "WHERE entity_id = ANY(:ids) AND scheme = 'GEMI' AND is_current"
+            ), {"ids": args.entity_id})).all())
+            targets = [(entity_id, gemi.get(entity_id)) for entity_id in args.entity_id]
+    totals: Counter[str] = Counter()
+    owned = client is None
+    client = client or GemiClient(GemiConnectorConfig.from_env())
+    try:
+        for entity_id, gemi_number in targets:
+            async with engine.connect() as conn:
+                listed = (await conn.execute(sa.text(
+                    "SELECT EXISTS (SELECT 1 FROM company_filings WHERE entity_id = :id)"
+                ), {"id": entity_id})).scalar()
+                due = getattr(args, "refresh_when_due", False) and await store.statement_due(
+                    conn, entity_id, today=date.today())
+            if not listed or args.refresh or due:
+                if not gemi_number:
+                    totals["no_gemi_number"] += 1
+                    continue
+                try:
+                    response = await client.get_company_documents(gemi_number)
+                except CompanyNotFoundError:
+                    totals["not_found"] += 1
+                    continue
+                async with engine.begin() as conn:
+                    totals["filings"] += await store.save_filings(conn, entity_id, parse_filings(response.body))
+            async with engine.connect() as conn:
+                statements = await store.statements_to_read(conn, entity_id, latest=args.statements)
+            for statement in statements:
+                figures = read_statement(await client.download_document(statement.document_url))
+                if not figures:
+                    totals["statements_unreadable"] += 1  # scanned, or not in the usual layout
+                    _log(f"  {entity_id} {statement.fiscal_year}: no figures read")
+                    continue
+                async with engine.begin() as conn:
+                    totals["years_saved"] += await store.save_financials(
+                        conn, entity_id, figures, filing_reference=statement.reference,
+                        document_url=statement.document_url,
+                    )
+                totals["statements_read"] += 1
+                _log(f"  {entity_id} {statement.fiscal_year}: " + ", ".join(
+                    f"{year.fiscal_year} turnover {year.turnover}" for year in figures))
+    finally:
+        if owned:
+            await client.aclose()
+    return totals
+
+
 # --- entry point ---------------------------------------------------------------
 
 
@@ -310,6 +376,16 @@ def build_parser() -> argparse.ArgumentParser:
     filings.add_argument("--refresh", action="store_true")
 
     commands.add_parser("reclassify-filings", help="re-apply the kind and fiscal-year rules to stored filings")
+
+    financials = commands.add_parser(
+        "financials", help="read turnover and profit from the latest filed statements of the own companies")
+    financials.add_argument("--entity-id", type=uuid.UUID, action="append", help="these companies instead")
+    financials.add_argument("--statements", type=int, default=2,
+                            help="latest statements per company (each gives two years)")
+    financials.add_argument("--refresh", action="store_true", help="list the ΓΕΜΗ filings again first")
+    financials.add_argument("--refresh-when-due", action="store_true",
+                            help="list the ΓΕΜΗ filings again for a company whose last year's statement "
+                                 "is not stored yet (the daily run)")
     return parser
 
 
@@ -318,6 +394,8 @@ async def _main(args: argparse.Namespace) -> Counter[str]:
     try:
         if args.command == "filings":
             return await run_filings(engine, args)
+        if args.command == "financials":
+            return await run_financials(engine, args)
         if args.command == "reclassify-filings":
             async with engine.begin() as conn:
                 return Counter(await store.reclassify_filings(conn))
