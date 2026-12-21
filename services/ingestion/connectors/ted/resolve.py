@@ -62,23 +62,31 @@ LEVEL4_AMOUNT_TOLERANCE = 0.15  # +/-15%
 
 
 def _buyer_match_clause(buyer_entity_id: uuid.UUID):
-    """Use the process summary when present, with canonical act parties as fallback."""
+    """Use the process summary when present, with canonical act parties as fallback.
+
+    Written as one IN over two lookups that each have an index
+    (ix_processes_buyer, ix_act_parties_entity). The earlier form, an OR of
+    the summary column and a correlated EXISTS, could use neither index:
+    Postgres scanned all of procurement_acts for every TED notice, which on
+    the full database took minutes per notice and kept the nightly TED step
+    running for many hours (21 Dec 2026). The aliases keep SQLAlchemy from
+    correlating the lookups with the outer query."""
+    buyer_process = procurement_processes.alias("buyer_match_process")
     buyer_act = procurement_acts.alias("buyer_match_act")
     buyer_party = act_parties.alias("buyer_match_party")
-    process_has_buyer_party = (
-        select(sa.literal(1))
-        .select_from(buyer_act.join(buyer_party, buyer_party.c.act_id == buyer_act.c.id))
+    by_summary = select(buyer_process.c.id.label("process_id")).where(
+        buyer_process.c.buyer_entity_id == buyer_entity_id
+    )
+    by_party = (
+        select(buyer_act.c.process_id)
+        .select_from(buyer_party.join(buyer_act, buyer_act.c.id == buyer_party.c.act_id))
         .where(
-            buyer_act.c.process_id == procurement_processes.c.id,
             buyer_party.c.entity_id == buyer_entity_id,
             buyer_party.c.party_role.in_(("BUYER", "CONTRACTING_AUTHORITY")),
+            buyer_act.c.process_id.is_not(None),
         )
-        .exists()
     )
-    return sa.or_(
-        procurement_processes.c.buyer_entity_id == buyer_entity_id,
-        process_has_buyer_party,
-    )
+    return procurement_processes.c.id.in_(sa.union(by_summary, by_party))
 
 
 async def _find_candidate_process(
