@@ -165,3 +165,44 @@ def test_the_verdicts_track_record_is_shown_with_the_odds() -> None:
     assert shown[1] == ("Έλεγχος στο ίδιο δείγμα, πόσο συχνά κέρδισε εταιρεία νέα για τον φορέα όπου η απάντηση "
                         "ήταν: «Ναι» 35% από 942, «Όχι» 4% από 934.")
     assert shown[2].endswith("εκείνη κέρδισε ξανά το 76% από 280.")
+
+
+def test_first_purchases_are_calibrated_apart_when_there_are_enough() -> None:
+    import uuid as _uuid
+
+    from services.analytics.backtests.odds import Outcome, Sample, calibration_entry
+
+    def outcomes(first: int) -> list[Outcome]:
+        made = []
+        for i in range(2400):
+            is_first = i < first
+            made.append(Outcome(
+                process_id=_uuid.UUID(int=i), procedures="COMPETITIVE", history_months=14, winnability="OPEN",
+                verdict="GO", rule="GOOD_ODDS", score=float(i % 100),
+                newcomer_won=(i % 2 == 0) if is_first else (i % 10 == 0),
+                incumbent_known=not is_first, incumbent_kept=False, first_purchase=is_first,
+            ))
+        return made
+
+    sample = Sample(since=date(2026, 7, 1), until=date(2026, 12, 15))
+    split = calibration_entry(outcomes(400), sample)
+    assert split["tenders"] == 2400
+    first = split["first_purchase_bands"]
+    fitted = sum(band["tenders"] for band in first)
+    assert 150 < fitted < 250 and fitted + sum(band["check_tenders"] for band in first) == 400
+    assert all(40 <= band["newcomer_pct"] <= 60 for band in first)
+    assert all(band["newcomer_pct"] <= 20 for band in split["bought_before_bands"])
+    # `bands` still covers every tender, for code that does not know the split.
+    assert sum(band["tenders"] + band["check_tenders"] for band in split["bands"]) == 2400
+    # Too few first purchases to set bands on: one set for all, as before.
+    few = calibration_entry(outcomes(40), sample)
+    assert "first_purchase_bands" not in few and "bought_before_bands" not in few
+
+
+def test_the_help_page_says_how_first_purchases_did() -> None:
+    entry = {**_entry("COMPETITIVE", 12, 17),
+             "first_purchase_bands": [{"below": 40.0, "tenders": 80, "check_tenders": 75, "newcomer_pct": 41.0},
+                                      {"below": 101.0, "tenders": 70, "check_tenders": 72, "newcomer_pct": 63.0}]}
+    shown = figures.lines("odds", {"entries": [entry]})
+    assert shown[1] == ("Από αυτές, όπου ο φορέας ανέθετε τέτοιο αντικείμενο πρώτη φορά (297 περιπτώσεις), "
+                        "εταιρεία νέα για τον φορέα κέρδισε από 41% έως 63%· αυτές μετρήθηκαν χωριστά.")

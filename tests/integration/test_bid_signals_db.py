@@ -107,6 +107,16 @@ async def test_incumbent_and_group_use_only_awards_before_the_tender():
             assert (mixed.group_size, mixed.group_procedures) == (9, "ALL")
             assert mixed.group.endswith("όλες οι διαδικασίες")
 
+            # The buyer has bought this kind of work before; never anything in
+            # another field, so a notice there is a first purchase.
+            assert result.first_purchase is False
+            elsewhere = await _process(conn, buyer=buyer, cpv=f"45{cpv[2:]}", act_type="NOTICE", day=NOTICE_DAY,
+                                       created=created)
+            await conn.execute(sa.text("REFRESH MATERIALIZED VIEW process_rollups"))
+            first = await compute_bid_signals(conn, elsewhere)
+            assert first is not None and first.first_purchase is True
+            assert next(s for s in first.signals if s.code == "W-01").status != COMPUTABLE
+
             for process_id, act_id, source_id in created:
                 for table in (act_parties, act_locations, act_cpv_codes):
                     await conn.execute(table.delete().where(table.c.act_id == act_id))

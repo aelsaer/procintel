@@ -91,3 +91,19 @@ def test_the_shipped_calibration_held_on_tenders_it_was_not_fitted_on() -> None:
         for band in item["bands"]:
             if band["check_tenders"] >= 100:
                 assert abs(band["newcomer_pct"] - band["check_newcomer_pct"]) <= 10
+
+
+def test_a_first_purchase_reads_its_own_bands_when_the_calibration_has_them() -> None:
+    split = {**entry(12, 18), "first_purchase_bands": [{"below": 101.0, "newcomer_pct": 54.0, "tenders": 150}],
+             "bought_before_bands": [{"below": 101.0, "newcomer_pct": 2.0, "tenders": 1100}]}
+
+    def ask(entries, first_purchase):
+        return estimate(group_newcomer_pct=20.0, buyer_newcomer_pct=20.0, streak=0, procedures="COMPETITIVE",
+                        history_months=14, entries=entries, first_purchase=first_purchase)
+
+    found = ask((split,), True)
+    assert (found.newcomer_pct, found.tenders, found.first_purchase) == (54.0, 150, True)
+    assert (ask((split,), False).newcomer_pct, ask((split,), False).first_purchase) == (2.0, False)
+    # A calibration from before the split has one set of bands for both.
+    older = ask((entry(12, 18),), True)
+    assert (older.newcomer_pct, older.first_purchase) == (3.0, False)

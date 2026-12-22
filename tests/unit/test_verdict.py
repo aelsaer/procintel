@@ -449,3 +449,18 @@ def test_a_cut_off_term_ends_the_sentence_without_a_second_stop() -> None:
     answer = next(item for item in decide(facts(requirements=tuple(read)), signals("OPEN")).answers
                   if item.key == "can_bid").answer
     assert answer.endswith("…") and "…." not in answer
+
+
+def test_a_buyer_awarding_this_kind_of_work_for_the_first_time_is_never_a_skip_on_odds() -> None:
+    first = BidSignals(**{**signals("LOCKED").__dict__, "first_purchase": True,
+                          "signals": [Signal("W-01", INSUFFICIENT_DATA, "", 0),
+                                      Signal("W-03", COMPUTABLE, "", 40, {"newcomer_rate_pct": 5.0})]})
+    result = decide(facts(), first)
+    assert (result.verdict, result.decided_by, result.certainty) == ("CONSIDER", "FIRST_PURCHASE", "LOW")
+    assert "δεν υπάρχει τωρινός ανάδοχος" in result.headline and "3 στους 100" in result.headline
+    # The company the buyer already knows still comes first.
+    known = {"awards": 1, "last_on": date(2026, 11, 30)}
+    assert decide(facts(known_to_buyer=known), first).decided_by == "KNOWN_TO_BUYER"
+    # Open odds are unaffected.
+    open_first = BidSignals(**{**signals("OPEN").__dict__, "first_purchase": True})
+    assert decide(facts(), open_first).decided_by == "GOOD_ODDS"

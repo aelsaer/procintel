@@ -14,6 +14,12 @@ or by hand with `scripts/backtest_bid_signals.py --calibrate`) from one half of
 the sample and checked on the other half. Without a calibration for the loaded
 depth there is no estimate.
 
+A buyer awarding this kind of work for the first time (in the loaded history)
+has no current supplier to keep it, and newcomers win about half of those
+tenders against one in six otherwise. The two kinds are calibrated apart
+(`first_purchase_bands`, `bought_before_bands`); `bands` keeps all tenders
+together, for a calibration made before the split and for older code.
+
 This is a base rate for newcomers as a group, not the reader's own chance.
 """
 
@@ -45,6 +51,7 @@ class Odds:
     score: float
     newcomer_pct: float   # of past tenders in the same score band, won by a newcomer
     tenders: int          # how many past tenders that band holds
+    first_purchase: bool = False  # measured on buyers awarding this kind of work for the first time
 
 
 def odds_score(group_newcomer_pct: float, buyer_newcomer_pct: float | None, streak: int) -> float:
@@ -119,6 +126,7 @@ def usable_months(
 def estimate(
     *, group_newcomer_pct: float | None, buyer_newcomer_pct: float | None, streak: int,
     procedures: str, history_months: int, entries: tuple[dict[str, Any], ...] | None = None,
+    first_purchase: bool = False,
 ) -> Odds | None:
     if group_newcomer_pct is None:
         return None
@@ -128,8 +136,12 @@ def estimate(
     if entry is None:
         return None
     score = odds_score(group_newcomer_pct, buyer_newcomer_pct, streak)
-    band = next((band for band in entry["bands"] if score < band["below"]), entry["bands"][-1])
-    return Odds(score=score, newcomer_pct=band["newcomer_pct"], tenders=band["tenders"])
+    own = bool(first_purchase and entry.get("first_purchase_bands"))
+    bands = entry["first_purchase_bands"] if own else (
+        entry.get("bought_before_bands") if not first_purchase and entry.get("bought_before_bands") else entry["bands"]
+    )
+    band = next((band for band in bands if score < band["below"]), bands[-1])
+    return Odds(score=score, newcomer_pct=band["newcomer_pct"], tenders=band["tenders"], first_purchase=own)
 
 
 def in_words(pct: float, *, feminine: bool = False) -> str:

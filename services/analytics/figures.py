@@ -82,6 +82,14 @@ def lines(name: str, data: dict[str, Any]) -> list[str]:
                 "ανάλογα με το πόσο ανοιχτή είναι η αγορά (οι μισές περιπτώσεις όρισαν τις βαθμίδες, "
                 "οι άλλες μισές τις έλεγξαν)."
             )
+            first = [band["newcomer_pct"] for band in entry.get("first_purchase_bands") or ()]
+            if first:
+                count = sum(band["tenders"] + (band.get("check_tenders") or 0) for band in entry["first_purchase_bands"])
+                span = _pct(first[0]) if min(first) == max(first) else f"από {_pct(min(first))} έως {_pct(max(first))}"
+                found.append(
+                    f"Από αυτές, όπου ο φορέας ανέθετε τέτοιο αντικείμενο πρώτη φορά ({_number(count)} περιπτώσεις), "
+                    f"εταιρεία νέα για τον φορέα κέρδισε {span}· αυτές μετρήθηκαν χωριστά."
+                )
             found.extend(_track_record(entry))
         return found
     if name == "coming_up":

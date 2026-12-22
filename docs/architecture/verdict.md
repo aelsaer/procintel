@@ -30,7 +30,7 @@ The first rule that applies decides. `decided_by` names it.
 | Skip / Consider | a direct award that repeats the buyer's earlier contract with another company (`CURRENT_SUPPLIER`, which is named): Skip when newcomers got fewer than 8% of such repeats in its CPV division, Consider below 20%, no effect from 20% on. See [Repeats and call-offs](#repeats-and-call-offs) |
 | Go | the company is the buyer's latest supplier of comparable work (`YOUR_BUYER`) |
 | Consider | too little to compare with: `NO_HISTORY`, certainty low |
-| **Skip** | newcomers win fewer than 8% of tenders that looked like this one. `SAME_WINNER` when the buyer gave something comparable to one company alone three or more times in a row (it is named), otherwise `CLOSED_TO_NEWCOMERS`. Consider instead (`KNOWN_TO_BUYER`) when the buyer has already given the company work and no other company has such a streak |
+| **Skip** | newcomers win fewer than 8% of tenders that looked like this one. `SAME_WINNER` when the buyer gave something comparable to one company alone three or more times in a row (it is named), otherwise `CLOSED_TO_NEWCOMERS`. Consider instead (`KNOWN_TO_BUYER`) when the buyer has already given the company work and no other company has such a streak, and (`FIRST_PURCHASE`, low certainty) when the buyer has awarded nothing of this kind (same first four CPV digits) in the period: nobody holds the work, and newcomers won about half of such tenders |
 | Skip | it would not pay back the offer even if the company won as often as all newcomers together (`NOT_WORTH_COST`) |
 | Go / Consider | a request for funds of a size that almost always ends in a direct award (`LIKELY_DIRECT_AWARD`): ask the buyer for the invitation. Go when newcomers win 20% or more and the region fits; low certainty when the usual signing window has passed. See [direct-award.md](direct-award.md) |
 | Consider | only the buyer's request for funds is published, no call for bids yet (`NOT_ANNOUNCED`) |
@@ -154,6 +154,21 @@ sets the bands and the other half checks them; both are stored, with how the
 verdict itself did on the sample (newcomer wins where it said Go, Consider,
 Skip). The help page shows both ([measured-figures.md](measured-figures.md)).
 
+A buyer awarding this kind of work for the first time (no award with the same
+first four CPV digits in the period, so no W-01 incumbent) has nobody to keep
+it. On 5,000 awards of July to December 2026, newcomers won 52-57% of those and
+13-18% of the rest, and knowing which kind a tender is ranked tenders better
+than the score alone (check-half AUC 0.788 → 0.815 for tenders, 0.755 → 0.775
+for direct awards). So since 22 December the calibration has two more sets of
+bands, `first_purchase_bands` and `bought_before_bands`, when the fit half holds
+at least 60 first purchases; `bands` still covers every tender, for older
+calibrations and older code. `Odds.first_purchase` says which set answered.
+
+The buyer–supplier "relationship traces" (how much of the usual supplier's work
+comes from this buyer, single-offer tenders, amendments upward, cancellations
+and so on) were measured the same way and add nothing once this is known
+(services/analytics/relationship_traces.py and its backtest; HANDOFF, 22 December).
+
 A calibration made on less than a year of history is valid only at its own
 depth. While older years are loading, the signals keep using the newest months
 that the calibration describes (`usable_months`), so deeper history changes
@@ -201,7 +216,21 @@ Direct awards of the same period, 3,000 of them:
 | 50-60 | 34.7% of 277 | 36.6% of 268 |
 | 60 and up | 50.4% of 234 | 52.2% of 209 |
 
-Check on 2,000 other past awards per kind (seed `check-2`), judged for a
+With the first-purchase bands (22 December; 2,500 per kind, same period, both
+halves), for a company whose profile fits and that is new to the buyer:
+
+| Verdict | Tenders: newcomers won | Direct awards: newcomers won |
+|---|---|---|
+| Go | 42.8% of 754 | 35.1% of 1,518 |
+| Consider (weak odds) | 19.3% of 539 | 12.7% of 385 |
+| Skip | 2.9% of 1,207 | 2.5% of 597 |
+
+Before the split (20 December, same sample), Go was 34.5% of 1,123 tenders and
+Skip 4.0% of 1,239. Buyers that bought this kind of work before give newcomers
+less than the mixed bands said, so about 370 tenders moved from Go to Consider;
+the 32 Skips that were first purchases (newcomers won 15) are gone.
+
+Earlier check on 2,000 other past awards per kind (seed `check-2`), judged for a
 company whose profile fits and that is new to the buyer:
 
 | Verdict | Tenders: newcomers won | Direct awards: newcomers won |

@@ -12,6 +12,7 @@ from services.analytics.bid_signals import (
     AwardedProcess,
     build_signals,
     classify_winnability,
+    is_first_purchase,
     incumbent_streak,
     newcomer_wins,
     winner_shares,
@@ -269,3 +270,19 @@ def test_registered_gemi_base_counts_as_local():
     rating, reasons = regional_strength(heraklion, tender_nuts="EL434", wins_at_buyer=0)
     assert rating == STRONG
     assert reasons[0] == "Έδρα στο ΓΕΜΗ: ΗΡΑΚΛΕΙΟΥ, ΗΡΑΚΛΕΙΟΥ, EL431 (στην περιφέρεια του διαγωνισμού)"
+
+
+def test_a_first_purchase_is_a_known_buyer_with_nothing_comparable_awarded():
+    known = {"buyer_entity_id": uuid.uuid4(), "cpv_prefix_4": "7226"}
+    assert is_first_purchase(known, [])
+    assert not is_first_purchase(known, [AwardedProcess(uuid.uuid4(), None, date(2026, 1, 1), (uuid.uuid4(),))])
+    assert not is_first_purchase({"cpv_prefix_4": "7226"}, [])      # no buyer
+    assert not is_first_purchase({"buyer_entity_id": uuid.uuid4()}, [])  # no field
+
+
+def test_a_first_purchase_says_so_and_how_the_odds_were_measured():
+    odds = Odds(score=40, newcomer_pct=54.0, tenders=150, first_purchase=True)
+    band, reasons = classify_winnability(odds, incumbent=None, streak=0, history_months=14, first_purchase=True)
+    assert band == OPEN
+    assert "όπου ο φορέας ανέθετε τέτοιο αντικείμενο πρώτη φορά" in reasons[0]
+    assert "δεν υπάρχει τωρινός ανάδοχος" in reasons[1]

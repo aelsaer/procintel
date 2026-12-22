@@ -764,6 +764,15 @@ def decide(
                 f"{_known(facts.known_to_buyer)}. Αξίζει αν το αντικείμενο μοιάζει με όσα του έχετε κάνει.",
                 "KNOWN_TO_BUYER", MEDIUM,
             )
+        # Nobody holds this work: the buyer has not awarded anything like it in
+        # the period. Newcomers won about half of such tenders when measured, so
+        # the odds alone never say Skip here.
+        if signals.first_purchase:
+            return verdict(
+                CONSIDER, "Ο φορέας δεν έχει αναθέσει ξανά τέτοιο αντικείμενο στο διάστημα που εξετάσαμε, άρα "
+                f"δεν υπάρχει τωρινός ανάδοχος, αν και {chance}. Αξίζει αν το αντικείμενο σας ταιριάζει.",
+                "FIRST_PURCHASE", LOW,
+            )
         why = same_again or "Ο φορέας επιλέγει σχεδόν πάντα εταιρείες που ήδη ξέρει"
         return verdict(
             SKIP, f"{why}: {chance}.", "SAME_WINNER" if same_again else "CLOSED_TO_NEWCOMERS", HIGH if solid else MEDIUM,

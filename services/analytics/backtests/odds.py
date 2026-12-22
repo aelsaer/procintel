@@ -10,7 +10,10 @@ award date (only earlier awards are visible) and compare with the outcome:
 The verdict is judged for a company whose profile fits, that meets the
 requirements and is new to the buyer. Half of the sample sets the score bands
 of services/analytics/odds.py, the other half checks them; both are kept.
-Tenders and direct awards are calibrated separately.
+Tenders and direct awards are calibrated separately. When the sample holds
+enough tenders where the buyer awards this kind of work for the first time,
+those and the rest get bands of their own too (`first_purchase_bands`,
+`bought_before_bands`); `bands` always covers them all.
 """
 
 from __future__ import annotations
@@ -37,7 +40,7 @@ from services.analytics.bid_signals import (
     compute_bid_signals,
     procedure_group,
 )
-from services.analytics.odds import FULL_HISTORY_MONTHS, calibrate, odds_score
+from services.analytics.odds import FULL_HISTORY_MONTHS, MIN_BIN_TENDERS, calibrate, odds_score
 from services.product.verdict import TenderFacts, decide
 
 _SAMPLE = sa.text(
@@ -79,6 +82,7 @@ class Outcome:
     newcomer_won: bool
     incumbent_known: bool
     incumbent_kept: bool
+    first_purchase: bool = False
 
     @property
     def is_check(self) -> bool:
@@ -125,6 +129,7 @@ async def evaluate(conn: AsyncConnection, row: Any, sample: Sample) -> tuple[Out
         newcomer_won=not (winners & prior),
         incumbent_known=incumbent is not None,
         incumbent_kept=incumbent is not None and uuid.UUID(incumbent) in winners,
+        first_purchase=signals.first_purchase,
     )
     return outcome, signals
 
@@ -186,10 +191,8 @@ class NotEnoughHistory(RuntimeError):
     pass
 
 
-def calibration_entry(outcomes: list[Outcome], sample: Sample) -> dict[str, Any]:
-    scored = [outcome for outcome in outcomes if outcome.score is not None]
-    if not scored:
-        raise NotEnoughHistory("no tender in the sample has a score; load more history first")
+def checked_bands(scored: list[Outcome]) -> list[dict[str, Any]]:
+    """Bands set on the fit half, with what happened in each on the check half."""
     bands = calibrate([(outcome.score, outcome.newcomer_won) for outcome in scored if not outcome.is_check])
     lower = 0.0
     for band in bands:
@@ -199,12 +202,28 @@ def calibration_entry(outcomes: list[Outcome], sample: Sample) -> dict[str, Any]
             round(100 * sum(o.newcomer_won for o in check) / len(check), 1) if check else None
         )
         lower = band["below"]
+    return bands
+
+
+def calibration_entry(outcomes: list[Outcome], sample: Sample) -> dict[str, Any]:
+    scored = [outcome for outcome in outcomes if outcome.score is not None]
+    if not scored:
+        raise NotEnoughHistory("no tender in the sample has a score; load more history first")
+    bands = checked_bands(scored)
+    first = [outcome for outcome in scored if outcome.first_purchase]
+    extra = {}
+    if sum(not outcome.is_check for outcome in first) >= MIN_BIN_TENDERS:
+        extra = {
+            "first_purchase_bands": checked_bands(first),
+            "bought_before_bands": checked_bands([outcome for outcome in scored if not outcome.first_purchase]),
+        }
     return {
         "procedures": sample.procedures,
         "min_history_months": min(outcome.history_months for outcome in scored),
         "max_history_months": max(outcome.history_months for outcome in scored),
         "awarded_from": sample.since.isoformat(), "awarded_until": sample.until.isoformat(),
         "computed_on": date.today().isoformat(), "seed": sample.seed, "tenders": len(scored), "bands": bands,
+        **extra,
         # How the verdict did on the same sample: newcomer wins where it said
         # Go, Consider or Skip, and how often the company a rule named won again.
         "verdicts": summarise(outcomes, "verdict"),

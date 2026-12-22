@@ -156,6 +156,9 @@ class BidSignals:
     newcomer_chance_tenders: int = 0
     newcomer_score: float | None = None
     new_since: date | None = None  # awards before this day do not count; None: all loaded awards count
+    # The buyer has awarded nothing of this kind (CPV, first four digits) in the
+    # period: nobody holds the work, and the odds are measured on such tenders.
+    first_purchase: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -438,12 +441,14 @@ def winner_shares(group: list[AwardedProcess]) -> tuple[int, uuid.UUID | None, f
 
 def classify_winnability(
     odds: Odds | None, *, incumbent: str | None, streak: int, history_months: int,
+    first_purchase: bool = False,
 ) -> tuple[str, list[str]]:
     """OPEN, CONTESTED or LOCKED for a company new to this buyer, and why."""
     if odds is None:
         return UNKNOWN, ["Δεν υπάρχουν αρκετές συγκρίσιμες αναθέσεις για εκτίμηση του ανταγωνισμού."]
+    alike = "όπου ο φορέας ανέθετε τέτοιο αντικείμενο πρώτη φορά" if odds.first_purchase else "με παρόμοια εικόνα"
     chance = (
-        f"Σε {odds.tenders} παλιότερους διαγωνισμούς με παρόμοια εικόνα, εταιρείες νέες για τον φορέα "
+        f"Σε {odds.tenders} παλιότερους διαγωνισμούς {alike}, εταιρείες νέες για τον φορέα "
         f"κέρδισαν {in_words(odds.newcomer_pct)}."
     )
     if odds.newcomer_pct < LOCKED_BELOW:
@@ -453,6 +458,9 @@ def classify_winnability(
     else:
         band, reason = OPEN, f"Ανοιχτό σε νέους προμηθευτές. {chance}"
     reasons = [reason]
+    if first_purchase:
+        reasons.append("Ο φορέας δεν έχει αναθέσει ξανά τέτοιο αντικείμενο στο διάστημα που εξετάσαμε: "
+                       "δεν υπάρχει τωρινός ανάδοχος.")
     if incumbent and streak >= LONG_STREAK:
         reasons.append(f"Τις τελευταίες {streak} φορές ο φορέας ανέθεσε κάτι παρόμοιο στον ίδιο: {incumbent}.")
     if history_months < FULL_HISTORY_MONTHS:
@@ -477,6 +485,11 @@ def display_name(value: str | None) -> str:
     if not value:
         return "άγνωστος ανάδοχος"
     return " ".join(value.replace(",", " ").split())
+
+
+def is_first_purchase(target: dict[str, Any], buyer_comparable: list[AwardedProcess]) -> bool:
+    """The buyer is known and has awarded nothing of this kind (same CPV class) in the period."""
+    return bool(target.get("buyer_entity_id") and target.get("cpv_prefix_4")) and not buyer_comparable
 
 
 def build_signals(
@@ -782,10 +795,12 @@ def build_signals(
 
     if short_history:
         return signals, UNKNOWN, [history_note], None
+    first_purchase = is_first_purchase(target, buyer_comparable)
     odds = estimate(group_newcomer_pct=newcomer_rate, buyer_newcomer_pct=buyer_rate, streak=run,
-                    procedures=procedures, history_months=history_months)
+                    procedures=procedures, history_months=history_months, first_purchase=first_purchase)
     winnability, reasons = classify_winnability(
         odds, incumbent=name(incumbent) if incumbent else None, streak=run, history_months=history_months,
+        first_purchase=first_purchase,
     )
     return signals, winnability, reasons, odds
 
@@ -1094,4 +1109,5 @@ async def compute_bid_signals(
         group_procedures=group_procedures,
         newcomer_chance_pct=odds.newcomer_pct if odds else None, newcomer_chance_tenders=odds.tenders if odds else 0,
         newcomer_score=odds.score if odds else None, new_since=new_since,
+        first_purchase=is_first_purchase(target, buyer_comparable),
     )
