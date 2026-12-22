@@ -262,27 +262,52 @@ ORDER BY buyer_ap.entity_id, cpv.prefix_4,
 -- contract_modification_stats: §27.7-27.8. ModificationRate and ValueUplift,
 -- computed only over AMENDS links (i.e. confirmed amendments of the same
 -- contract, not independent contracts).
+--
+-- An amendment states the contract's new total, not the increase, and an
+-- amendment may amend an earlier amendment. The current value is therefore
+-- the total of the latest amendment along the chain, never a sum. Amounts
+-- more than ten times off the original are typing slips (a decimal point
+-- lost), so they are left out.
 -- ---------------------------------------------------------------------------
 CREATE MATERIALIZED VIEW contract_modification_stats AS
-WITH amendment_counts AS (
+WITH RECURSIVE amendment_counts AS (
     SELECT to_act_id AS contract_act_id, COUNT(*) AS amendment_count
     FROM act_links WHERE link_type = 'AMENDS'
     GROUP BY to_act_id
+),
+amendment_chain AS (
+    SELECT to_act_id AS contract_act_id, from_act_id AS amendment_act_id, 1 AS depth
+    FROM act_links WHERE link_type = 'AMENDS'
+    UNION
+    SELECT chain.contract_act_id, link.from_act_id, chain.depth + 1
+    FROM amendment_chain chain
+    JOIN act_links link ON link.to_act_id = chain.amendment_act_id AND link.link_type = 'AMENDS'
+    WHERE chain.depth < 20
+),
+latest_amendment AS (
+    SELECT DISTINCT ON (c.id) c.id AS contract_act_id, amend.amount_net
+    FROM procurement_acts c
+    JOIN amendment_chain chain ON chain.contract_act_id = c.id
+    JOIN procurement_acts amend ON amend.id = chain.amendment_act_id
+    WHERE c.act_type = 'CONTRACT'
+      AND c.is_current = TRUE
+      AND c.amount_net > 0
+      AND amend.amount_net BETWEEN c.amount_net / 10 AND c.amount_net * 10
+      AND procintel_act_is_analytics_eligible(amend.id)
+    ORDER BY c.id,
+             COALESCE(amend.submission_date, amend.decision_date, amend.publication_date) DESC NULLS LAST,
+             chain.depth DESC, amend.id
 ),
 value_uplift AS (
     SELECT
         c.id AS contract_act_id,
         c.amount_net AS original_value,
-        c.amount_net + COALESCE(SUM(amend.amount_net), 0) AS current_value
+        COALESCE(latest.amount_net, c.amount_net) AS current_value
     FROM procurement_acts c
-    LEFT JOIN act_links al ON al.to_act_id = c.id AND al.link_type = 'AMENDS'
-    LEFT JOIN procurement_acts amend
-        ON amend.id = al.from_act_id
-       AND procintel_act_is_analytics_eligible(amend.id)
+    LEFT JOIN latest_amendment latest ON latest.contract_act_id = c.id
     WHERE c.act_type = 'CONTRACT'
       AND c.is_current = TRUE
       AND procintel_act_is_analytics_eligible(c.id)
-    GROUP BY c.id, c.amount_net
 )
 SELECT
     vu.contract_act_id,

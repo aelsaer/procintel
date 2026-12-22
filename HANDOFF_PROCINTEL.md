@@ -52,6 +52,38 @@ describe `procintel`; the live database has 13–15%.
   adds each amendment's amount as an increase, but amendments state the new
   total: 24,046 contracts look up 50% or more, about 635 are.
 
+### First purchases in the odds (approved 22 December)
+
+- `BidSignals.first_purchase` (`is_first_purchase`): the buyer is known and has
+  awarded nothing with the same first four CPV digits in the period (no W-01).
+- The odds calibration gets `first_purchase_bands` and `bought_before_bands`
+  when the fit half has 60 or more first purchases; `estimate(first_purchase=)`
+  reads them. `bands` still covers all tenders, so code from before (the
+  scheduler until its restart) behaves as it did.
+- Verdict: a LOCKED tender that is a first purchase is Consider
+  (`FIRST_PURCHASE`, low certainty), never Skip. With the new bands it rarely
+  happens: first purchases come out at 43-66% (tenders), 51% (direct awards).
+- Calibrated by hand twice on 22 Dec (2026-07-01..12-15, 2,500 per kind; the
+  second pass only refreshes the verdict figures under the new bands). Tenders:
+  Go 42.8% of 754 (was 34.5% of 1,123), Consider 19.3% of 539, Skip 2.9% of
+  1,207 (was 4.0% of 1,239). Direct awards: Go 35.1% of 1,518, Skip 2.5% of 597.
+  The earlier calibration rows stay in `analytics_calibrations`.
+- Deployed to api, job-worker and platform-maintenance at 08:40; all 12
+  profiles queued `VERDICT_RULES_CHANGED` at 10:15. The scheduler was in the
+  02:30 cycle (ΚΗΜΔΗΣ at about 750 records an hour) and is restarted on the new
+  image only when that cycle ends.
+
+### contract_modification_stats corrected (approved 22 December)
+
+- The current value is the total of the latest amendment along the AMENDS
+  chain (9,837 of 36,542 links amend an amendment), never a sum; totals more
+  than ten times off the original are ignored. Same rows and amendment count
+  as before. On live data: 857 contracts up 50% or more (was 24,046), 3,753 up
+  at all, 2,567 down. Test: `tests/integration/test_contract_modification_stats_db.py`.
+- Live: not applied yet when committed. It is applied with DROP + CREATE once
+  the 22 December 02:30 cycle ends (it builds in about 2 minutes); the nightly
+  marts refresh keeps it current from then on.
+
 ## 21 December — the nightly cycle stuck in TED matching, and the slow pages
 
 - The 02:30 cycle on 21 Dec: ΚΗΜΔΗΣ stopped after 56 min on "rate limited"
