@@ -26,10 +26,11 @@ from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.engine import URL
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
 from services.analytics.bid_signals import (
     COMPETITIVE_GROUP,
+    BidSignals,
     COMPUTABLE,
     DEFAULT_MIN_HISTORY_MONTHS,
     DEFAULT_MIN_SAMPLE,
@@ -41,7 +42,7 @@ from services.product.verdict import TenderFacts, decide
 
 _SAMPLE = sa.text(
     """
-    SELECT process_id, buyer_entity_id, supplier_entity_ids, procedure_type,
+    SELECT process_id, buyer_entity_id, supplier_entity_ids, procedure_type, cpv_prefix_4,
            COALESCE(first_award_on, first_contract_on) AS awarded_on
     FROM process_rollups
     WHERE supplier_count > 0 AND buyer_entity_id IS NOT NULL AND cpv_prefix_4 IS NOT NULL
@@ -98,23 +99,23 @@ class Sample:
     all_history: bool = True   # to calibrate: every loaded month, not only the calibrated ones
 
 
-async def _evaluate(engine: AsyncEngine, row: Any, sample: Sample) -> Outcome | None:
-    async with engine.connect() as conn:
-        signals = await compute_bid_signals(
-            conn, row.process_id, as_of=row.awarded_on, min_sample=sample.min_sample,
-            min_history_months=sample.min_history_months, all_history=sample.all_history,
-        )
-        if signals is None:
-            return None
-        prior = {r.supplier_id for r in (await conn.execute(
-            _PRIOR_WINNERS, {"buyer": row.buyer_entity_id, "as_of": row.awarded_on,
-                             "new_since": signals.new_since or date.min})).all()}
+async def evaluate(conn: AsyncConnection, row: Any, sample: Sample) -> tuple[Outcome, BidSignals] | None:
+    """The verdict for a fitting newcomer as of the award date, what happened, and the signals."""
+    signals = await compute_bid_signals(
+        conn, row.process_id, as_of=row.awarded_on, min_sample=sample.min_sample,
+        min_history_months=sample.min_history_months, all_history=sample.all_history,
+    )
+    if signals is None:
+        return None
+    prior = {r.supplier_id for r in (await conn.execute(
+        _PRIOR_WINNERS, {"buyer": row.buyer_entity_id, "as_of": row.awarded_on,
+                         "new_since": signals.new_since or date.min})).all()}
     values = {signal.code: signal.value for signal in signals.signals if signal.status == COMPUTABLE}
     group_rate = values.get("W-03", {}).get("newcomer_rate_pct")
     incumbent = values.get("W-01", {}).get("supplier_id")
     winners = set(row.supplier_entity_ids or ())
     verdict = decide(_FITTING_NEWCOMER, signals)
-    return Outcome(
+    outcome = Outcome(
         process_id=row.process_id, procedures=procedure_group(row.procedure_type),
         history_months=signals.history_months, winnability=signals.winnability,
         verdict=verdict.verdict, rule=verdict.decided_by,
@@ -125,6 +126,13 @@ async def _evaluate(engine: AsyncEngine, row: Any, sample: Sample) -> Outcome | 
         incumbent_known=incumbent is not None,
         incumbent_kept=incumbent is not None and uuid.UUID(incumbent) in winners,
     )
+    return outcome, signals
+
+
+async def _evaluate(engine: AsyncEngine, row: Any, sample: Sample) -> Outcome | None:
+    async with engine.connect() as conn:
+        found = await evaluate(conn, row, sample)
+    return found[0] if found else None
 
 
 def read_only_engine(url: str | URL) -> AsyncEngine:
@@ -135,10 +143,15 @@ def read_only_engine(url: str | URL) -> AsyncEngine:
     )
 
 
-async def collect(engine: AsyncEngine, sample: Sample, *, log: Callable[[str], None] | None = None) -> list[Outcome]:
+async def chosen(engine: AsyncEngine, sample: Sample) -> list[Any]:
+    """The sample's awards, always the same ones for the same seed and data."""
     async with engine.connect() as conn:
         rows = (await conn.execute(_SAMPLE, {"since": sample.since, "until": sample.until, "seed": sample.seed})).all()
-    chosen = [row for row in rows if procedure_group(row.procedure_type) == sample.procedures][: sample.limit]
+    return [row for row in rows if procedure_group(row.procedure_type) == sample.procedures][: sample.limit]
+
+
+async def collect(engine: AsyncEngine, sample: Sample, *, log: Callable[[str], None] | None = None) -> list[Outcome]:
+    chosen_rows = await chosen(engine, sample)
     slots, done = asyncio.Semaphore(CONNECTIONS), 0
 
     async def one(row: Any) -> Outcome | None:
@@ -147,10 +160,10 @@ async def collect(engine: AsyncEngine, sample: Sample, *, log: Callable[[str], N
             outcome = await _evaluate(engine, row, sample)
         done += 1
         if log and done % 250 == 0:
-            log(f"evaluated {done}/{len(chosen)}")
+            log(f"evaluated {done}/{len(chosen_rows)}")
         return outcome
 
-    return [outcome for outcome in await asyncio.gather(*map(one, chosen)) if outcome is not None]
+    return [outcome for outcome in await asyncio.gather(*map(one, chosen_rows)) if outcome is not None]
 
 
 def summarise(outcomes: list[Outcome], key: str) -> dict[str, dict[str, Any]]:

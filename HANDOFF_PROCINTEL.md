@@ -17,6 +17,41 @@ Switching the app to that candidate would lose workspaces, users, documents and
 ΓΕΜΗ data. The 1 December measurements ("3% of contracts name a supplier")
 describe `procintel`; the live database has 13–15%.
 
+## 22 December — "βύσμα" relationship traces, measured
+
+- Question from the owner: do signs of a cosy buyer–supplier relationship
+  predict that the buyer's known supplier wins, better than the two Skip rules
+  (`SAME_WINNER`, `CLOSED_TO_NEWCOMERS`)?
+- `services/analytics/relationship_traces.py` computes, for one buyer, one
+  company and one field (CPV, 4 digits), from records published before a
+  date: how much of the company's work comes from the buyer and how much of the
+  buyer's field goes to it; its share of the field done for this buyer and how
+  many buyers it has in the field; the buyer's single-offer tenders; its direct
+  awards to the company and runs of small direct awards adding up above 30,000 €;
+  contracts amended to a higher total; cancelled tenders, and cancelled ones
+  the company won afterwards. Trace 7 (bidders sharing address, phone or
+  e-mail domain) is not computed: losing bidders are known for about 1,100
+  award decisions only. Worded as a pattern, never about people or intent.
+- `services/analytics/backtests/relationship_traces.py` measures them on the
+  odds backtest's sample (`backtests/odds.py` now exposes `evaluate()` and
+  `chosen()`): check-half AUC alone, with the odds score (logistic regression,
+  pure Python: no numpy in the image), and as a Skip rule under 8%. Resumable:
+  `python -m services.analytics.backtests.relationship_traces --since 2026-07-01
+  --until 2026-12-15 --limit 2500 --records X.jsonl --report Y.json`.
+- Result on 5,000 awards (Jul–Dec 2026; check half 1,230 tenders and 1,261
+  direct awards): odds score AUC 0.788 / 0.755. "The buyer has awarded this
+  kind of work before" (W-01 exists) lifts it to 0.815 / 0.775. On top of that
+  every trace moves it by −0.006 to +0.004, which is noise, and none finds a
+  group under the Skip line that the rules miss. Newcomers won 52–57% where
+  the buyer awarded such work for the first time, 13–18% otherwise; 32 Skips
+  (both halves, tenders) were first purchases and newcomers won 15 of them.
+- So the traces stay out of the verdict. At most two may be shown as plain
+  facts about the likely winner (share of its work from this buyer; share of
+  its field work done for this buyer).
+- Found on the way: `contract_modification_stats` (db/marts/analytics_marts.sql)
+  adds each amendment's amount as an increase, but amendments state the new
+  total: 24,046 contracts look up 50% or more, about 635 are.
+
 ## 21 December — the nightly cycle stuck in TED matching, and the slow pages
 
 - The 02:30 cycle on 21 Dec: ΚΗΜΔΗΣ stopped after 56 min on "rate limited"
