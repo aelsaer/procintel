@@ -4,6 +4,7 @@ import { FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 
 import { useCustom, useLogout } from "@refinedev/core";
 import Link from "next/link";
 import dynamic from "next/dynamic";
+import { CopilotTable } from "@/components/copilot-table";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   Activity,
@@ -66,6 +67,7 @@ import {
   MetricCard,
 } from "@/components/procurement-ui";
 import {
+  type AssistantTable,
   type GeocodedLocationAnalyticsResponse,
   type DataFreshnessResponse,
   type BusinessProfileResponse,
@@ -129,7 +131,17 @@ type ChatMessage = {
   id: number;
   role: "user" | "system";
   text: string;
+  tables?: AssistantTable[];
+  suggestions?: string[];
+  /** Numbers in the answer no calculation returned; shown as a warning. */
+  unverified?: string[];
+  /** The rows the answer showed with their ids, sent back so "ο πρώτος" can be found. */
+  memory?: string;
 };
+
+const COPILOT_WELCOME_ID = 1;
+// The server reads the last 8 messages; a few more cost nothing.
+const COPILOT_HISTORY = 10;
 
 type MapRegion = {
   code: string;
@@ -1514,14 +1526,17 @@ function AnalyticsCopilot({
   input,
   onInputChange,
   onSubmit,
+  onAsk,
   busy,
 }: {
   messages: ChatMessage[];
   input: string;
   onInputChange: (value: string) => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  onAsk: (question: string) => void;
   busy: boolean;
 }) {
+  const lastId = messages[messages.length - 1]?.id;
   const logRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -1544,9 +1559,27 @@ function AnalyticsCopilot({
             <span className="chat-avatar" aria-hidden="true">
               {message.role === "system" ? <Bot size={16} /> : <MessageSquare size={16} />}
             </span>
-            <p>{message.text}</p>
+            <div className="chat-body">
+              <p>{message.text}</p>
+              {message.unverified?.length ? (
+                <small className="chat-warning">
+                  Δεν επιβεβαιώθηκαν από τους υπολογισμούς: {message.unverified.join(", ")}. Δες τους πίνακες.
+                </small>
+              ) : null}
+              {message.tables?.map((table, index) => <CopilotTable key={`${message.id}-${index}`} table={table} />)}
+              {message.id === lastId && message.suggestions?.length ? (
+                <div className="chat-suggestions" aria-label="Προτεινόμενες ερωτήσεις">
+                  {message.suggestions.map((suggestion) => (
+                    <button key={suggestion} type="button" onClick={() => onAsk(suggestion)} disabled={busy}>
+                      {suggestion}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
           </div>
         ))}
+        {busy ? <p className="chat-thinking">Ψάχνω στα δεδομένα…</p> : null}
       </div>
       <form className="chat-form" onSubmit={onSubmit}>
         <label className="sr-only" htmlFor="analytics-question">
@@ -1602,9 +1635,14 @@ export default function IntelligencePage() {
   const [chatInput, setChatInput] = useState("");
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
     {
-      id: 1,
+      id: COPILOT_WELCOME_ID,
       role: "system",
-      text: "Μπορώ να εξηγήσω supplier concentration, αξία market, γεωγραφική κάλυψη και να εστιάσω τον χάρτη όταν ζητήσεις περιοχή.",
+      text: "Ρώτα με για ανάδοχους, φορείς, τιμές, περιοχές, ανοιχτούς διαγωνισμούς, τι έρχεται ή έναν συγκεκριμένο διαγωνισμό. Απαντώ με τους υπολογισμούς της εφαρμογής και κρατώ το θέμα στις επόμενες ερωτήσεις.",
+      suggestions: [
+        "Ποιοι ΑΦΜ πήραν τις περισσότερες συμβάσεις στο αντικείμενό μας;",
+        "Ποιοι διαγωνισμοί είναι ανοιχτοί για εμάς;",
+        "Τι έρχεται τους επόμενους 3 μήνες;",
+      ],
     },
   ]);
 
@@ -2110,16 +2148,35 @@ export default function IntelligencePage() {
 
   async function onChatSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const question = chatInput.trim();
-    if (!question) return;
+    await askCopilot(chatInput);
+  }
+
+  async function askCopilot(text: string) {
+    const question = text.trim();
+    if (!question || assistantBusy) return;
+    const history = chatMessages
+      .filter((message) => message.id !== COPILOT_WELCOME_ID)
+      .slice(-COPILOT_HISTORY)
+      .map((message) => ({
+        role: message.role === "system" ? "assistant" as const : "user" as const,
+        text: message.memory ? `${message.text}\n${message.memory}` : message.text,
+      }));
     setChatMessages((current) => [...current, { id: Date.now(), role: "user", text: question }]);
     setChatInput("");
     setAssistantBusy(true);
     try {
-      const answer = await api.askAssistant(question, appliedProfile);
+      const answer = await api.askAssistant(question, appliedProfile, history);
       const region = inferRegionCode(question);
       const regionAcknowledgement = region ? `Εστίασα τον χάρτη στην περιοχή ${regionName(region)}. ` : "";
-      setChatMessages((current) => [...current, { id: Date.now() + 1, role: "system", text: `${regionAcknowledgement}${answer.answer} ${answer.methodology}` }]);
+      setChatMessages((current) => [...current, {
+        id: Date.now() + 1,
+        role: "system",
+        text: `${regionAcknowledgement}${answer.answer}${answer.methodology ? ` ${answer.methodology}` : ""}`,
+        tables: answer.tables ?? [],
+        suggestions: answer.suggestions ?? [],
+        unverified: answer.unverified_numbers ?? [],
+        memory: answer.memory ?? "",
+      }]);
       if (answer.visualization.type === "MAP") {
         setAssistantLocations(answer.data.flatMap((row) => {
           const latitude = Number(row.latitude);
@@ -2432,7 +2489,7 @@ export default function IntelligencePage() {
               </div>
             </>}
             {analyticsMode === "geography" && <>
-              <div className="analytics-command-grid"><GreeceMap focusCode={mapFocusCode} locations={mapLocations} overview={overview} regions={regions} expandedArchive={false} onFocus={applyMapFocus} /><AnalyticsCopilot messages={chatMessages} input={chatInput} onInputChange={setChatInput} onSubmit={onChatSubmit} busy={assistantBusy} /></div>
+              <div className="analytics-command-grid"><GreeceMap focusCode={mapFocusCode} locations={mapLocations} overview={overview} regions={regions} expandedArchive={false} onFocus={applyMapFocus} /><AnalyticsCopilot messages={chatMessages} input={chatInput} onInputChange={setChatInput} onSubmit={onChatSubmit} onAsk={(question) => void askCopilot(question)} busy={assistantBusy} /></div>
               <RegionActivityPanel
                 focusCode={mapFocusCode}
                 rows={regionActivityRows}

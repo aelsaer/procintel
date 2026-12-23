@@ -1670,12 +1670,36 @@ export interface EntityMergeHistoryResponse {
   reverted_by: string | null;
 }
 
+export interface AssistantTableColumn {
+  key: string;
+  label: string;
+  kind: "text" | "int" | "money" | "pct" | "date" | "verdict" | string;
+}
+
+export interface AssistantTable {
+  title: string;
+  columns: AssistantTableColumn[];
+  rows: Record<string, unknown>[];
+  /** Which column links where: href is a template such as "/companies/{entity_id}". */
+  link?: { key: string; href: string };
+}
+
+export interface AssistantMessage {
+  role: "user" | "assistant";
+  text: string;
+}
+
 export interface AssistantResponse {
   answer: string;
   intent: string;
   data: Record<string, unknown>[];
   visualization: Record<string, unknown>;
   methodology: string;
+  tables: AssistantTable[];
+  suggestions: string[];
+  tools: { name: string; arguments: string; ok: boolean; seconds: number; error?: string }[];
+  unverified_numbers: string[];
+  memory: string;
 }
 
 export interface MarketMetricIntelligenceResponse {
@@ -1974,11 +1998,12 @@ export const api = {
   getAlertDigests: () => apiFetch<AlertDigestHistoryResponse[]>("/v1/alert-rules/digest-history"),
   getAlertDeliveries: () => apiFetch<AlertDeliveryHistoryResponse[]>("/v1/alert-rules/delivery-history"),
   markAlertRead: (id: string) => apiFetch<AlertEventResponse>(`/v1/alert-rules/events/${id}/read`, { method: "PATCH" }),
-  askAssistant: (question: string, scope?: BusinessScope) => apiFetch<AssistantResponse>("/v1/intelligence/assistant", {
+  askAssistant: (question: string, scope?: BusinessScope, history: AssistantMessage[] = []) => apiFetch<AssistantResponse>("/v1/intelligence/assistant", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       question,
+      history,
       cpv_prefixes: scope ? activeCpvPrefixes(scope) : [],
       keywords: scope ? activeKeywords(scope) : [],
       taxonomy_match: scope && activeKeywords(scope).length ? "KEYWORD_REQUIRED" : null,

@@ -99,6 +99,7 @@ async def generate_text(
 # Overloaded, rate-limited or briefly unavailable: worth asking again.
 RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 RETRY_DELAYS = (2.0, 6.0)
+RESPOND_TIMEOUT_SECONDS = 90.0
 MAX_RETRY_AFTER = 30.0
 
 
@@ -162,3 +163,51 @@ async def generate_structured(
         output_tokens=int(usage.get("output_tokens") or 0),
         model=str(payload.get("model") or config.model),
     )
+
+
+async def respond(
+    http_client: httpx.AsyncClient,
+    *,
+    instructions: str,
+    input_items: list[dict[str, Any]],
+    tools: list[dict[str, Any]],
+    config: LlmConfig | None = None,
+    max_output_tokens: int | None = None,
+    reasoning_effort: str | None = None,
+    tool_choice: str = "auto",
+    retry_delays: tuple[float, ...] = RETRY_DELAYS,
+    timeout: float = RESPOND_TIMEOUT_SECONDS,
+) -> dict[str, Any] | None:
+    """One Responses API turn that may call `tools`; the raw payload, or None without a model.
+
+    Nothing is stored at the provider (`store: False`), so the caller sends the
+    whole conversation each turn; the model's encrypted reasoning comes back in
+    the output and is passed in again with the tool results."""
+    config = config or LlmConfig.from_env()
+    if config is None:
+        return None
+    body: dict[str, Any] = {
+        "model": config.model,
+        "instructions": instructions,
+        "input": input_items,
+        "tools": tools,
+        "tool_choice": tool_choice,
+        "store": False,
+        "include": ["reasoning.encrypted_content"],
+        "max_output_tokens": max_output_tokens or config.max_output_tokens,
+    }
+    if reasoning_effort:
+        body["reasoning"] = {"effort": reasoning_effort}
+    for delay in (*retry_delays, None):
+        response = await http_client.post(
+            config.endpoint,
+            headers={"Authorization": f"Bearer {config.api_key}", "Content-Type": "application/json"},
+            json=body,
+            # The API's shared client waits 10 s; a turn reading tool results can take longer.
+            timeout=timeout,
+        )
+        if response.status_code not in RETRY_STATUSES or delay is None:
+            break
+        await asyncio.sleep(_retry_after(response, delay))
+    response.raise_for_status()
+    return response.json()

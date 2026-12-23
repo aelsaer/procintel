@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import uuid
-import json
 import datetime as dt
 from datetime import date, datetime
 from decimal import Decimal
@@ -15,7 +14,6 @@ from zoneinfo import ZoneInfo
 import sqlalchemy as sa
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -36,7 +34,8 @@ from services.analytics.direct_award import direct_award_watch_for_tenant
 from services.analytics.quality_gate import eligible_act_sql
 from services.analytics.risk_indicators import compute_risk_indicators
 from services.intelligence.tender_brief import links_for_display_identifier
-from services.intelligence.llm import generate_text
+from services.assistant.agent import run as run_assistant
+from services.assistant.context import Context, PageFilters, load_regions, load_workspace
 from services.search_index.lexical import (
     normalized_text_sql,
     query_concept_pattern,
@@ -49,6 +48,9 @@ from services.product.entitlements import EntitlementLimitExceeded, consume_enti
 from ..auth import get_current_user, require_role
 from ..db import get_conn, get_tenant_scoped_conn
 from ..deps import get_http_client
+from ..assistant_tools import build_tools as build_assistant_tools
+from ..assistant_tools import instructions as assistant_instructions
+from ..assistant_tools import today as assistant_today
 from ..workspace import ensure_workspace_user, tenant_uuid
 
 router = APIRouter(prefix="/v1/intelligence", tags=["intelligence"])
@@ -119,8 +121,15 @@ class RelationshipResponse(BaseModel):
     table: list[dict[str, Any]]
 
 
+class AssistantMessage(BaseModel):
+    role: str = Field(pattern="^(user|assistant)$")
+    text: str = Field(max_length=6000)
+
+
 class AssistantRequest(BaseModel):
-    question: str = Field(min_length=3, max_length=2000)
+    question: str = Field(min_length=2, max_length=2000)
+    # The conversation so far, oldest first, so follow-ups ("και το 2025;") keep their subject.
+    history: list[AssistantMessage] = Field(default_factory=list, max_length=40)
     cpv_prefix: str | None = None
     cpv_prefixes: list[str] = Field(default_factory=list)
     keywords: list[str] = Field(default_factory=list)
@@ -138,6 +147,15 @@ class AssistantResponse(BaseModel):
     data: list[dict[str, Any]]
     visualization: dict[str, Any]
     methodology: str
+    # Tables the tools returned: {title, columns[{key,label,kind}], rows, link?{key,href}}.
+    tables: list[dict[str, Any]] = Field(default_factory=list)
+    suggestions: list[str] = Field(default_factory=list)
+    tools: list[dict[str, Any]] = Field(default_factory=list)
+    # Numbers in the answer that no tool returned (kept after one rewrite); normally empty.
+    unverified_numbers: list[str] = Field(default_factory=list)
+    # The rows the answer showed, with their ids: send it back after the answer's text in
+    # `history`, so "ο πρώτος" can be looked up.
+    memory: str = ""
 
 
 class RiskIndicatorResponse(BaseModel):
@@ -158,48 +176,6 @@ class RiskIndicatorResponse(BaseModel):
 class FundingLinkReviewRequest(BaseModel):
     status: str
     notes: str | None = Field(default=None, max_length=5000)
-
-
-async def _assistant_response(
-    http_client: httpx.AsyncClient,
-    *,
-    question: str,
-    answer: str,
-    intent: str,
-    data: list[dict[str, Any]],
-    visualization: dict[str, Any],
-    methodology: str,
-) -> AssistantResponse:
-    generated: str | None = None
-    try:
-        generated = await generate_text(
-            http_client,
-            instructions=(
-                "Απάντησε στα ελληνικά ως procurement intelligence analyst. "
-                "Χρησιμοποίησε μόνο τα query results και τη μεθοδολογία που δίνονται. "
-                "Μην αποδίδεις παρανομία, εύνοια ή βεβαιότητα όταν ο δείκτης δεν το τεκμηριώνει. "
-                "Δώσε σύντομη σύνοψη με 2-4 χρήσιμες παρατηρήσεις και ανάφερε όταν το δείγμα είναι κενό."
-            ),
-            input_text=json.dumps(
-                {
-                    "question": question,
-                    "intent": intent,
-                    "deterministic_summary": answer,
-                    "methodology": methodology,
-                    "query_results": jsonable_encoder(data),
-                },
-                ensure_ascii=False,
-            ),
-        )
-    except (httpx.HTTPError, ValueError):
-        generated = None
-    return AssistantResponse(
-        answer=generated or answer,
-        intent=intent,
-        data=data,
-        visualization=visualization,
-        methodology=methodology,
-    )
 
 
 def _uuid(value: str, label: str) -> uuid.UUID:
@@ -1809,6 +1785,28 @@ async def relationship_explorer(
     return RelationshipResponse(nodes=list(nodes.values()), edges=edges, table=table)
 
 
+ASSISTANT_STATEMENT_TIMEOUT = "120s"
+NO_MODEL_ANSWER = (
+    "Ο βοηθός χρειάζεται το μοντέλο AI, που δεν είναι διαθέσιμο αυτή τη στιγμή. "
+    "Δοκίμασε ξανά σε λίγο· οι πίνακες της σελίδας παραμένουν διαθέσιμοι."
+)
+
+
+def _page_filters(body: AssistantRequest) -> PageFilters:
+    cpv_prefixes = tuple(dict.fromkeys(
+        value.strip().split("-", 1)[0][:8]
+        for value in [body.cpv_prefix or "", *body.cpv_prefixes]
+        if value.strip()
+    ))
+    return PageFilters(
+        date_from=body.date_from, date_to=body.date_to, nuts_code=body.nuts_code,
+        municipality=body.municipality.strip() if body.municipality and body.municipality.strip() else None,
+        amount_min=body.amount_min, cpv_prefixes=cpv_prefixes,
+        keywords=tuple(value.strip() for value in dict.fromkeys(body.keywords) if value.strip()),
+        taxonomy_match=body.taxonomy_match,
+    )
+
+
 @router.post("/assistant", response_model=AssistantResponse)
 async def analytics_assistant(
     body: AssistantRequest,
@@ -1816,169 +1814,48 @@ async def analytics_assistant(
     conn: AsyncConnection = Depends(get_tenant_scoped_conn),
     http_client: httpx.AsyncClient = Depends(get_http_client),
 ) -> AssistantResponse:
+    """The analyst: the model answers by calling the app's own calculations
+    (apps/api/assistant_tools.py) and every number it writes is checked
+    against what those calculations returned."""
     try:
-        await consume_entitlement(
-            conn,
-            tenant_id=tenant_uuid(user),
-            metric_code="ai_reports_month",
-        )
+        await consume_entitlement(conn, tenant_id=tenant_uuid(user), metric_code="ai_reports_month")
     except EntitlementLimitExceeded as exc:
         raise HTTPException(
             status_code=402,
-            detail={
-                "code": "ENTITLEMENT_LIMIT",
-                "metric": exc.metric_code,
-                "limit": exc.limit,
-                "usage": exc.usage,
-            },
+            detail={"code": "ENTITLEMENT_LIMIT", "metric": exc.metric_code, "limit": exc.limit, "usage": exc.usage},
         ) from exc
-    normalized = body.question.casefold()
-    cpv_prefixes = list(dict.fromkeys([
-        value.strip().split("-", 1)[0][:8]
-        for value in [body.cpv_prefix or "", *body.cpv_prefixes]
-        if value.strip()
-    ]))
-    keyword_patterns = [
-        pattern
-        for value in dict.fromkeys(body.keywords)
-        if value.strip() and (pattern := query_concept_pattern(value)) is not None
-    ]
-    taxonomy_match_mode = str(body.taxonomy_match or "ANY").upper()
-    cpv_likes = taxonomy_cpv_patterns(
-        cpv_prefixes,
-        match_mode=taxonomy_match_mode,
-        has_keywords=bool(keyword_patterns),
+    # One slow calculation is cut short and the model told, instead of the whole answer waiting.
+    await conn.execute(sa.text(f"SET LOCAL statement_timeout = '{ASSISTANT_STATEMENT_TIMEOUT}'"))
+    context = Context(
+        conn=conn,
+        workspace=await load_workspace(conn, tenant_uuid(user)),
+        page=_page_filters(body),
+        today=assistant_today(),
+        regions=await load_regions(conn),
     )
-    params = {
-        "cpv_likes": cpv_likes,
-        "keyword_patterns": keyword_patterns,
-        "taxonomy_match_all": taxonomy_match_mode in {"ALL", "CPV_AND_KEYWORD"},
-        "date_from": body.date_from,
-        "date_to": body.date_to,
-        "nuts": body.nuts_code,
-        "municipality_like": f"%{body.municipality.strip()}%" if body.municipality and body.municipality.strip() else None,
-        "amount_min": body.amount_min,
-    }
-    if any(term in normalized for term in ("χάρτ", "περιοχ", "δήμ", "δημ", "γεωγραφ")):
-        rows = (await conn.execute(sa.text(
-            """
-            SELECT COALESCE(
-                       l.municipality_name,
-                       l.regional_unit_name,
-                       l.region_name,
-                       CASE WHEN COALESCE(l.extraction_method, '') NOT LIKE 'POSTAL_%' THEN l.place_text END,
-                       l.nuts_code
-                   ) AS label,
-                   ST_Y(ST_Centroid(ST_Collect(l.geom))) AS latitude,
-                   ST_X(ST_Centroid(ST_Collect(l.geom))) AS longitude,
-                   COUNT(DISTINCT a.id) AS act_count, SUM(a.amount_net) AS value
-            FROM act_locations l JOIN procurement_acts a ON a.id=l.act_id
-            LEFT JOIN act_cpv_codes cpv ON cpv.act_id=a.id
-            WHERE l.geom IS NOT NULL
-              AND procintel_taxonomy_match(
-                  a.id,
-                  a.title,
-                  CAST(:cpv_likes AS TEXT[]),
-                  CAST(:keyword_patterns AS TEXT[]),
-                  CAST(:taxonomy_match_all AS BOOLEAN)
-              )
-              AND (CAST(:date_from AS date) IS NULL OR COALESCE(a.publication_date,a.decision_date,a.submission_date) >= CAST(:date_from AS date))
-              AND (CAST(:date_to AS date) IS NULL OR COALESCE(a.publication_date,a.decision_date,a.submission_date) <= CAST(:date_to AS date))
-              AND (CAST(:nuts AS text) IS NULL OR l.nuts_code LIKE CAST(:nuts AS text) || '%')
-              AND (
-                  CAST(:municipality_like AS text) IS NULL
-                  OR l.municipality_name ILIKE CAST(:municipality_like AS text)
-                  OR l.place_text ILIKE CAST(:municipality_like AS text)
-              )
-              AND (CAST(:amount_min AS numeric) IS NULL OR COALESCE(a.amount_gross,a.amount_net,0) >= CAST(:amount_min AS numeric))
-            GROUP BY COALESCE(
-                l.municipality_name,
-                l.regional_unit_name,
-                l.region_name,
-                CASE WHEN COALESCE(l.extraction_method, '') NOT LIKE 'POSTAL_%' THEN l.place_text END,
-                l.nuts_code
-            )
-            ORDER BY act_count DESC LIMIT 25
-            """
-        ), params)).mappings().all()
-        return await _assistant_response(http_client, question=body.question, answer=f"Βρήκα {len(rows)} γεωγραφικές συγκεντρώσεις για τα επιλεγμένα δεδομένα.", intent="GEOGRAPHY", data=[dict(row) for row in rows], visualization={"type": "MAP", "latitude": "latitude", "longitude": "longitude", "size": "act_count"}, methodology="Ομαδοποίηση πραγματικών act_locations με αποθηκευμένο PostGIS geometry.")
-    if any(term in normalized for term in ("περισσότερα χρήματα", "top προμηθε", "κορυφαί", "αφμ")):
-        rows = (await conn.execute(sa.text(
-            """
-            SELECT e.id, e.canonical_name, MAX(i.value_normalized) FILTER (WHERE i.scheme='AFM') AS afm,
-                   SUM(p.amount) AS recorded_value, COUNT(DISTINCT p.act_id) AS contracts
-            FROM act_parties p JOIN entities e ON e.id=p.entity_id
-            LEFT JOIN entity_identifiers i ON i.entity_id=e.id AND i.is_current
-            JOIN procurement_acts a ON a.id=p.act_id
-            LEFT JOIN act_cpv_codes cpv ON cpv.act_id=a.id
-            WHERE p.party_role IN ('SUPPLIER','CONTRACTOR')
-              AND procintel_taxonomy_match(
-                  a.id,
-                  a.title,
-                  CAST(:cpv_likes AS TEXT[]),
-                  CAST(:keyword_patterns AS TEXT[]),
-                  CAST(:taxonomy_match_all AS BOOLEAN)
-              )
-              AND (CAST(:date_from AS date) IS NULL OR a.decision_date >= CAST(:date_from AS date))
-              AND (CAST(:date_to AS date) IS NULL OR a.decision_date <= CAST(:date_to AS date))
-              AND (CAST(:amount_min AS numeric) IS NULL OR COALESCE(p.amount,a.amount_gross,a.amount_net,0) >= CAST(:amount_min AS numeric))
-            GROUP BY e.id, e.canonical_name ORDER BY recorded_value DESC NULLS LAST LIMIT 20
-            """
-        ), params)).mappings().all()
-        return await _assistant_response(http_client, question=body.question, answer="Οι παρακάτω ανάδοχοι έχουν τη μεγαλύτερη καταγεγραμμένη αξία συμβάσεων στο επιλεγμένο scope.", intent="TOP_SUPPLIERS", data=[dict(row) for row in rows], visualization={"type": "BAR", "category": "canonical_name", "value": "recorded_value"}, methodology="Άθροισμα act_parties.amount για επίσημους ρόλους SUPPLIER/CONTRACTOR. Δεν περιλαμβάνει ιδιωτικά έσοδα.")
-    if any(term in normalized for term in ("τροποποι", "uplift", "αύξηση αξίας")):
-        rows = (await conn.execute(sa.text(
-            """
-            SELECT m.contract_act_id, a.title, m.amendment_count, m.original_value,
-                   m.current_value, m.value_uplift_ratio
-            FROM contract_modification_stats m
-            JOIN procurement_acts a ON a.id=m.contract_act_id
-            WHERE m.amendment_count > 0
-            ORDER BY m.value_uplift_ratio DESC NULLS LAST LIMIT 20
-            """
-        ))).mappings().all()
-        return await _assistant_response(http_client, question=body.question, answer="Αυτές είναι οι συμβάσεις με τις μεγαλύτερες καταγεγραμμένες αυξήσεις αξίας μετά από συνδεδεμένες τροποποιήσεις.", intent="MODIFICATIONS", data=[dict(row) for row in rows], visualization={"type": "BAR", "category": "title", "value": "value_uplift_ratio"}, methodology="Μόνο επιβεβαιωμένα AMENDS links. Uplift = (τρέχουσα - αρχική αξία) / αρχική αξία.")
-    if any(term in normalized for term in ("πληρωμ", "εκτέλεση", "payment")):
-        rows = (await conn.execute(sa.text(
-            """
-            SELECT p.contract_act_id, a.title, p.current_contract_value,
-                   p.linked_payment_amount, p.payment_execution_ratio, p.coverage_badge
-            FROM payment_execution p JOIN procurement_acts a ON a.id=p.contract_act_id
-            ORDER BY p.payment_execution_ratio DESC NULLS LAST LIMIT 20
-            """
-        ))).mappings().all()
-        return await _assistant_response(http_client, question=body.question, answer="Η ανάλυση δείχνει συνδεδεμένες εντολές ή δηλωμένες δαπάνες και πάντα συνοδεύεται από ένδειξη κάλυψης.", intent="PAYMENT_EXECUTION", data=[dict(row) for row in rows], visualization={"type": "TABLE"}, methodology="Συνδεδεμένες PAYMENT πράξεις προς τρέχουσα αξία σύμβασης. Δεν ισχυρίζεται επιβεβαιωμένη ταμειακή πληρωμή.")
-    if any(term in normalized for term in ("λήγ", "ανανέω", "renewal")):
-        rows = (await conn.execute(sa.text(
-            """
-            SELECT r.contract_act_id, a.title, r.end_date, r.days_to_end,
-                   r.avg_lead_time_days, r.renewal_watch_active
-            FROM renewal_signals r JOIN procurement_acts a ON a.id=r.contract_act_id
-            WHERE r.renewal_watch_active ORDER BY r.end_date LIMIT 20
-            """
-        ))).mappings().all()
-        return await _assistant_response(http_client, question=body.question, answer="Αυτές οι συμβάσεις βρίσκονται μέσα στο εκτιμώμενο παράθυρο προετοιμασίας ανανέωσης.", intent="RENEWALS", data=[dict(row) for row in rows], visualization={"type": "TABLE"}, methodology="Ημερομηνία λήξης σε σχέση με τον μέσο χρόνο notice-to-contract του αγοραστή. Είναι σήμα, όχι πρόβλεψη.")
-    if any(term in normalized for term in ("χρηματοδοτ", "εσπα", "funding")):
-        rows = (await conn.execute(sa.text(
-            """
-            SELECT id, mis_ops_code, title, program_period, budget, contracted_amount,
-                   paid_amount, status FROM funding_projects
-            ORDER BY budget DESC NULLS LAST LIMIT 20
-            """
-        ))).mappings().all()
-        return await _assistant_response(http_client, question=body.question, answer="Παρουσιάζω τα μεγαλύτερα καταγεγραμμένα χρηματοδοτούμενα έργα και την πρόοδο συμβασιοποίησης/πληρωμών.", intent="FUNDING", data=[dict(row) for row in rows], visualization={"type": "BAR", "category": "title", "value": "budget"}, methodology="Canonical funding_projects και reviewed funding_links από ΑΝΑΠΤΥΞΗ.")
-    mart_likes = [f"{value[:4]}%" for value in cpv_prefixes]
-    rows = (await conn.execute(
-        sa.text(
-            """
-            SELECT * FROM market_hhi
-            WHERE (
-                CARDINALITY(CAST(:cpv_likes AS text[])) = 0
-                OR cpv_prefix_4 LIKE ANY(CAST(:cpv_likes AS text[]))
-            )
-            ORDER BY period_year DESC, hhi DESC LIMIT 20
-            """
-        ),
-        {"cpv_likes": mart_likes},
-    )).mappings().all()
-    return await _assistant_response(http_client, question=body.question, answer="Παρουσιάζω τη συγκέντρωση HHI ανά αγορά. Υψηλότερη τιμή σημαίνει μεγαλύτερη συγκέντρωση, όχι ένδειξη εύνοιας.", intent="MARKET_CONCENTRATION", data=[dict(row) for row in rows], visualization={"type": "TABLE"}, methodology="HHI = Σ supplier share² με βάση την καταγεγραμμένη καθαρή αξία συμβάσεων.")
+    answer = await run_assistant(
+        http_client, context, question=body.question,
+        history=[message.model_dump() for message in body.history],
+        tools=build_assistant_tools(), instructions=assistant_instructions(context),
+    )
+    if answer is None or not answer.text.strip():
+        return AssistantResponse(answer=NO_MODEL_ANSWER, intent="UNAVAILABLE", data=[],
+                                 visualization={"type": "NONE"}, methodology="")
+    first_table = answer.tables[0] if answer.tables else None
+    if answer.map:
+        visualization: dict[str, Any] = {"type": "MAP", "latitude": "latitude", "longitude": "longitude",
+                                         "size": "act_count"}
+    else:
+        visualization = {"type": "TABLE" if first_table else "NONE"}
+    return AssistantResponse(
+        answer=answer.text.strip(),
+        intent=str(answer.tools[0]["name"]).upper() if answer.tools else "ANSWER",
+        data=answer.map or (first_table["rows"] if first_table else []),
+        visualization=visualization,
+        methodology="",
+        tables=answer.tables,
+        suggestions=answer.suggestions,
+        tools=answer.tools,
+        unverified_numbers=answer.unverified,
+        memory=answer.memory,
+    )
