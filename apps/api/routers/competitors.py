@@ -246,44 +246,16 @@ async def discover_competitors(
     )
     taxonomy_match_all = taxonomy_match_mode in {"ALL", "CPV_AND_KEYWORD"}
     municipality_like = f"%{municipality.strip()}%" if municipality and municipality.strip() else None
+    # In Python, not as a parameter: with "flag OR ..." Postgres may plan for
+    # every process and read all two million supplier entries first.
+    taxonomy_scope = (
+        "AND a.process_id IN (SELECT process_id FROM taxonomy_processes)" if cpv_likes or keyword_patterns else ""
+    )
     rows = (
         await conn.execute(
             sa.text(
                 """
-                WITH eligible_award_facts AS MATERIALIZED (
-                    SELECT
-                        a.id AS act_id,
-                        a.process_id,
-                        party.entity_id,
-                        COALESCE(party.amount, a.amount_gross, a.amount_net) AS amount,
-                        COALESCE(a.decision_date, a.publication_date, a.submission_date) AS event_date
-                    FROM act_parties party
-                    JOIN procurement_acts a ON a.id = party.act_id
-                    JOIN source_records source ON source.id = a.source_record_id
-                    WHERE a.process_id IS NOT NULL
-                      AND a.is_current = TRUE
-                      AND party.party_role IN ('SUPPLIER', 'CONTRACTOR')
-                      AND NOT (
-                          source.source_system = 'KHMDHS'
-                          AND source.resource_type = 'adamChain'
-                          AND a.title IS NULL
-                          AND a.amount_net IS NULL
-                          AND a.amount_gross IS NULL
-                          AND a.publication_date IS NULL
-                          AND a.submission_date IS NULL
-                          AND a.decision_date IS NULL
-                          AND a.start_date IS NULL
-                          AND a.end_date IS NULL
-                      )
-                      AND NOT EXISTS (
-                          SELECT 1
-                          FROM data_quality_issues issue
-                          WHERE issue.object_id = a.id
-                            AND LOWER(COALESCE(issue.object_type, '')) IN ('procurement_act', 'procurement_acts')
-                            AND issue.severity IN ('ERROR', 'BLOCKING')
-                            AND issue.status <> 'RESOLVED'
-                      )
-                ), cpv_processes AS MATERIALIZED (
+                WITH cpv_processes AS MATERIALIZED (
                     SELECT DISTINCT scope_act.process_id
                     FROM act_cpv_codes scope_code
                     JOIN procurement_acts scope_act ON scope_act.id = scope_code.act_id
@@ -341,6 +313,54 @@ async def discover_competitors(
                             AND issue.severity IN ('ERROR', 'BLOCKING')
                             AND issue.status <> 'RESOLVED'
                       )
+                ), taxonomy_processes AS MATERIALIZED (
+                    SELECT process_id FROM cpv_processes
+                    UNION
+                    SELECT process_id FROM keyword_processes
+                ), eligible_award_facts AS MATERIALIZED (
+                    SELECT
+                        a.id AS act_id,
+                        a.process_id,
+                        party.entity_id,
+                        COALESCE(party.amount, a.amount_gross, a.amount_net) AS amount,
+                        COALESCE(a.decision_date, a.publication_date, a.submission_date) AS event_date
+                    FROM act_parties party
+                    JOIN procurement_acts a ON a.id = party.act_id
+                    JOIN source_records source ON source.id = a.source_record_id
+                    WHERE a.process_id IS NOT NULL
+                      AND a.is_current = TRUE
+                      AND party.party_role IN ('SUPPLIER', 'CONTRACTOR')
+                      AND NOT (
+                          source.source_system = 'KHMDHS'
+                          AND source.resource_type = 'adamChain'
+                          AND a.title IS NULL
+                          AND a.amount_net IS NULL
+                          AND a.amount_gross IS NULL
+                          AND a.publication_date IS NULL
+                          AND a.submission_date IS NULL
+                          AND a.decision_date IS NULL
+                          AND a.start_date IS NULL
+                          AND a.end_date IS NULL
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM data_quality_issues issue
+                          WHERE issue.object_id = a.id
+                            AND LOWER(COALESCE(issue.object_type, '')) IN ('procurement_act', 'procurement_acts')
+                            AND issue.severity IN ('ERROR', 'BLOCKING')
+                            AND issue.status <> 'RESOLVED'
+                      )
+                      -- Only the profile's market and period: every later step keeps
+                      -- no other process and no award outside the dates.
+                      /*taxonomy_scope*/
+                      AND (
+                          CAST(:date_from AS DATE) IS NULL
+                          OR COALESCE(a.decision_date, a.publication_date, a.submission_date) >= CAST(:date_from AS DATE)
+                      )
+                      AND (
+                          CAST(:date_to AS DATE) IS NULL
+                          OR COALESCE(a.decision_date, a.publication_date, a.submission_date) <= CAST(:date_to AS DATE)
+                      )
                 ), competitive_processes AS (
                     SELECT DISTINCT process_id
                     FROM eligible_award_facts
@@ -352,23 +372,19 @@ async def discover_competitors(
                     SELECT p.id AS process_id, p.buyer_entity_id
                     FROM competitive_processes competitive
                     JOIN procurement_processes p ON p.id = competitive.process_id
+                    -- IN, not EXISTS: inside an OR, Postgres runs EXISTS once per process
+                    -- against the whole CTE, but hashes an IN list once.
                     WHERE (
                         NOT CAST(:has_taxonomy_filter AS BOOLEAN)
                         OR (
                             CAST(:taxonomy_match_all AS BOOLEAN)
                             AND (
                                 NOT CAST(:has_cpv_filter AS BOOLEAN)
-                                OR EXISTS (
-                                    SELECT 1 FROM cpv_processes matched
-                                    WHERE matched.process_id = p.id
-                                )
+                                OR p.id IN (SELECT process_id FROM cpv_processes)
                             )
                             AND (
                                 NOT CAST(:has_keyword_filter AS BOOLEAN)
-                                OR EXISTS (
-                                    SELECT 1 FROM keyword_processes matched
-                                    WHERE matched.process_id = p.id
-                                )
+                                OR p.id IN (SELECT process_id FROM keyword_processes)
                             )
                         )
                         OR (
@@ -376,17 +392,11 @@ async def discover_competitors(
                             AND (
                                 (
                                     CAST(:has_cpv_filter AS BOOLEAN)
-                                    AND EXISTS (
-                                        SELECT 1 FROM cpv_processes matched
-                                        WHERE matched.process_id = p.id
-                                    )
+                                    AND p.id IN (SELECT process_id FROM cpv_processes)
                                 )
                                 OR (
                                     CAST(:has_keyword_filter AS BOOLEAN)
-                                    AND EXISTS (
-                                        SELECT 1 FROM keyword_processes matched
-                                        WHERE matched.process_id = p.id
-                                    )
+                                    AND p.id IN (SELECT process_id FROM keyword_processes)
                                 )
                             )
                         )
@@ -552,7 +562,7 @@ async def discover_competitors(
                       AND ll.nuts_code IS NOT NULL
                 ) nuts ON TRUE
                 ORDER BY (cm.bid_count > 0) DESC, cm.recorded_value DESC NULLS LAST, cm.award_count DESC, cm.canonical_name
-                """
+                """.replace("/*taxonomy_scope*/", taxonomy_scope)
             ),
             {
                 "date_from": date_from,
@@ -585,10 +595,14 @@ async def discover_competitors(
                     SELECT DISTINCT a.process_id, p.buyer_entity_id
                     FROM procurement_acts a
                     JOIN procurement_processes p ON p.id = a.process_id
-                    LEFT JOIN act_parties ap ON ap.act_id = a.id
-                    LEFT JOIN process_participations pp ON pp.process_id = a.process_id
-                    WHERE (ap.entity_id = :entity_id OR pp.entity_id = :entity_id)
-                      AND a.process_id IS NOT NULL
+                    WHERE a.process_id IN (
+                        -- Two indexed lookups; one OR over both joins read every act.
+                        SELECT party_act.process_id
+                        FROM act_parties ap JOIN procurement_acts party_act ON party_act.id = ap.act_id
+                        WHERE ap.entity_id = :entity_id
+                        UNION
+                        SELECT pp.process_id FROM process_participations pp WHERE pp.entity_id = :entity_id
+                    )
                     """
                 ),
                 {"entity_id": reference_id},
@@ -735,17 +749,25 @@ async def get_competitor_profile(
             await conn.execute(
                 sa.text(
                     """
-                    WITH participants AS (
-                        SELECT a.process_id, ap.entity_id FROM procurement_acts a
-                        JOIN act_parties ap ON ap.act_id = a.id
-                        WHERE a.process_id IS NOT NULL AND ap.party_role IN ('SUPPLIER', 'CONTRACTOR')
+                    -- Each company's processes on their own: a shared list of every
+                    -- participant was built in full (two million rows) before filtering.
+                    WITH company AS (
+                        SELECT a.process_id FROM act_parties ap JOIN procurement_acts a ON a.id = ap.act_id
+                        WHERE ap.entity_id = :cid AND a.process_id IS NOT NULL
+                          AND ap.party_role IN ('SUPPLIER', 'CONTRACTOR')
                         UNION
-                        SELECT process_id, entity_id FROM process_participations WHERE entity_id IS NOT NULL
+                        SELECT process_id FROM process_participations WHERE entity_id = :cid
+                    ), reference AS (
+                        SELECT a.process_id FROM act_parties ap JOIN procurement_acts a ON a.id = ap.act_id
+                        WHERE ap.entity_id = :reference_id AND a.process_id IS NOT NULL
+                          AND ap.party_role IN ('SUPPLIER', 'CONTRACTOR')
+                        UNION
+                        SELECT process_id FROM process_participations WHERE entity_id = :reference_id
                     )
                     SELECT COUNT(*) FROM (
-                        SELECT process_id FROM participants WHERE entity_id = :cid
+                        SELECT process_id FROM company
                         INTERSECT
-                        SELECT process_id FROM participants WHERE entity_id = :reference_id
+                        SELECT process_id FROM reference
                     ) shared
                     """
                 ),
