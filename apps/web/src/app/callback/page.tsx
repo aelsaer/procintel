@@ -26,7 +26,7 @@ export default function CallbackPage() {
         });
         const loginResult = await login({ redirectTo: result.returnTo });
         if (!loginResult.success) {
-          throw loginResult.error ?? new Error("Το workspace δεν αποδέχτηκε τη σύνδεση.");
+          throw loginResult.error ?? new Error("Η σύνδεση δεν έγινε δεκτή.");
         }
       } catch (err) {
         setError((err as Error).message);
@@ -39,7 +39,7 @@ export default function CallbackPage() {
       <div className="auth-callback">
         <div className="auth-brand">
           <span className="auth-brand-mark" aria-hidden="true">P</span>
-          <span>Procintel<small>Procurement intelligence</small></span>
+          <span>Procintel<small>Δημόσιες συμβάσεις</small></span>
         </div>
         {error ? (
           <>
@@ -58,8 +58,8 @@ export default function CallbackPage() {
               <LoaderCircle className="auth-spinner" size={24} />
             </span>
             <h1>Ολοκλήρωση σύνδεσης</h1>
-            <p role="status">Επιβεβαιώνουμε την ταυτότητα και ανοίγουμε το workspace.</p>
-            <span className="auth-callback-proof"><CheckCircle2 size={14} aria-hidden="true" /> Ασφαλής ανταλλαγή PKCE</span>
+            <p role="status">Επιβεβαιώνουμε την ταυτότητά σας.</p>
+            <span className="auth-callback-proof"><CheckCircle2 size={14} aria-hidden="true" /> Ασφαλής σύνδεση</span>
           </>
         )}
       </div>

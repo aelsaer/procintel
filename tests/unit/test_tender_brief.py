@@ -50,3 +50,12 @@ def test_diavgeia_and_ted_links_point_to_official_record_and_pdf():
         "https://ted.europa.eu/en/notice/-/detail/123456-2026",
         "https://ted.europa.eu/en/notice/123456-2026/pdf",
     )
+
+
+def test_money_is_shown_with_the_euro_sign():
+    from services.intelligence.tender_brief import _format_money
+
+    assert _format_money(35712, "EUR") == "35.712,00 €"
+    assert _format_money(35712, None) == "35.712,00 €"
+    assert _format_money(1000, "USD") == "1.000,00 USD"
+    assert _format_money(None, "EUR") is None

@@ -38,18 +38,18 @@ export function CrmSettings() {
       setToken(""); setRefreshToken(""); setClientSecret(""); setSaved(true);
     });
   }
-  return <Section title="CRM connections">
+  return <Section title="Σύνδεση με CRM">
     {query.query.isError ? <ErrorState error={query.query.error} /> : <>
-      <p>Σύνδεση HubSpot private app ή Salesforce OAuth. Δημιουργήστε μοναδικό πεδίο external ID για το workspace και αντιστοιχίστε τα στάδια. Ο συγχρονισμός σταδίων γίνεται και προς τις δύο κατευθύνσεις.</p>
+      <p>Σύνδεση HubSpot private app ή Salesforce OAuth. Δημιουργήστε στο CRM ένα μοναδικό πεδίο αναγνωριστικού και αντιστοιχίστε τα στάδια. Ο συγχρονισμός σταδίων γίνεται και προς τις δύο κατευθύνσεις.</p>
       {error ? <p role="alert" className="form-error">{error}</p> : null}
-      {saved ? <p role="status">Η σύνδεση αποθηκεύτηκε. Ξεκινήστε συγχρονισμό από ένα bid workspace.</p> : null}
+      {saved ? <p role="status">Η σύνδεση αποθηκεύτηκε. Ξεκινήστε τον συγχρονισμό από τον χώρο προσφοράς ενός διαγωνισμού.</p> : null}
       {(Array.isArray(query.result.data) ? query.result.data : []).map((connection) => <p key={connection.id}>{connection.provider} · {connection.is_active ? "Ενεργή" : "Ανενεργή"} <button disabled={busy || !connection.is_active} onClick={() => void run(async () => { await apiFetch(`/v1/crm/connections/${connection.provider}`, { method: "DELETE" }); })}>Αποσύνδεση</button></p>)}
-      <details><summary>Configure CRM connection</summary><form className="support-form" onSubmit={submit}>
+      <details><summary>Ρύθμιση σύνδεσης CRM</summary><form className="support-form" onSubmit={submit}>
         <label>Provider<select value={provider} onChange={(event) => { setProvider(event.target.value); setExternalField(event.target.value === "HUBSPOT" ? "procintel_workspace_id" : "ProcIntel_Workspace_ID__c"); setMapping({}); }}><option>HUBSPOT</option><option>SALESFORCE</option></select></label>
         <label>Access token<input type="password" autoComplete="off" required value={token} onChange={(event) => setToken(event.target.value)} /></label>
         {provider === "SALESFORCE" ? <label>Salesforce instance URL<input type="url" required value={instance} onChange={(event) => setInstance(event.target.value)} /></label> : <label>Pipeline ID<input value={pipeline} onChange={(event) => setPipeline(event.target.value)} /></label>}
-        <label>Unique external ID field<input required value={externalField} onChange={(event) => setExternalField(event.target.value)} /></label>
-        <details><summary>OAuth refresh credentials (optional)</summary>
+        <label>Πεδίο μοναδικού αναγνωριστικού<input required value={externalField} onChange={(event) => setExternalField(event.target.value)} /></label>
+        <details><summary>Στοιχεία ανανέωσης OAuth (προαιρετικά)</summary>
           <label>Refresh token<input type="password" autoComplete="off" value={refreshToken} onChange={(event) => setRefreshToken(event.target.value)} /></label>
           <label>Client ID<input value={clientId} onChange={(event) => setClientId(event.target.value)} /></label>
           <label>Client secret<input type="password" autoComplete="off" value={clientSecret} onChange={(event) => setClientSecret(event.target.value)} /></label>

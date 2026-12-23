@@ -57,7 +57,7 @@ export default function LoginPage() {
     setError(null);
     const result = await login.mutateAsync({ mode: "local" });
     if (!result.success) {
-      setError(result.error?.message ?? "Δεν ήταν δυνατή η σύνδεση στο τοπικό workspace.");
+      setError(result.error?.message ?? "Δεν ήταν δυνατή η σύνδεση.");
     }
   }
 
@@ -67,24 +67,24 @@ export default function LoginPage() {
         <aside className="auth-context" aria-label="Procintel">
           <div className="auth-brand auth-brand-inverse">
             <span className="auth-brand-mark" aria-hidden="true">P</span>
-            <span>Procintel<small>Procurement intelligence</small></span>
+            <span>Procintel<small>Δημόσιες συμβάσεις</small></span>
           </div>
 
           <div className="auth-context-copy">
-            <span className="auth-kicker">ΕΝΙΑΙΟ PROCUREMENT WORKSPACE</span>
+            <span className="auth-kicker">ΟΛΟΙ ΟΙ ΔΙΑΓΩΝΙΣΜΟΙ ΣΕ ΕΝΑ ΣΗΜΕΙΟ</span>
             <h2>Από τη δημόσια εγγραφή στην επιχειρηματική απόφαση.</h2>
             <p>Συνδεδεμένα δεδομένα συμβάσεων, αναδόχων, χρηματοδότησης και γεωγραφίας.</p>
           </div>
 
           <div className="auth-signal-list" aria-label="Πεδία ανάλυσης">
-            <span><Radar size={16} aria-hidden="true" /><strong>Opportunity radar</strong><small>Στοχευμένες προκηρύξεις</small></span>
-            <span><BarChart3 size={16} aria-hidden="true" /><strong>Market intelligence</strong><small>Αγοραστές και ανταγωνισμός</small></span>
-            <span><Database size={16} aria-hidden="true" /><strong>Evidence graph</strong><small>ΚΗΜΔΗΣ · Διαύγεια · TED</small></span>
+            <span><Radar size={16} aria-hidden="true" /><strong>Διαγωνισμοί για εσάς</strong><small>Στοχευμένες προκηρύξεις</small></span>
+            <span><BarChart3 size={16} aria-hidden="true" /><strong>Ποιος κερδίζει και με τι τιμές</strong><small>Αγοραστές και ανταγωνισμός</small></span>
+            <span><Database size={16} aria-hidden="true" /><strong>Με επίσημες πηγές</strong><small>ΚΗΜΔΗΣ · Διαύγεια · TED</small></span>
           </div>
 
           <div className="auth-trust">
             <ShieldCheck size={16} aria-hidden="true" />
-            <span><strong>OIDC protected</strong><small>Authorization Code + PKCE</small></span>
+            <span><strong>Ασφαλής σύνδεση</strong><small>μέσω του παρόχου ταυτότητας</small></span>
           </div>
         </aside>
 
@@ -117,7 +117,7 @@ export default function LoginPage() {
             </span>
             <span className="auth-overline">{intent === "signup" ? "ΝΕΟΣ ΛΟΓΑΡΙΑΣΜΟΣ" : "ΑΣΦΑΛΗΣ ΠΡΟΣΒΑΣΗ"}</span>
             <h1 id="auth-title">
-              {intent === "signup" ? "Δημιουργία λογαριασμού" : "Σύνδεση στο workspace"}
+              {intent === "signup" ? "Δημιουργία λογαριασμού" : "Σύνδεση"}
             </h1>
             <p>
               {intent === "signup"
@@ -139,9 +139,9 @@ export default function LoginPage() {
                 />
               </label>
               <ul className="auth-checks">
-                <li><Check size={15} aria-hidden="true" /> Πρόσβαση στο Opportunity Radar</li>
+                <li><Check size={15} aria-hidden="true" /> Πρόσβαση στους διαγωνισμούς</li>
                 <li><Check size={15} aria-hidden="true" /> Αναζήτηση συμβάσεων και αναδόχων</li>
-                <li><Check size={15} aria-hidden="true" /> Analytics αγοράς και γεωγραφίας</li>
+                <li><Check size={15} aria-hidden="true" /> Αναλύσεις αγοράς και χάρτης</li>
               </ul>
             </>
           )}
@@ -167,15 +167,15 @@ export default function LoginPage() {
             <>
               <button className="button button-primary auth-submit" type="button" onClick={() => void handleLocalLogin()} disabled={login.isPending}>
                 <ShieldCheck size={17} aria-hidden="true" />
-                {login.isPending ? "Έλεγχος workspace…" : "Είσοδος στο τοπικό workspace"}
+                {login.isPending ? "Έλεγχος…" : "Είσοδος"}
                 <ArrowRight size={17} aria-hidden="true" />
               </button>
-              <p className="auth-environment">Development access · Local owner</p>
+              <p className="auth-environment">Τοπική πρόσβαση για δοκιμές</p>
             </>
           )}
 
           <p className="auth-privacy">
-            Τα στοιχεία σύνδεσης καταχωρίζονται μόνο στον identity provider.
+            Τα στοιχεία σύνδεσης καταχωρίζονται μόνο στον πάροχο ταυτότητας.
           </p>
         </section>
       </div>

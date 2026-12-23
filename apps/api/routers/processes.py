@@ -64,6 +64,22 @@ async def get_process(process_id: str, conn: AsyncConnection = Depends(get_conn)
         raise HTTPException(status_code=404, detail=f"No process found for id {process_id}")
 
     data = dict(row)
+    # The process columns keep the amounts with VAT; every other figure in the
+    # product is before VAT, so read the same acts' net amounts too.
+    net = (await conn.execute(text(
+        """
+        SELECT
+          (SELECT a.amount_net FROM procurement_acts a
+            WHERE a.process_id = :pid AND a.is_current AND a.act_type IN ('NOTICE', 'REQUEST') AND a.amount_net IS NOT NULL
+            ORDER BY (a.act_type = 'NOTICE') DESC, a.publication_date DESC NULLS LAST, a.id LIMIT 1) AS estimated,
+          (SELECT a.amount_net FROM procurement_acts a
+            WHERE a.process_id = :pid AND a.is_current AND a.act_type = 'AWARD' AND a.amount_net IS NOT NULL
+            ORDER BY COALESCE(a.decision_date, a.publication_date) DESC NULLS LAST, a.id LIMIT 1) AS awarded,
+          (SELECT a.amount_net FROM procurement_acts a
+            WHERE a.process_id = :pid AND a.is_current AND a.act_type = 'CONTRACT' AND a.amount_net IS NOT NULL
+            ORDER BY COALESCE(a.decision_date, a.publication_date) DESC NULLS LAST, a.id LIMIT 1) AS contract
+        """
+    ), {"pid": str(pid)})).mappings().one()
     buyer = _maybe_json(data["buyer"]) or {}
     locations = _maybe_json(data["locations"]) or []
     publication = await load_tender_publication_bundle(
@@ -82,6 +98,9 @@ async def get_process(process_id: str, conn: AsyncConnection = Depends(get_conn)
         estimated_value=data["estimated_value"],
         awarded_value=data["awarded_value"],
         current_contract_value=data["current_contract_value"],
+        estimated_value_net=net["estimated"],
+        awarded_value_net=net["awarded"],
+        current_contract_value_net=net["contract"],
         currency=data["currency"] or "EUR",
         buyer=buyer,
         suppliers=_maybe_json(data["suppliers"]) or [],

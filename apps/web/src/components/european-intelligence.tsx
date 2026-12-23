@@ -93,25 +93,25 @@ export function EuropeanIntelligence({ profile }: { profile: BusinessScope }) {
 
   return (
     <div className="europe-intelligence">
-      <section className="analytics-metrics" aria-label="European market metrics">
+      <section className="analytics-metrics" aria-label="Μετρήσεις ευρωπαϊκής αγοράς">
         <MetricCard label="Χώρες με κάλυψη" value={benchmarks?.covered_countries ?? "—"} icon={Globe2} tone="blue" />
-        <MetricCard label="TED notices" value={totalNotices || "—"} icon={Landmark} tone="neutral" />
-        <MetricCard label="Διασυνοριακά matches" value={opportunityQuery.query.isSuccess ? matches.length : "—"} icon={ShieldCheck} tone="green" />
+        <MetricCard label="Προκηρύξεις TED" value={totalNotices || "—"} icon={Landmark} tone="neutral" />
+        <MetricCard label="Αντίστοιχοι διαγωνισμοί σε άλλες χώρες" value={opportunityQuery.query.isSuccess ? matches.length : "—"} icon={ShieldCheck} tone="green" />
         <MetricCard label="Καταγεγραμμένη αξία" value={totalValue ? formatAmount(totalValue) : "—"} icon={Euro} tone="amber" />
       </section>
 
-      {(benchmarkQuery.query.isLoading || opportunityQuery.query.isLoading) ? <LoadingState label="Επεξεργασία ευρωπαϊκών cohorts" /> : null}
-      {benchmarkQuery.query.isError ? <ErrorState error={benchmarkQuery.query.error} title="Δεν φορτώθηκαν τα ευρωπαϊκά benchmarks" /> : null}
-      {opportunityQuery.query.isError ? <ErrorState error={opportunityQuery.query.error} title="Δεν φορτώθηκαν τα cross-border matches" /> : null}
+      {(benchmarkQuery.query.isLoading || opportunityQuery.query.isLoading) ? <LoadingState label="Επεξεργασία ευρωπαϊκών συγκρίσεων" /> : null}
+      {benchmarkQuery.query.isError ? <ErrorState error={benchmarkQuery.query.error} title="Δεν φορτώθηκαν οι ευρωπαϊκές συγκρίσεις" /> : null}
+      {opportunityQuery.query.isError ? <ErrorState error={opportunityQuery.query.error} title="Δεν φορτώθηκαν οι διαγωνισμοί άλλων χωρών" /> : null}
 
       <div className="europe-grid">
         <section className="analytics-card europe-country-panel" aria-labelledby="europe-country-title">
           <div className="section-heading compact-heading">
-            <div><span className="eyebrow">TED cohorts</span><h2 id="europe-country-title">Η αγορά ανά χώρα</h2></div>
+            <div><span className="eyebrow">Συγκρίσεις TED</span><h2 id="europe-country-title">Η αγορά ανά χώρα</h2></div>
             <Badge tone="blue">{cpvPrefixes.length ? `CPV ${cpvPrefixes.join(", ")}` : "Όλα τα CPV"}</Badge>
           </div>
           {!benchmarkQuery.query.isLoading && !countries.length ? (
-            <EmptyState title="Δεν υπάρχει ακόμη συγκρίσιμο TED cohort" detail="Η κάλυψη αυξάνεται από το ημερήσιο country rotation και το ευρωπαϊκό backfill." />
+            <EmptyState title="Δεν υπάρχει ακόμη σύγκριση στο TED" detail="Η κάλυψη μεγαλώνει καθημερινά, μία χώρα τη φορά." />
           ) : (
             <div className="europe-country-list">
               {countries.map((country) => (
@@ -130,11 +130,11 @@ export function EuropeanIntelligence({ profile }: { profile: BusinessScope }) {
 
         <section className="analytics-card cross-border-panel" aria-labelledby="cross-border-title">
           <div className="section-heading compact-heading">
-            <div><span className="eyebrow">Route to Europe</span><h2 id="cross-border-title">Ευκαιρίες για το προφίλ</h2></div>
+            <div><span className="eyebrow">Η Ευρώπη</span><h2 id="cross-border-title">Ευκαιρίες για το προφίλ</h2></div>
             <Badge tone={matches.length ? "green" : "amber"}>{matches.length} verified matches</Badge>
           </div>
           {!opportunityQuery.query.isLoading && !matches.length ? (
-            <EmptyState title="Δεν βρέθηκαν αξιόπιστα cross-border matches" detail="Δεν εμφανίζονται broad-CPV αποτελέσματα χωρίς το ειδικό λεκτικό του ενεργού προφίλ." />
+            <EmptyState title="Δεν βρέθηκαν αντίστοιχοι διαγωνισμοί σε άλλες χώρες" detail="Δεν εμφανίζονται αποτελέσματα μόνο από γενικό κωδικό CPV χωρίς τις λέξεις του προφίλ." />
           ) : (
             <div className="cross-border-list">
               {matches.map((item) => (

@@ -92,7 +92,7 @@ function ReadTerms({ reading }: { reading: RequirementReading }) {
       <p className="reading-summary">
         {reading.requirements.length === 0
           ? "Δεν βρέθηκαν όροι συμμετοχής στα έγγραφα που διαβάσαμε."
-          : `${reading.requirements.length} όροι συμμετοχής· ${toConfirm} θέλουν επιβεβαίωση από εσάς.`}
+          : `${reading.requirements.length === 1 ? "1 όρος συμμετοχής" : `${reading.requirements.length} όροι συμμετοχής`}· ${toConfirm === 0 ? "κανένας δεν θέλει" : toConfirm === 1 ? "1 θέλει" : `${toConfirm} θέλουν`} επιβεβαίωση από εσάς.`}
       </p>
       <KeyFacts reading={reading} />
       {groups.map(([kind, items]) => (

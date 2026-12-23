@@ -94,7 +94,7 @@ export function SourceOperations() {
   return (
     <div className="source-operations">
       <section aria-labelledby="gemi-search-title">
-        <div className="coverage-section-heading"><h3 id="gemi-search-title">Αναζήτηση μητρώου ΓΕΜΗ</h3><Badge tone="blue">Live OpenData</Badge></div>
+        <div className="coverage-section-heading"><h3 id="gemi-search-title">Αναζήτηση μητρώου ΓΕΜΗ</h3><Badge tone="blue">Ανοιχτά δεδομένα</Badge></div>
         <form className="source-search-form" onSubmit={searchRegistry}>
           <label><span>Επωνυμία</span><input value={name} onChange={(event) => setName(event.target.value)} placeholder="Επωνυμία ή διακριτικός τίτλος" /></label>
           <label><span>ΚΑΔ</span><input value={kad} onChange={(event) => setKad(event.target.value)} placeholder="π.χ. 6201" /></label>
@@ -112,12 +112,12 @@ export function SourceOperations() {
                 .finally(() => setBusy(false));
             }}>Εισαγωγή</button> : null}
           </article>)}
-          {!registry.length && <EmptyState title="Χρησιμοποιήστε επωνυμία ή ΚΑΔ για live αναζήτηση" />}
+          {!registry.length && <EmptyState title="Χρησιμοποιήστε επωνυμία ή ΚΑΔ για αναζήτηση" />}
         </div>
       </section>
 
       <section aria-labelledby="funding-review-title">
-        <div className="coverage-section-heading"><h3 id="funding-review-title">Funding match review</h3><Badge tone={funding.length ? "amber" : "green"}>{funding.length} εκκρεμείς</Badge></div>
+        <div className="coverage-section-heading"><h3 id="funding-review-title">Έλεγχος σύνδεσης με χρηματοδότηση</h3><Badge tone={funding.length ? "amber" : "green"}>{funding.length} εκκρεμείς</Badge></div>
         <div className="source-operation-list">
           {funding.map((item) => <article key={item.id}>
             <span><strong>{item.act_title ?? item.process_id ?? "Πράξη"}</strong><small>{item.funding_title} · MIS {item.mis_ops_code ?? "—"} · {Math.round(Number(item.confidence) * 100)}%</small></span>

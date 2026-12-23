@@ -11,7 +11,7 @@ export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: "Procintel",
-  description: "Greek public procurement intelligence workspace",
+  description: "Πληροφόρηση για τους δημόσιους διαγωνισμούς στην Ελλάδα",
 };
 
 export default function RootLayout({

@@ -6,6 +6,7 @@ import { api, type AlertDeliveryHistoryResponse, type AlertDigestHistoryResponse
 import { activeCpvPrefixes, activeKeywords, type BusinessScope } from "@/lib/business-scope";
 import { Badge, EmptyState, ErrorState, LoadingState } from "@/components/procurement-ui";
 import { PhraseMonitors } from "@/components/phrase-monitors";
+import { codeLabel } from "@/lib/labels";
 
 export function AlertsWorkspace({ profile }: { profile: BusinessScope }) {
   const [rules, setRules] = useState<AlertRuleResponse[]>([]);
@@ -149,11 +150,11 @@ export function AlertsWorkspace({ profile }: { profile: BusinessScope }) {
   return (
     <div className="view-stack alerts-workspace">
       <div className="view-heading">
-        <div><span className="eyebrow">Alert operations</span><h1>Κανόνες και ειδοποιήσεις</h1></div>
+        <div><span className="eyebrow">Ειδοποιήσεις</span><h1>Κανόνες και ειδοποιήσεις</h1></div>
         <Badge tone="green">{rules.filter((rule) => rule.is_active).length} ενεργοί</Badge>
       </div>
 
-      {error ? <ErrorState title="Δεν φορτώθηκαν τα alerts" error={error} /> : null}
+      {error ? <ErrorState title="Δεν φορτώθηκαν οι ειδοποιήσεις" error={error} /> : null}
       {loading ? <LoadingState label="Φόρτωση κανόνων και ιστορικού" /> : null}
 
       <div className="alert-operations-grid">
@@ -161,8 +162,8 @@ export function AlertsWorkspace({ profile }: { profile: BusinessScope }) {
           <div className="panel-heading"><div><span className="eyebrow">{editingId ? "Επεξεργασία κανόνα" : "Νέος κανόνας"}</span><h2 id="new-alert-title">Από το ενεργό προφίλ</h2></div>{editingId ? <button className="icon-button" type="button" onClick={resetEditor} aria-label="Ακύρωση επεξεργασίας"><X size={16} /></button> : <BellRing size={18} />}</div>
           <form onSubmit={saveRule} className="alert-rule-form">
             <label><span>Όνομα</span><input value={name} onChange={(event) => setName(event.target.value)} required /></label>
-            <label><span>Συχνότητα</span><select value={schedule} onChange={(event) => setSchedule(event.target.value)}><option value="IMMEDIATE">Άμεσα</option><option value="DAILY_DIGEST">Ημερήσιο digest</option><option value="WEEKLY_DIGEST">Εβδομαδιαίο digest</option></select></label>
-            {schedule !== "IMMEDIATE" && <label><span>Ώρα digest</span><input type="time" value={digestTime} onChange={(event) => setDigestTime(event.target.value)} /></label>}
+            <label><span>Συχνότητα</span><select value={schedule} onChange={(event) => setSchedule(event.target.value)}><option value="IMMEDIATE">Άμεσα</option><option value="DAILY_DIGEST">Ημερήσια σύνοψη</option><option value="WEEKLY_DIGEST">Εβδομαδιαία σύνοψη</option></select></label>
+            {schedule !== "IMMEDIATE" && <label><span>Ώρα σύνοψης</span><input type="time" value={digestTime} onChange={(event) => setDigestTime(event.target.value)} /></label>}
             <label><span>Κανάλι παράδοσης</span><select value={channel} onChange={(event) => setChannel(event.target.value)}><option value="EMAIL">Email</option><option value="WEBHOOK">Webhook</option><option value="TEAMS">Microsoft Teams</option><option value="SLACK">Slack</option></select></label>
             <label><span>Προορισμός, προαιρετικός</span><input type={channel === "EMAIL" ? "email" : "url"} value={target} onChange={(event) => setTarget(event.target.value)} placeholder={channel === "EMAIL" ? "sales@example.gr" : "https://…"} /></label>
             <div className="active-filter-strip">
@@ -176,11 +177,11 @@ export function AlertsWorkspace({ profile }: { profile: BusinessScope }) {
         </section>
 
         <section className="alert-rules-list" aria-labelledby="saved-alerts-title">
-          <div className="panel-heading"><div><span className="eyebrow">Persisted rules</span><h2 id="saved-alerts-title">Αποθηκευμένοι κανόνες</h2></div><Bell size={18} /></div>
+          <div className="panel-heading"><div><span className="eyebrow">Αποθηκευμένοι κανόνες</span><h2 id="saved-alerts-title">Αποθηκευμένοι κανόνες</h2></div><Bell size={18} /></div>
           {rules.map((rule) => (
             <article key={rule.id} className="alert-rule-row">
-              <div><span className={`rule-state${rule.is_active ? " is-active" : ""}`} /><strong>{rule.name}</strong><small>{rule.schedule.replaceAll("_", " ")} · {rule.event_count} events · {rule.unread_count} unread</small></div>
-              <div className="rule-channels">{rule.delivery_channels.map((channel) => <span key={channel}>{channel === "EMAIL" ? <Mail size={13} /> : channel === "WEBHOOK" ? <Webhook size={13} /> : <Bell size={13} />}{channel}</span>)}</div>
+              <div><span className={`rule-state${rule.is_active ? " is-active" : ""}`} /><strong>{rule.name}</strong><small>{codeLabel(rule.schedule)} · {rule.event_count} ειδοποιήσεις · {rule.unread_count} αδιάβαστες</small></div>
+              <div className="rule-channels">{rule.delivery_channels.map((channel) => <span key={channel}>{channel === "EMAIL" ? <Mail size={13} /> : channel === "WEBHOOK" ? <Webhook size={13} /> : <Bell size={13} />}{codeLabel(channel)}</span>)}</div>
               <div className="row-actions"><button className="icon-button" type="button" onClick={() => editRule(rule)} aria-label="Επεξεργασία κανόνα"><Pencil size={15} /></button><button className="icon-button" type="button" onClick={() => void toggleRule(rule)} aria-label={rule.is_active ? "Παύση κανόνα" : "Ενεργοποίηση κανόνα"}>{rule.is_active ? <Pause size={15} /> : <Play size={15} />}</button><button className="icon-button" type="button" onClick={() => void archiveRule(rule)} aria-label="Αρχειοθέτηση κανόνα"><Trash2 size={15} /></button></div>
             </article>
           ))}
@@ -191,12 +192,12 @@ export function AlertsWorkspace({ profile }: { profile: BusinessScope }) {
       <PhraseMonitors profile={profile} />
 
       <section className="alert-inbox" aria-labelledby="alert-inbox-title">
-        <div className="panel-heading"><div><span className="eyebrow">Digest history</span><h2 id="alert-inbox-title">Inbox ειδοποιήσεων</h2></div><Badge>{events.filter((event) => !event.read_at).length} νέα</Badge></div>
+        <div className="panel-heading"><div><span className="eyebrow">Ιστορικό συνόψεων</span><h2 id="alert-inbox-title">Εισερχόμενες ειδοποιήσεις</h2></div><Badge>{events.filter((event) => !event.read_at).length} νέα</Badge></div>
         <div className="alert-event-list">
           {events.slice(0, 12).map((event) => (
             <button key={event.id} type="button" className={event.read_at ? "is-read" : ""} onClick={() => void markRead(event)}>
               <span className="event-status">{event.read_at ? <Check size={15} /> : <BellRing size={15} />}</span>
-              <span><strong>{event.rule_name}</strong><small>{event.event_type} · {new Intl.DateTimeFormat("el-GR", { dateStyle: "medium", timeStyle: "short" }).format(new Date(event.triggered_at))}</small></span>
+              <span><strong>{event.rule_name}</strong><small>{codeLabel(event.event_type)} · {new Intl.DateTimeFormat("el-GR", { dateStyle: "medium", timeStyle: "short" }).format(new Date(event.triggered_at))}</small></span>
             </button>
           ))}
           {!events.length ? <EmptyState title="Καμία ειδοποίηση ακόμη" detail="Τα νέα material changes θα εμφανίζονται εδώ χωρίς διπλότυπα." /> : null}
@@ -204,10 +205,10 @@ export function AlertsWorkspace({ profile }: { profile: BusinessScope }) {
       </section>
 
       <section className="alert-inbox alert-history" aria-labelledby="digest-history-title">
-        <div className="panel-heading"><div><span className="eyebrow">Delivery operations</span><h2 id="digest-history-title">Ιστορικό digests και webhooks</h2></div><Badge>{digests.length + deliveries.length} runs</Badge></div>
+        <div className="panel-heading"><div><span className="eyebrow">Αποστολές</span><h2 id="digest-history-title">Ιστορικό συνόψεων και webhooks</h2></div><Badge>{digests.length + deliveries.length} αποστολές</Badge></div>
         <div className="alert-history-grid">
-          <div className="compact-list">{digests.slice(0, 8).map((digest) => <div className="compact-row" key={digest.id}><BellRing size={15} /><span>{digest.schedule.replaceAll("_", " ")}<small>{digest.event_count} events · {new Intl.DateTimeFormat("el-GR", { dateStyle: "short", timeStyle: "short" }).format(new Date(digest.created_at))}</small></span><Badge tone={digest.status === "DELIVERED" ? "green" : "amber"}>{digest.status}</Badge></div>)}{!digests.length && <EmptyState title="Δεν έχει εκτελεστεί digest" />}</div>
-          <div className="compact-list">{deliveries.slice(0, 8).map((delivery) => <div className="compact-row" key={delivery.id}><Webhook size={15} /><span>{delivery.channel}<small>{delivery.attempt_count} attempt(s) · HTTP {delivery.response_status ?? "-"}</small></span><Badge tone={delivery.status === "DELIVERED" ? "green" : "amber"}>{delivery.status}</Badge></div>)}{!deliveries.length && <EmptyState title="Δεν υπάρχουν webhook deliveries" />}</div>
+          <div className="compact-list">{digests.slice(0, 8).map((digest) => <div className="compact-row" key={digest.id}><BellRing size={15} /><span>{codeLabel(digest.schedule)}<small>{digest.event_count} ειδοποιήσεις · {new Intl.DateTimeFormat("el-GR", { dateStyle: "short", timeStyle: "short" }).format(new Date(digest.created_at))}</small></span><Badge tone={digest.status === "DELIVERED" ? "green" : "amber"}>{codeLabel(digest.status)}</Badge></div>)}{!digests.length && <EmptyState title="Δεν έχει σταλεί σύνοψη" />}</div>
+          <div className="compact-list">{deliveries.slice(0, 8).map((delivery) => <div className="compact-row" key={delivery.id}><Webhook size={15} /><span>{codeLabel(delivery.channel)}<small>{delivery.attempt_count} προσπάθειες · HTTP {delivery.response_status ?? "-"}</small></span><Badge tone={delivery.status === "DELIVERED" ? "green" : "amber"}>{codeLabel(delivery.status)}</Badge></div>)}{!deliveries.length && <EmptyState title="Δεν υπάρχουν αποστολές webhook" />}</div>
         </div>
       </section>
     </div>

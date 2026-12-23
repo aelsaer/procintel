@@ -723,6 +723,9 @@ export interface ProcessDetailResponse {
   estimated_value: number | null;
   awarded_value: number | null;
   current_contract_value: number | null;
+  estimated_value_net?: number | string | null;
+  awarded_value_net?: number | string | null;
+  current_contract_value_net?: number | string | null;
   currency: string;
   buyer: ProcessBuyer;
   suppliers: ProcessSupplier[];

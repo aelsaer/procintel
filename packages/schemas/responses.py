@@ -119,6 +119,10 @@ class ProcessDetailResponse(BaseModel):
     estimated_value: Decimal | None = None
     awarded_value: Decimal | None = None
     current_contract_value: Decimal | None = None
+    # The three amounts above as stored, with VAT; these are the same acts before VAT.
+    estimated_value_net: Decimal | None = None
+    awarded_value_net: Decimal | None = None
+    current_contract_value_net: Decimal | None = None
     currency: str = "EUR"
     buyer: dict[str, Any]
     suppliers: list[dict[str, Any]] = []

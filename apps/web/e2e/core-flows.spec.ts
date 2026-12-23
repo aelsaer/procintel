@@ -66,10 +66,10 @@ test("sidebar, global search, and keyboard shortcut reach every primary workspac
   const destinations = [
     ["Εταιρικό προφίλ", "Δραστηριότητα και μόνιμη στόχευση"],
     ["Ευκαιρίες", "Διαγωνισμοί για την εταιρεία σας"],
-    ["Alerts", "Κανόνες και ειδοποιήσεις"],
+    ["Ειδοποιήσεις", "Κανόνες και ειδοποιήσεις"],
     ["Ανταγωνισμός", "Ανταγωνιστικό τοπίο"],
-    ["Frameworks", "Συμφωνίες-πλαίσιο"],
-    ["Analytics", "Ανάλυση αγοράς"],
+    ["Συμφωνίες-πλαίσιο", "Συμφωνίες-πλαίσιο"],
+    ["Αναλύσεις", "Ανάλυση αγοράς"],
     ["Αρχείο", "Αναζήτηση στο φορτωμένο αρχείο"],
   ] as const;
 
@@ -153,11 +153,11 @@ test("date and geography scope propagates across workspaces", async ({ page }) =
   await competitionRequest;
   await expect(page.locator(".competition-scope")).toContainText("2026-07-28 - 2026-07-29");
 
-  await openSidebarView(page, "Alerts");
+  await openSidebarView(page, "Ειδοποιήσεις");
   await expect(page.locator(".active-filter-strip")).toContainText("Ηράκλειο");
   await expect(page.locator(".active-filter-strip")).toContainText("2026-07-28 - 2026-07-29");
 
-  await openSidebarView(page, "Analytics");
+  await openSidebarView(page, "Αναλύσεις");
   const relationshipRequest = page.waitForRequest((request) => {
     if (!request.url().includes("/api/v1/intelligence/relationships")) return false;
     const params = new URL(request.url()).searchParams;
@@ -260,11 +260,11 @@ test("business profile classification persists meaningful targeting", async ({ p
     await expect(page.getByLabel("Ενεργό επιχειρηματικό scope")).toContainText("CPV 77312000");
     await expect(page.locator(".competition-scope")).toContainText("Τρέχον διάστημα");
 
-    await openSidebarView(page, "Alerts");
+    await openSidebarView(page, "Ειδοποιήσεις");
     await expect(page.locator(".active-filter-strip")).toContainText(`${persisted.cpv_prefixes.length} CPV`);
     await expect(page.locator(".active-filter-strip")).toContainText(persisted.keywords[0]);
 
-    await openSidebarView(page, "Analytics");
+    await openSidebarView(page, "Αναλύσεις");
     const relationshipRequest = page.waitForRequest((request) =>
       request.url().includes("/api/v1/intelligence/relationships"),
     );
@@ -399,7 +399,7 @@ test("alert rule supports create, edit, pause, and archive", async ({ page, requ
 
   try {
     await page.goto("/");
-    await openSidebarView(page, "Alerts");
+    await openSidebarView(page, "Ειδοποιήσεις");
     await page.getByLabel("Όνομα", { exact: true }).fill(name);
     await page.getByLabel("Συχνότητα").selectOption("WEEKLY_DIGEST");
     await page.getByLabel("Ώρα digest").fill("09:15");
@@ -481,7 +481,7 @@ test("competitor watch toggles and restores persisted state", async ({ page, req
 
 test("analytics controls produce evidence, filtered relationships, and refreshed sources", async ({ page }) => {
   await page.goto("/");
-  await openSidebarView(page, "Analytics");
+  await openSidebarView(page, "Αναλύσεις");
 
   await page.getByRole("button", { name: "Αγορά" }).click();
   await page.getByRole("button", { name: "Μεθοδολογία" }).click();
@@ -513,8 +513,8 @@ test("CSV export reaches a downloadable terminal state", async ({ page, request 
   const beforeIds = new Set(before.map((job) => job.id));
 
   await page.goto("/");
-  await openSidebarView(page, "Analytics");
-  await page.getByRole("button", { name: "Exports" }).click();
+  await openSidebarView(page, "Αναλύσεις");
+  await page.getByRole("button", { name: "Εξαγωγές" }).click();
   await page.getByRole("button", { name: "CSV", exact: true }).click();
 
   await expect.poll(async () => {
@@ -528,7 +528,7 @@ test("CSV export reaches a downloadable terminal state", async ({ page, request 
 test("entity review generation is available without forcing a merge", async ({ page }) => {
   await page.goto("/");
   await openSidebarView(page, "Αρχείο");
-  await page.getByRole("button", { name: "Entity review" }).click();
+  await page.getByRole("button", { name: "Διπλές εταιρείες" }).click();
   await expect(page.getByRole("heading", { name: "Entity resolution review" })).toBeVisible();
   const generated = page.waitForResponse((response) =>
     response.url().includes("/api/v1/entity-review/generate") && response.request().method() === "POST",

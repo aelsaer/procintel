@@ -126,6 +126,28 @@ export function KeyValue({ label, value }: { label: string; value: ReactNode }) 
   );
 }
 
+/** Record ids, timestamps and coverage counts: kept for whoever needs them, folded away by default. */
+export function DataDetails({ children }: { children: ReactNode }) {
+  return (
+    <details className="data-details">
+      <summary>Λεπτομέρειες δεδομένων</summary>
+      <div className="data-details-body">{children}</div>
+    </details>
+  );
+}
+
+const DETAIL_LABELS: Record<string, string> = {
+  freshness: "Τελευταία ενημέρωση",
+  lifecycle_confidence: "Βεβαιότητα για τη φάση",
+  open_data_quality_issues: "Ανοιχτά θέματα ποιότητας",
+  record_status: "Κατάσταση εγγραφής",
+  public_id: "Κωδικός εγγραφής",
+};
+
+export function detailLabel(key: string): string {
+  return DETAIL_LABELS[key] ?? key.replace(/_/g, " ");
+}
+
 export function LoadingState({ label = "Ανάγνωση δεδομένων" }: { label?: string }) {
   return (
     <div className="state-panel state-loading">

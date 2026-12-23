@@ -13,6 +13,7 @@ import {
 
 import { Badge, EmptyState, ErrorState, LoadingState, Section } from "@/components/procurement-ui";
 import { api, type DecisionMakerListResponse } from "@/lib/api";
+import { codeLabel } from "@/lib/labels";
 
 const roleLabels: Record<string, string> = {
   PROCUREMENT: "Προμήθειες",
@@ -49,7 +50,7 @@ export function BuyerStakeholders({ response, loading, error, onRefresh }: Props
   }
 
   return (
-    <Section title="Stakeholder intelligence" eyebrow="Official public records">
+    <Section title="Στελέχη του φορέα" eyebrow="Από επίσημα δημόσια αρχεία">
       {loading ? <LoadingState label="Φόρτωση στελεχών φορέα" /> : null}
       {error ? <ErrorState error={error} /> : null}
       {actionError ? <p className="form-error" role="alert">{actionError}</p> : null}
@@ -70,8 +71,8 @@ export function BuyerStakeholders({ response, loading, error, onRefresh }: Props
                   type="button"
                   onClick={() => void toggleWatch(person.id, person.watched)}
                   disabled={pendingId === person.id}
-                  title={person.watched ? "Αφαίρεση από watchlist" : "Παρακολούθηση στελέχους"}
-                  aria-label={person.watched ? `Αφαίρεση ${person.full_name} από watchlist` : `Παρακολούθηση ${person.full_name}`}
+                  title={person.watched ? "Αφαίρεση από την παρακολούθηση" : "Παρακολούθηση στελέχους"}
+                  aria-label={person.watched ? `Αφαίρεση ${person.full_name} από την παρακολούθηση` : `Παρακολούθηση ${person.full_name}`}
                 >
                   {person.watched ? <BellOff size={16} /> : <BellPlus size={16} />}
                 </button>
@@ -82,7 +83,7 @@ export function BuyerStakeholders({ response, loading, error, onRefresh }: Props
                 <Badge tone={person.is_current ? "green" : "neutral"}>
                   {person.is_current ? "Ενεργός" : "Ιστορικός"}
                 </Badge>
-                <Badge>{Math.round(person.confidence * 100)}% confidence</Badge>
+                <Badge>{Math.round(person.confidence * 100)}% βεβαιότητα</Badge>
               </div>
 
               {(person.email || person.phone) ? (
@@ -113,7 +114,7 @@ export function BuyerStakeholders({ response, loading, error, onRefresh }: Props
 
               <footer>
                 <ShieldCheck size={14} aria-hidden="true" />
-                <span>{person.source_system} · δημόσιο επίσημο αρχείο</span>
+                <span>{codeLabel(person.source_system)} · δημόσιο επίσημο αρχείο</span>
                 {person.source_url ? (
                   <a href={person.source_url} target="_blank" rel="noreferrer" title="Πηγή">
                     <ExternalLink size={13} />

@@ -41,7 +41,7 @@ export default function MarketsIndexPage() {
             <input id="market-cpv" inputMode="numeric" placeholder="π.χ. 9091" value={cpv} onChange={(e) => setCpv(e.target.value)} />
           </label>
           <label htmlFor="market-nuts">
-            Περιφέρεια (NUTS, προαιρετικά)
+            Περιφέρεια (προαιρετικά)
             <input id="market-nuts" placeholder="π.χ. EL43" value={nuts} onChange={(e) => setNuts(e.target.value)} />
           </label>
           <button className="button button-primary" type="submit"><Search size={15} /> Άνοιγμα</button>

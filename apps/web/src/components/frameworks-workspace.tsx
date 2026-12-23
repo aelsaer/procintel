@@ -102,7 +102,7 @@ export function FrameworksWorkspace({ profile }: { profile: BusinessScope }) {
         await marketQuery.query.refetch();
       }
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : "Η watchlist δεν ενημερώθηκε.");
+      setActionError(error instanceof Error ? error.message : "Η παρακολούθηση δεν ενημερώθηκε.");
     } finally {
       setPendingId(null);
     }
@@ -119,7 +119,7 @@ export function FrameworksWorkspace({ profile }: { profile: BusinessScope }) {
     <div className="view-stack framework-view">
       <div className="view-heading">
         <div>
-          <span className="eyebrow">Route to market</span>
+          <span className="eyebrow">Συμφωνίες-πλαίσιο</span>
           <h1>Συμφωνίες-πλαίσιο</h1>
         </div>
         <button className="icon-button" type="button" onClick={() => void refreshFrameworks()} title="Ανανέωση" aria-label="Ανανέωση συμφωνιών-πλαίσιο">
@@ -127,11 +127,11 @@ export function FrameworksWorkspace({ profile }: { profile: BusinessScope }) {
         </button>
       </div>
 
-      <section className="framework-summary" aria-label="Framework metrics">
+      <section className="framework-summary" aria-label="Μετρήσεις συμφωνιών-πλαίσιο">
         <MetricCard label="Συμφωνίες" value={response?.summary.framework_count ?? "—"} icon={Route} tone="blue" />
         <MetricCard label="Λήγουν σύντομα" value={response?.summary.reopening_count ?? "—"} icon={CalendarClock} tone="amber" />
-        <MetricCard label="Call-off spend" value={formatAmount(Number(response?.summary.realized_spend ?? 0))} icon={Network} tone="green" />
-        <MetricCard label="Listed suppliers" value={response?.summary.supplier_count ?? "—"} icon={UsersRound} />
+        <MetricCard label="Δαπάνη εκτελεστικών συμβάσεων" value={formatAmount(Number(response?.summary.realized_spend ?? 0))} icon={Network} tone="green" />
+        <MetricCard label="Ανάδοχοι στη συμφωνία" value={response?.summary.supplier_count ?? "—"} icon={UsersRound} />
       </section>
 
       <div className="framework-toolbar">
@@ -139,7 +139,7 @@ export function FrameworksWorkspace({ profile }: { profile: BusinessScope }) {
           {[30, 60, 90, 180, 365].map((days) => <option key={days} value={days}>{days} ημέρες</option>)}
         </select></label>
         <label><input type="checkbox" checked={emailAlerts} onChange={(event) => setEmailAlerts(event.target.checked)} /> Email για νέες παρακολουθήσεις</label>
-        <div className="segmented-control" aria-label="Scope συμφωνιών">
+        <div className="segmented-control" aria-label="Φίλτρα συμφωνιών">
           <button type="button" className={scopeMode === "profile" ? "is-active" : ""} onClick={() => setScopeMode("profile")}>Για το προφίλ</button>
           <button type="button" className={scopeMode === "market" ? "is-active" : ""} onClick={() => setScopeMode("market")}>Όλη η αγορά</button>
         </div>
@@ -148,23 +148,23 @@ export function FrameworksWorkspace({ profile }: { profile: BusinessScope }) {
             ["all", "Όλες"],
             ["active", "Ενεργές"],
             ["reopening", "Λήγουν"],
-            ["watched", "Watchlist"],
+            ["watched", "Παρακολουθώ"],
           ] as Array<[FrameworkMode, string]>).map(([value, label]) => (
             <button type="button" key={value} className={mode === value ? "is-active" : ""} onClick={() => setMode(value)}>
               {label}
             </button>
           ))}
         </div>
-        <p><strong>Ceiling:</strong> {formatAmount(Number(response?.summary.ceiling_value ?? 0))} · δεν προσμετράται ως δαπάνη</p>
+        <p><strong>Ανώτατο ποσό:</strong> {formatAmount(Number(response?.summary.ceiling_value ?? 0))} · δεν προσμετράται ως δαπάνη</p>
       </div>
 
       {actionError ? <p className="form-error" role="alert">{actionError}</p> : null}
-      {showingMarketFallback && response?.frameworks.length ? <p className="scope-fallback-note" role="status">Δεν βρέθηκε ακριβής συμφωνία για τα CPV/λεκτικά του προφίλ. Προβάλλονται οι συμφωνίες της επιλεγμένης περιόδου και περιοχής για διερεύνηση.</p> : null}
+      {showingMarketFallback && response?.frameworks.length ? <p className="scope-fallback-note" role="status">Δεν βρέθηκε συμφωνία για τους κωδικούς και τις λέξεις του προφίλ. Προβάλλονται οι συμφωνίες της επιλεγμένης περιόδου και περιοχής για διερεύνηση.</p> : null}
       {(query.query.isLoading || marketQuery.query.isLoading) && !response ? <LoadingState label="Ανάλυση συμφωνιών-πλαίσιο" /> : null}
       {scopeMode === "profile" && query.query.isError ? <ErrorState error={query.query.error} title="Δεν είναι διαθέσιμες οι συμφωνίες-πλαίσιο" /> : null}
       {(scopeMode === "market" || showingMarketFallback) && marketQuery.query.isError ? <ErrorState error={marketQuery.query.error} title="Δεν είναι διαθέσιμες οι συμφωνίες-πλαίσιο" /> : null}
       {response && !frameworks.length ? (
-        <EmptyState title="Δεν βρέθηκαν συμφωνίες στο επιλεγμένο scope" detail="Άλλαξε περίοδο ή περιοχή. Η ισχύς της συμφωνίας πρέπει να τέμνει το κοινό χρονικό διάστημα." />
+        <EmptyState title="Δεν βρέθηκαν συμφωνίες με αυτά τα φίλτρα" detail="Άλλαξε περίοδο ή περιοχή. Η ισχύς της συμφωνίας πρέπει να τέμνει το κοινό χρονικό διάστημα." />
       ) : null}
 
       {frameworks.length ? (
@@ -173,7 +173,7 @@ export function FrameworksWorkspace({ profile }: { profile: BusinessScope }) {
             <article className="framework-row" key={item.act_id}>
               <div className="framework-score">
                 <strong>{Math.round(item.relevance_score)}</strong>
-                <small>fit</small>
+                <small>ταίριασμα</small>
               </div>
               <div className="framework-main">
                 <div className="badge-row">
@@ -186,12 +186,12 @@ export function FrameworksWorkspace({ profile }: { profile: BusinessScope }) {
                 <p><Building2 size={14} />{item.buyer_name ?? "Μη ταυτοποιημένος φορέας"}</p>
                 <div className="framework-economics">
                   <span><small>Πραγματική δαπάνη</small><strong>{formatAmount(Number(item.realized_spend))}</strong></span>
-                  <span><small>Ceiling</small><strong>{formatAmount(Number(item.ceiling_amount ?? 0))}</strong></span>
-                  <span><small>Call-offs</small><strong>{item.call_off_count}</strong></span>
+                  <span><small>Ανώτατο ποσό</small><strong>{formatAmount(Number(item.ceiling_amount ?? 0))}</strong></span>
+                  <span><small>Εκτελεστικές συμβάσεις</small><strong>{item.call_off_count}</strong></span>
                   <span><small>Λήξη</small><strong>{item.valid_until ?? "—"}</strong></span>
                 </div>
                 <div className="framework-suppliers">
-                  <small>Listed suppliers</small>
+                  <small>Ανάδοχοι στη συμφωνία</small>
                   <div>
                     {item.suppliers.slice(0, 6).map((supplier) => (
                       <Link href={`/companies/${supplier.entity_id}`} key={`${supplier.entity_id}-${supplier.lot_identifier ?? ""}`}>
@@ -209,8 +209,8 @@ export function FrameworksWorkspace({ profile }: { profile: BusinessScope }) {
                   type="button"
                   onClick={() => void toggleWatch(item)}
                   disabled={pendingId === item.act_id}
-                  title={item.watched ? "Αφαίρεση από watchlist" : "Ειδοποίηση πριν τη λήξη"}
-                  aria-label={item.watched ? `Αφαίρεση ${item.title} από watchlist` : `Παρακολούθηση ${item.title}`}
+                  title={item.watched ? "Αφαίρεση από την παρακολούθηση" : "Ειδοποίηση πριν τη λήξη"}
+                  aria-label={item.watched ? `Αφαίρεση ${item.title} από την παρακολούθηση` : `Παρακολούθηση ${item.title}`}
                 >
                   {item.watched ? <BellOff size={16} /> : <BellPlus size={16} />}
                 </button>

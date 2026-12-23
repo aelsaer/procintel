@@ -97,6 +97,7 @@ import {
   workspaceFilterQuery,
   type BusinessScope,
 } from "@/lib/business-scope";
+import { codeLabel } from "@/lib/labels";
 
 const InteractiveGreeceMap = dynamic(
   () => import("@/components/greece-nuts-map").then((module) => module.GreeceNutsMap),
@@ -277,6 +278,12 @@ function actTypeLabel(actType: string): string {
   return labels[actType] ?? actType;
 }
 
+function shortDate(value: string | null | undefined): string {
+  if (!value) return "—";
+  const [year, month, day] = value.slice(0, 10).split("-");
+  return day && month && year ? `${day}/${month}/${year}` : value;
+}
+
 function formatDate(value: string | null | undefined): string {
   if (!value) return "χωρίς ημερομηνία";
   return new Intl.DateTimeFormat("el-GR", { dateStyle: "medium" }).format(new Date(value));
@@ -405,10 +412,10 @@ function WorkspaceScopeBar({
   }
 
   return (
-    <section className="workspace-scope-bar" aria-label="Ενεργό επιχειρηματικό scope">
+    <section className="workspace-scope-bar" aria-label="Ενεργά φίλτρα">
       <div className="workspace-scope-title">
         <Target size={15} aria-hidden="true" />
-        <span><strong>Ενεργό προφίλ</strong><small>κοινό σε όλα τα panels</small></span>
+        <span><strong>Ενεργό προφίλ</strong><small>ισχύει σε όλες τις σελίδες</small></span>
       </div>
       <div className="workspace-scope-chips">
         {cpvPrefixes.slice(0, 4).map((prefix) => <span key={prefix}>CPV {prefix}</span>)}
@@ -420,7 +427,7 @@ function WorkspaceScopeBar({
         <label>
           <span>Περιοχή</span>
           <select
-            aria-label="Κοινή περιοχή workspace"
+            aria-label="Περιοχή, για όλες τις σελίδες"
             value={resolveRegionCode(draft.nutsCode)}
             onChange={(event) => setDraft({ ...draft, nutsCode: event.target.value, municipality: "" })}
           >
@@ -431,7 +438,7 @@ function WorkspaceScopeBar({
         <label>
           <span>Δήμος / νομός</span>
           <input
-            aria-label="Κοινός δήμος ή νομός workspace"
+            aria-label="Δήμος ή νομός, για όλες τις σελίδες"
             value={draft.municipality}
             onChange={(event) => setDraft({ ...draft, municipality: event.target.value })}
             placeholder="Προαιρετικά"
@@ -489,7 +496,7 @@ function suggestionsFromProfile(saved: BusinessProfileResponse): ProfileSuggesti
       label: `CPV ${cpvPrefix}`,
       cpvPrefix,
       keyword: saved.keywords[0] ?? "",
-      evidence: "Αποθηκευμένη στόχευση business profile",
+      evidence: "Αποθηκευμένη στόχευση του εταιρικού προφίλ",
       confidence: 1,
     });
   }
@@ -590,10 +597,10 @@ function Sidebar({
   const items: Array<{ id: WorkspaceView; label: string; icon: typeof Home }> = [
     { id: "opportunities", label: "Ευκαιρίες", icon: BellRing },
     { id: "competitors", label: "Ανταγωνισμός", icon: UsersRound },
-    { id: "analytics", label: "Analytics", icon: BarChart3 },
+    { id: "analytics", label: "Αναλύσεις", icon: BarChart3 },
     { id: "archive", label: "Αρχείο", icon: FileSearch },
-    { id: "alerts", label: "Alerts", icon: Bell },
-    { id: "frameworks", label: "Frameworks", icon: Route },
+    { id: "alerts", label: "Ειδοποιήσεις", icon: Bell },
+    { id: "frameworks", label: "Συμφωνίες-πλαίσιο", icon: Route },
     { id: "home", label: "Εταιρικό προφίλ", icon: Building2 },
   ];
 
@@ -605,7 +612,7 @@ function Sidebar({
         </span>
         <span>
           Procintel
-          <small>Market intelligence</small>
+          <small>Δημόσιες συμβάσεις</small>
         </span>
       </div>
       <nav className="sidebar-nav">
@@ -617,13 +624,13 @@ function Sidebar({
         ))}
         <Link href="/markets" className="sidebar-link">
           <Trophy size={18} aria-hidden="true" />
-          <span>Αγορές CPV</span>
+          <span>Αγορές ανά αντικείμενο</span>
         </Link>
       </nav>
       <div className="sidebar-status">
         <Activity size={16} aria-hidden="true" />
-        <span>{healthStatus === "online" ? "API online" : healthStatus === "checking" ? "API check" : "API offline"}</span>
-        <button type="button" onClick={onRefreshHealth} aria-label="Ανανέωση API">
+        <span>{healthStatus === "online" ? "Σύνδεση ενεργή" : healthStatus === "checking" ? "Έλεγχος σύνδεσης…" : "Χωρίς σύνδεση"}</span>
+        <button type="button" onClick={onRefreshHealth} aria-label="Έλεγχος σύνδεσης">
           <RefreshCw size={14} aria-hidden="true" />
         </button>
       </div>
@@ -735,12 +742,12 @@ function ProfileHome({
         <div>
           <span className="eyebrow">Εταιρικό προφίλ</span>
           <h1>Δραστηριότητα και μόνιμη στόχευση</h1>
-          <p>Το προφίλ είναι κοινό για Radar, Ανταγωνισμό, Alerts και Analytics. Οι αλλαγές εφαρμόζονται μόνο μετά από ρητή επιβεβαίωση.</p>
+          <p>Το προφίλ ισχύει για Ευκαιρίες, Ανταγωνισμό, Ειδοποιήσεις και Αναλύσεις. Οι αλλαγές εφαρμόζονται μόνο μετά από ρητή επιβεβαίωση.</p>
         </div>
-        <div className="radar-state" aria-label="Κατάσταση ενεργού radar">
+        <div className="radar-state" aria-label="Κατάσταση αναζήτησης ευκαιριών">
           <span className="live-dot" aria-hidden="true" />
           <div>
-            <strong>Radar ενεργό</strong>
+            <strong>Αναζήτηση ενεργή</strong>
             <small>
               {activeKeywords(appliedProfile)[0] || "Όλες οι κατηγορίες"}
               {" · "}
@@ -752,7 +759,7 @@ function ProfileHome({
 
       <div className="profile-governance-note">
         <AlertTriangle size={17} aria-hidden="true" />
-        <span><strong>Κεντρική ρύθμιση workspace</strong><small>Επίλεξε όλα τα αντικείμενα που καλύπτει σταθερά η επιχείρηση. Τα προσωρινά λεκτικά αναζήτησης μπαίνουν στο Radar και δεν αλλάζουν το εταιρικό προφίλ.</small></span>
+        <span><strong>Κεντρική ρύθμιση</strong><small>Επίλεξε όλα τα αντικείμενα που καλύπτει σταθερά η επιχείρηση. Οι προσωρινές λέξεις αναζήτησης μπαίνουν στις Ευκαιρίες και δεν αλλάζουν το εταιρικό προφίλ.</small></span>
         <Badge tone={dirty ? "amber" : "green"}>{dirty ? "Μη αποθηκευμένες αλλαγές" : "Αποθηκευμένο"}</Badge>
       </div>
 
@@ -828,15 +835,15 @@ function ProfileHome({
           </div>
         </div>
 
-        <aside className="radar-target" aria-label="Στόχευση radar">
+        <aside className="radar-target" aria-label="Στόχευση">
           <div className="target-heading">
             <span>Στόχευση</span>
-            <Badge tone="green">live preview</Badge>
+            <Badge tone="green">προεπισκόπηση</Badge>
           </div>
           <label className="target-field">
             <span>Αντικείμενα / λέξεις-κλειδιά, χωρισμένα με κόμμα</span>
             <input
-              aria-label="Keyword"
+              aria-label="Λέξη-κλειδί"
               value={profile.keyword}
               onChange={(event) => {
                 const keywords = Array.from(new Set(
@@ -884,7 +891,7 @@ function ProfileHome({
           )}
           <button className="button button-primary radar-apply" type="button" onClick={onApply} disabled={updating || classifying || !dirty}>
             <Target size={17} aria-hidden="true" />
-            {updatePhase === "saving" ? "Αποθήκευση προφίλ…" : updatePhase === "scoring" ? "Ενημέρωση radar…" : dirty ? "Έλεγχος και εφαρμογή" : "Το προφίλ είναι ενημερωμένο"}
+            {updatePhase === "saving" ? "Αποθήκευση προφίλ…" : updatePhase === "scoring" ? "Ενημέρωση ευκαιριών…" : dirty ? "Έλεγχος και εφαρμογή" : "Το προφίλ είναι ενημερωμένο"}
             <ChevronRight size={17} aria-hidden="true" />
           </button>
           {feedback && <small className={`profile-feedback is-${updatePhase}`} role={updatePhase === "error" ? "alert" : "status"}>{feedback}</small>}
@@ -963,7 +970,7 @@ function ProfileHome({
                 ...profile,
                 excludedKeywords: event.target.value.split(",").map((value) => value.trim()).filter(Boolean),
               })}
-              placeholder="π.χ. hardware, εκτυπωτές"
+              placeholder="π.χ. υλικό, εκτυπωτές"
             />
           </label>
           <label className="field-control">
@@ -1012,7 +1019,7 @@ function GreeceMap({
       <div className="geo-map-column">
         <div className="geo-heading">
           <div>
-            <span className="eyebrow">Geographic intelligence</span>
+            <span className="eyebrow">Γεωγραφική εικόνα</span>
             <h2 id="geo-intelligence-title">Περιφέρειες και τόποι εκτέλεσης</h2>
           </div>
           {expandedArchive ? <Badge tone="amber">συνολική φορτωμένη βάση</Badge> : null}
@@ -1102,7 +1109,7 @@ function RegionActivityPanel({
               <FileSearch size={15} aria-hidden="true" />
               <span>
                 <strong>{row.title ?? "Χωρίς τίτλο"}</strong>
-                <small>{row.buyer_name ?? "Άγνωστος φορέας"} · {row.act_type} · {row.cpv_codes[0] ?? "χωρίς CPV"}</small>
+                <small>{row.buyer_name ?? "Άγνωστος φορέας"} · {codeLabel(row.act_type)} · {row.cpv_codes[0] ?? "χωρίς CPV"}</small>
               </span>
               <span className="region-activity-amount">
                 <strong>{compactCurrency(row.amount_gross)}</strong>
@@ -1117,8 +1124,8 @@ function RegionActivityPanel({
 }
 
 function SupplierLeaderboard({ suppliers, loading }: { suppliers: TopSupplierResponse[]; loading: boolean }) {
-  if (loading) return <LoadingState label="Ανάγνωση supplier analytics" />;
-  if (!suppliers.length) return <EmptyState title="Δεν υπάρχουν καταγεγραμμένοι ανάδοχοι" detail="Τα στοιχεία θα εμφανιστούν όταν φορτωθούν συμβάσεις στο market." />;
+  if (loading) return <LoadingState label="Φόρτωση αναδόχων" />;
+  if (!suppliers.length) return <EmptyState title="Δεν υπάρχουν καταγεγραμμένοι ανάδοχοι" detail="Τα στοιχεία θα εμφανιστούν όταν φορτωθούν συμβάσεις της αγοράς." />;
 
   const maxValue = Math.max(...suppliers.map((supplier) => toNumber(supplier.recorded_value) ?? 0), 1);
 
@@ -1146,8 +1153,8 @@ function SupplierLeaderboard({ suppliers, loading }: { suppliers: TopSupplierRes
 }
 
 function BuyerLeaderboard({ buyers, loading }: { buyers: TopBuyerResponse[]; loading: boolean }) {
-  if (loading) return <LoadingState label="Ανάγνωση buyer analytics" />;
-  if (!buyers.length) return <EmptyState title="Δεν υπάρχουν καταγεγραμμένοι φορείς" detail="Τα στοιχεία θα εμφανιστούν όταν φορτωθούν συμβάσεις στο market." />;
+  if (loading) return <LoadingState label="Φόρτωση φορέων" />;
+  if (!buyers.length) return <EmptyState title="Δεν υπάρχουν καταγεγραμμένοι φορείς" detail="Τα στοιχεία θα εμφανιστούν όταν φορτωθούν συμβάσεις της αγοράς." />;
 
   const maxValue = Math.max(...buyers.map((buyer) => toNumber(buyer.recorded_value) ?? 0), 1);
 
@@ -1343,7 +1350,7 @@ function confidenceTone(confidence: string): "green" | "amber" | "neutral" {
 
 function RiskIndicatorsPanel({ indicators, loading }: { indicators: RiskIndicatorResponse[]; loading: boolean }) {
   if (loading) return <LoadingState label="Υπολογισμός δεικτών ρίσκου" />;
-  if (!indicators.length) return <EmptyState title="Δεν εντοπίστηκαν ασυνήθιστα μοτίβα" detail="Κανένας δείκτης δεν ξεπέρασε το ελάχιστο δείγμα ή το benchmark του." />;
+  if (!indicators.length) return <EmptyState title="Δεν εντοπίστηκαν ασυνήθιστα μοτίβα" detail="Κανένας δείκτης δεν ξεπέρασε το ελάχιστο δείγμα ή το όριο σύγκρισής του." />;
 
   return (
     <div className="compact-list risk-indicator-list">
@@ -1369,12 +1376,12 @@ function MarketOperations({ data }: { data: MarketDashboardResponse | null }) {
   return (
     <section className="market-operations" aria-labelledby="market-operations-title">
       <div className="section-heading compact-heading">
-        <div><span className="eyebrow">Operational intelligence</span><h2 id="market-operations-title">Κύκλος και μεταβολές</h2></div>
+        <div><span className="eyebrow">Λειτουργία της αγοράς</span><h2 id="market-operations-title">Κύκλος και μεταβολές</h2></div>
       </div>
       <div className="analytics-metrics analytics-metrics-secondary">
         <MetricCard label="Τροποποιημένες" value={`${modificationRate.toFixed(1)}%`} detail={`${formatNumber(data.modifications.modified_contracts)} συμβάσεις`} icon={RefreshCw} tone="amber" />
-        <MetricCard label="Payment coverage" value={`${paymentRatio.toFixed(1)}%`} detail={`${formatNumber(data.payment_execution.unknown_coverage)} χωρίς κάλυψη`} icon={ReceiptText} tone="green" />
-        <MetricCard label="Notice → award" value={`${formatNumber(data.cycle_time.notice_to_award_days)} ημέρες`} detail={`${formatNumber(data.cycle_time.processes_observed)} διαδικασίες`} icon={Clock3} tone="blue" />
+        <MetricCard label="Κάλυψη πληρωμών" value={`${paymentRatio.toFixed(1)}%`} detail={`${formatNumber(data.payment_execution.unknown_coverage)} χωρίς κάλυψη`} icon={ReceiptText} tone="green" />
+        <MetricCard label="Από προκήρυξη σε ανάθεση" value={`${formatNumber(data.cycle_time.notice_to_award_days)} ημέρες`} detail={`${formatNumber(data.cycle_time.processes_observed)} διαδικασίες`} icon={Clock3} tone="blue" />
       </div>
       <div className="market-operation-tables">
         <div>
@@ -1385,11 +1392,11 @@ function MarketOperations({ data }: { data: MarketDashboardResponse | null }) {
           </div>
         </div>
         <div>
-          <h3>Χρηματοδότηση και incumbency</h3>
+          <h3>Χρηματοδότηση και τρέχοντες ανάδοχοι</h3>
           <div className="compact-list">
             <div className="compact-row"><Database size={15} /><span>Χρηματοδοτούμενα έργα</span><strong>{formatNumber(data.signals.funding_projects)}</strong></div>
-            <div className="compact-row"><Euro size={15} /><span>Καταγεγραμμένο budget</span><strong>{compactCurrency(data.signals.funding_budget)}</strong></div>
-            <div className="compact-row"><Target size={15} /><span>Incumbent signals</span><strong>{formatNumber(data.signals.incumbents)}</strong></div>
+            <div className="compact-row"><Euro size={15} /><span>Καταγεγραμμένος προϋπολογισμός</span><strong>{compactCurrency(data.signals.funding_budget)}</strong></div>
+            <div className="compact-row"><Target size={15} /><span>Ενδείξεις τρέχοντος αναδόχου</span><strong>{formatNumber(data.signals.incumbents)}</strong></div>
           </div>
         </div>
       </div>
@@ -1424,10 +1431,10 @@ function AnalyticsCopilot({
     <section className="copilot-panel" aria-labelledby="copilot-title">
       <div className="copilot-heading">
         <div>
-          <span className="eyebrow">Analytics Copilot</span>
+          <span className="eyebrow">Βοηθός</span>
           <h2 id="copilot-title">Ρώτα τα δεδομένα</h2>
         </div>
-        <Badge tone="amber">data copilot</Badge>
+        <Badge tone="amber">με βάση τα δεδομένα</Badge>
       </div>
       <div className="chat-log" ref={logRef} aria-live="polite">
         {messages.map((message) => (
@@ -1459,7 +1466,7 @@ function AnalyticsCopilot({
       </div>
       <form className="chat-form" onSubmit={onSubmit}>
         <label className="sr-only" htmlFor="analytics-question">
-          Ερώτηση analytics
+          Ερώτηση
         </label>
         <input
           id="analytics-question"
@@ -1780,7 +1787,7 @@ export default function IntelligencePage() {
   const latestProcurementDate = dataFreshness.query.isSuccess
     ? dataFreshness.result.data.latest_procurement_date
     : null;
-  const tenantName = meQuery.query.isSuccess ? meQuery.result.data.tenant_name : "Procintel workspace";
+  const tenantName = meQuery.query.isSuccess ? meQuery.result.data.tenant_name : "Χώρος εργασίας";
   const scopedDashboard = marketDashboard.query.isSuccess ? marketDashboard.result.data : null;
   const dashboard = scopedDashboard;
   const mapLocations = assistantLocations.length ? assistantLocations : geocodedLocations;
@@ -2067,7 +2074,7 @@ export default function IntelligencePage() {
         });
       }
     } catch {
-      setChatMessages((current) => [...current, { id: Date.now() + 1, role: "system", text: "Δεν μπόρεσα να εκτελέσω την ανάλυση. Τα υπάρχοντα market panels παραμένουν διαθέσιμα." }]);
+      setChatMessages((current) => [...current, { id: Date.now() + 1, role: "system", text: "Δεν μπόρεσα να εκτελέσω την ανάλυση. Οι υπόλοιπες ενότητες της αγοράς παραμένουν διαθέσιμες." }]);
     } finally {
       setAssistantBusy(false);
     }
@@ -2121,9 +2128,9 @@ export default function IntelligencePage() {
 
       <main id="workspace-content" className="workspace-content">
         <header className="workspace-topbar">
-          <Link className="workspace-account" href="/settings" title="Ρυθμίσεις workspace">
+          <Link className="workspace-account" href="/settings" title="Ρυθμίσεις χώρου εργασίας">
             <span className="account-mark" aria-hidden="true">DI</span>
-            <div><strong>{tenantName}</strong><small>{meQuery.query.isSuccess ? `${meQuery.result.data.plan} · ${meQuery.result.data.role}` : "Public sector workspace"}</small></div>
+            <div><strong>{tenantName}</strong><small>{meQuery.query.isSuccess ? `${codeLabel(meQuery.result.data.plan)} · ${codeLabel(meQuery.result.data.role)}` : "Χώρος εργασίας"}</small></div>
           </Link>
           <button className="global-lookup" type="button" onClick={openArchiveLookup}>
             <Search size={16} aria-hidden="true" />
@@ -2186,11 +2193,11 @@ export default function IntelligencePage() {
               <header>
                 <span className="editor-icon" aria-hidden="true"><Target size={18} /></span>
                 <div>
-                  <span className="eyebrow">Εφαρμογή σε όλο το workspace</span>
+                  <span className="eyebrow">Εφαρμογή σε όλες τις σελίδες</span>
                   <h2 id="profile-confirmation-title">Επιβεβαίωση εταιρικού προφίλ</h2>
                 </div>
               </header>
-              <p>Η αλλαγή θα επαναϋπολογίσει Ευκαιρίες, Ανταγωνισμό, Alerts και Analytics. Τα αποθηκευμένα pipeline items δεν διαγράφονται.</p>
+              <p>Η αλλαγή θα ξαναϋπολογίσει Ευκαιρίες, Ανταγωνισμό, Ειδοποιήσεις και Αναλύσεις. Όσα παρακολουθείτε δεν διαγράφονται.</p>
               <div className="profile-confirmation-scope">
                 <div><span>CPV</span><strong>{activeCpvPrefixes(profileDraft).join(", ") || "Χωρίς περιορισμό"}</strong></div>
                 <div><span>Αντικείμενα</span><strong>{activeKeywords(profileDraft).join(", ") || "Χωρίς περιορισμό"}</strong></div>
@@ -2233,7 +2240,7 @@ export default function IntelligencePage() {
                   <input
                     value={opportunitySearchInput}
                     onChange={(event) => setOpportunitySearchInput(event.target.value)}
-                    placeholder="Λεκτικό στον τίτλο, π.χ. catering, οδοποιία, κυβερνοασφάλεια"
+                    placeholder="Λεκτικό στον τίτλο, π.χ. τροφοδοσία, οδοποιία, κυβερνοασφάλεια"
                     aria-label="Λεκτική αναζήτηση ευκαιριών"
                   />
                   {opportunitySearchInput && (
@@ -2251,7 +2258,7 @@ export default function IntelligencePage() {
             {opportunityMode === "radar" && opportunityResults.query.isError && profileUpdatePhase !== "scoring" && <ErrorState error={opportunityResults.query.error} title="Δεν είναι διαθέσιμες οι ευκαιρίες" />}
             {opportunityMode === "radar" && (opportunityResults.query.isLoading || profileUpdatePhase === "saving" || profileUpdatePhase === "scoring") && <LoadingState label="Επαναϋπολογισμός ευκαιριών για το ενεργό προφίλ" />}
             {opportunityMode === "radar" && opportunityResults.query.isSuccess && !["saving", "scoring"].includes(profileUpdatePhase) && !opportunities.length && (
-              <EmptyState title="Δεν υπάρχουν ακόμα ευκαιρίες για το προφίλ" detail={<IconLabel icon={Database}>Άλλαξε CPV/περιοχή ή επέκτεινε το διαθέσιμο dataset μήνα.</IconLabel>} />
+              <EmptyState title="Δεν υπάρχουν ακόμα ευκαιρίες για το προφίλ" detail={<IconLabel icon={Database}>Αλλάξτε κωδικό CPV ή περιοχή στο προφίλ.</IconLabel>} />
             )}
             {opportunityMode === "radar" && !["saving", "scoring"].includes(profileUpdatePhase) && opportunities.length > 0 && (
               <OpportunityTable
@@ -2298,9 +2305,9 @@ export default function IntelligencePage() {
                 ))}
               </div>
             )}
-            {opportunityMode === "pipeline" && pipelineResults.query.isLoading && <LoadingState label="Φόρτωση εμπορικού pipeline" />}
-            {opportunityMode === "pipeline" && pipelineResults.query.isSuccess && !pipeline.length && <EmptyState title="Το pipeline είναι κενό" detail="Αποθήκευσε μια ευκαιρία από το Radar για να ξεκινήσεις qualification." />}
-            {opportunityMode === "pipeline" && pipeline.length > 0 && <div className="pipeline-table" role="table" aria-label="Opportunity pipeline"><div className="pipeline-table-head" role="row"><span>Ευκαιρία</span><span>Stage</span><span>Priority</span><span>Score</span></div>{pipeline.map((item) => <div className="pipeline-table-row" role="row" key={item.id}><Link href={`/processes/${item.process_id}`}><strong>{item.process_title ?? item.process_id}</strong><small>{item.next_action ?? "Χωρίς επόμενο βήμα"}</small></Link><select value={item.stage} onChange={(event) => void changePipelineStage(item, event.target.value)} aria-label={`Stage για ${item.process_title}`}><option value="WATCHING">Watching</option><option value="QUALIFYING">Qualifying</option><option value="BID_NO_BID">Bid / No bid</option><option value="BIDDING">Bidding</option><option value="WON">Won</option><option value="LOST">Lost</option><option value="DROPPED">Dropped</option></select><Badge tone={item.priority === "HIGH" || item.priority === "URGENT" ? "amber" : "neutral"}>{item.priority}</Badge><strong>{item.opportunity_score ? Math.round(Number(item.opportunity_score)) : "-"}</strong></div>)}</div>}
+            {opportunityMode === "pipeline" && pipelineResults.query.isLoading && <LoadingState label="Φόρτωση όσων παρακολουθείτε" />}
+            {opportunityMode === "pipeline" && pipelineResults.query.isSuccess && !pipeline.length && <EmptyState title="Δεν παρακολουθείτε ακόμη κανέναν διαγωνισμό" detail="Πατήστε το σελιδοδείκτη σε έναν διαγωνισμό της λίστας για να τον παρακολουθείτε εδώ." />}
+            {opportunityMode === "pipeline" && pipeline.length > 0 && <div className="pipeline-table" role="table" aria-label="Διαγωνισμοί που παρακολουθείτε"><div className="pipeline-table-head" role="row"><span>Διαγωνισμός</span><span>Στάδιο</span><span>Προτεραιότητα</span><span>Ταίριασμα</span></div>{pipeline.map((item) => <div className="pipeline-table-row" role="row" key={item.id}><Link href={`/processes/${item.process_id}`}><strong>{item.process_title ?? item.process_id}</strong><small>{item.next_action ?? "Χωρίς επόμενο βήμα"}</small></Link><select value={item.stage} onChange={(event) => void changePipelineStage(item, event.target.value)} aria-label={`Στάδιο για ${item.process_title}`}><option value="WATCHING">Παρακολούθηση</option><option value="QUALIFYING">Αξιολόγηση</option><option value="BID_NO_BID">Απόφαση συμμετοχής</option><option value="BIDDING">Προετοιμασία προσφοράς</option><option value="WON">Κερδήθηκε</option><option value="LOST">Χάθηκε</option><option value="DROPPED">Εγκαταλείφθηκε</option></select><Badge tone={item.priority === "HIGH" || item.priority === "URGENT" ? "amber" : "neutral"}>{codeLabel(item.priority)}</Badge><strong>{item.opportunity_score ? Math.round(Number(item.opportunity_score)) : "-"}</strong></div>)}</div>}
           </div>
         )}
 
@@ -2313,7 +2320,7 @@ export default function IntelligencePage() {
             historicalQuery={historicalCompetitionQuery}
             globalQuery={{ limit: 30 }}
             referenceAfm={appliedProfile.companyAfm}
-            scopeLabel={`${activeCpvPrefixes(appliedProfile).length || "Όλα"} CPV · ${activeKeywords(appliedProfile).join(", ") || "όλα τα αντικείμενα"} · ${regionName(appliedProfile.nutsCode)} · ${appliedProfile.dateFrom} - ${appliedProfile.dateTo}`}
+            scopeLabel={`${activeCpvPrefixes(appliedProfile).length || "Όλα"} CPV · ${activeKeywords(appliedProfile).join(", ") || "όλα τα αντικείμενα"} · ${regionName(appliedProfile.nutsCode)} · ${shortDate(appliedProfile.dateFrom)} – ${shortDate(appliedProfile.dateTo)}`}
           />
         )}
 
@@ -2323,47 +2330,47 @@ export default function IntelligencePage() {
           <div className="view-stack analytics-view">
             <div className="view-heading">
               <div>
-                <span className="eyebrow">Analytics</span>
+                <span className="eyebrow">Αναλύσεις</span>
                 <h1>Ανάλυση αγοράς</h1>
               </div>
-              <div className="segmented-control analytics-segments" aria-label="Προβολή analytics">
+              <div className="segmented-control analytics-segments" aria-label="Προβολή αναλύσεων">
                 <button type="button" className={analyticsMode === "market" ? "is-active" : ""} onClick={() => setAnalyticsMode("market")}><BarChart3 size={14} />Αγορά</button>
                 <button type="button" className={analyticsMode === "geography" ? "is-active" : ""} onClick={() => setAnalyticsMode("geography")}><MapPinned size={14} />Χάρτης</button>
                 <button type="button" className={analyticsMode === "europe" ? "is-active" : ""} onClick={() => setAnalyticsMode("europe")}><Globe2 size={14} />Ευρώπη</button>
                 <button type="button" className={analyticsMode === "relationships" ? "is-active" : ""} onClick={() => setAnalyticsMode("relationships")}><UsersRound size={14} />Σχέσεις</button>
                 <button type="button" className={analyticsMode === "sources" ? "is-active" : ""} onClick={() => setAnalyticsMode("sources")}><Activity size={14} />Πηγές</button>
-                <button type="button" className={analyticsMode === "exports" ? "is-active" : ""} onClick={() => setAnalyticsMode("exports")}><Database size={14} />Exports</button>
+                <button type="button" className={analyticsMode === "exports" ? "is-active" : ""} onClick={() => setAnalyticsMode("exports")}><Database size={14} />Εξαγωγές</button>
               </div>
             </div>
             {analyticsMode === "market" && <>
-              <section className="analytics-metrics" aria-label="Market metrics">
+              <section className="analytics-metrics" aria-label="Μετρήσεις αγοράς">
                 <MetricCard label="Διαδικασίες" value={formatNumber(overview?.process_count)} detail={activeKeywords(appliedProfile).join(", ") || "όλα"} icon={Landmark} tone="blue" />
                 <MetricCard label="Ευκαιρίες" value={formatNumber(overview?.opportunity_count)} detail={`${formatNumber(overview?.notice_count)} δημοσιευμένες προκηρύξεις`} icon={BellRing} tone="green" />
                 <MetricCard label="Συμβάσεις" value={formatNumber(overview?.contract_count)} detail={formatCurrency(overview?.recorded_contract_value)} icon={Euro} tone="amber" />
                 <MetricCard label="Ακριβής γεωγραφία" value={formatNumber(overview?.acts_with_precise_geo)} detail={`${formatNumber(overview?.acts_with_geo)} με NUTS ή τόπο`} icon={MapPinned} tone="neutral" />
               </section>
-              <section className="market-method-strip" aria-label="Market concentration methodology">
-                <div><span>HHI συγκέντρωσης</span><strong>{dashboard?.concentration.maximum_hhi ? formatNumber(dashboard.concentration.maximum_hhi) : "χωρίς επαρκές δείγμα"}</strong></div>
+              <section className="market-method-strip" aria-label="Συγκέντρωση της αγοράς">
+                <div><span>Δείκτης συγκέντρωσης (HHI)</span><strong>{dashboard?.concentration.maximum_hhi ? formatNumber(dashboard.concentration.maximum_hhi) : "χωρίς επαρκές δείγμα"}</strong></div>
                 <div><span>Προμηθευτές</span><strong>{formatNumber(dashboard?.concentration.supplier_observations)}</strong></div>
                 <div><span>Διάμεση σύμβαση</span><strong>{formatCurrency(dashboard?.summary.median_contract_value)}</strong></div>
                 <div className="market-method-note">Υπολογισμός με καταγεγραμμένη καθαρή αξία. Ο δείκτης συγκέντρωσης δεν αποτελεί ένδειξη εύνοιας. <MetricMethodologyDrawer metric="hhi" /></div>
               </section>
               <div className="analytics-market-grid">
                 <section className="analytics-card supplier-intelligence" aria-labelledby="supplier-title">
-                  <div className="section-heading compact-heading"><div><span className="eyebrow">Supplier intelligence</span><h2 id="supplier-title">ΑΦΜ με τη μεγαλύτερη καταγεγραμμένη αξία</h2></div><Badge tone={selectedSuppliers.length ? "blue" : "amber"}>{supplierScope}</Badge></div>
-                  {suppliersError && <ErrorState error={topSuppliers.query.error} title="Δεν είναι διαθέσιμα τα supplier analytics" />}
+                  <div className="section-heading compact-heading"><div><span className="eyebrow">Ανάδοχοι</span><h2 id="supplier-title">ΑΦΜ με τη μεγαλύτερη καταγεγραμμένη αξία</h2></div><Badge tone={selectedSuppliers.length ? "blue" : "amber"}>{supplierScope}</Badge></div>
+                  {suppliersError && <ErrorState error={topSuppliers.query.error} title="Δεν φορτώθηκαν οι ανάδοχοι" />}
                   {!suppliersError && <SupplierLeaderboard suppliers={suppliers} loading={suppliersLoading} />}
                 </section>
                 <MarketOperations data={dashboard} />
               </div>
               <div className="analytics-market-grid-secondary">
                 <section className="analytics-card buyer-intelligence" aria-labelledby="buyer-title">
-                  <div className="section-heading compact-heading"><div><span className="eyebrow">Buyer intelligence</span><h2 id="buyer-title">Φορείς με τη μεγαλύτερη καταγεγραμμένη αξία</h2></div></div>
-                  {buyersError && <ErrorState error={topBuyers.query.error} title="Δεν είναι διαθέσιμα τα buyer analytics" />}
+                  <div className="section-heading compact-heading"><div><span className="eyebrow">Φορείς</span><h2 id="buyer-title">Φορείς με τη μεγαλύτερη καταγεγραμμένη αξία</h2></div></div>
+                  {buyersError && <ErrorState error={topBuyers.query.error} title="Δεν φορτώθηκαν οι φορείς" />}
                   {!buyersError && <BuyerLeaderboard buyers={buyers} loading={buyersLoading} />}
                 </section>
                 <section className="analytics-card risk-indicators" aria-labelledby="risk-title">
-                  <div className="section-heading compact-heading"><div><span className="eyebrow">Risk &amp; anomaly indicators</span><h2 id="risk-title">Ασυνήθιστα μοτίβα προς εξέταση</h2></div></div>
+                  <div className="section-heading compact-heading"><div><span className="eyebrow">Δείκτες κινδύνου</span><h2 id="risk-title">Ασυνήθιστα μοτίβα προς εξέταση</h2></div></div>
                   {riskIndicatorsError && <ErrorState error={riskIndicators.query.error} title="Δεν είναι διαθέσιμοι οι δείκτες ρίσκου" />}
                   {!riskIndicatorsError && <RiskIndicatorsPanel indicators={riskIndicatorList} loading={riskIndicatorsLoading} />}
                 </section>
@@ -2394,9 +2401,9 @@ export default function IntelligencePage() {
             <div className="view-heading">
               <div>
                 <span className="eyebrow">Αρχείο</span>
-                <h1>{archiveMode === "search" ? "Αναζήτηση στο φορτωμένο αρχείο" : "Έλεγχος canonical οντοτήτων"}</h1>
+                <h1>{archiveMode === "search" ? "Αναζήτηση στο φορτωμένο αρχείο" : "Έλεγχος διπλών εταιρειών"}</h1>
               </div>
-              <div className="view-heading-actions"><div className="segmented-control"><button type="button" className={archiveMode === "search" ? "is-active" : ""} onClick={() => setArchiveMode("search")}><Search size={14} />Αναζήτηση</button>{meQuery.result.data?.role && ["OWNER", "ADMIN"].includes(meQuery.result.data.role) && <button type="button" className={archiveMode === "review" ? "is-active" : ""} onClick={() => setArchiveMode("review")}><CheckCircle2 size={14} />Entity review</button>}</div>{archiveMode === "search" && <button className="button button-secondary" type="button" onClick={() => void saveArchiveSearch()} disabled={!archiveInput.trim()}><Bookmark size={15} />Αποθήκευση</button>}</div>
+              <div className="view-heading-actions"><div className="segmented-control"><button type="button" className={archiveMode === "search" ? "is-active" : ""} onClick={() => setArchiveMode("search")}><Search size={14} />Αναζήτηση</button>{meQuery.result.data?.role && ["OWNER", "ADMIN"].includes(meQuery.result.data.role) && <button type="button" className={archiveMode === "review" ? "is-active" : ""} onClick={() => setArchiveMode("review")}><CheckCircle2 size={14} />Διπλές εταιρείες</button>}</div>{archiveMode === "search" && <button className="button button-secondary" type="button" onClick={() => void saveArchiveSearch()} disabled={!archiveInput.trim()}><Bookmark size={15} />Αποθήκευση</button>}</div>
             </div>
             {archiveMode === "search" && <>
             <form className="command-search archive-search" onSubmit={onArchiveSubmit}>
@@ -2413,7 +2420,7 @@ export default function IntelligencePage() {
             {savedSearches.length > 0 && <div className="saved-search-strip" aria-label="Αποθηκευμένες αναζητήσεις">{savedSearches.slice(0, 8).map((saved) => <span key={saved.id}><button type="button" onClick={() => runArchiveSearch(String(saved.query.q ?? saved.name))}>{saved.name}</button><button type="button" aria-label={`Διαγραφή ${saved.name}`} onClick={() => void deleteArchiveSearch(saved.id)}>×</button></span>)}</div>}
             <div className="archive-grid">
               <section>
-                {health.query.isError && <ErrorState title="Το API δεν είναι διαθέσιμο" error={health.query.error} />}
+                {health.query.isError && <ErrorState title="Η υπηρεσία δεν απαντά" error={health.query.error} />}
                 {archiveResults.query.isError && <ErrorState error={archiveResults.query.error} title="Δεν είναι διαθέσιμη η αναζήτηση αρχείου" />}
                 {archiveResults.query.isLoading && <LoadingState label="Ανάγνωση τοπικού αρχείου" />}
                 {!archiveQuery && <EmptyState title="Δεν έχει γίνει αναζήτηση" detail={<IconLabel icon={Filter}>ΑΔΑΜ, ΑΔΑ, ΑΦΜ ή τίτλος</IconLabel>} />}

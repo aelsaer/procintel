@@ -116,15 +116,17 @@ export function GreeceNutsMap({
           zoomControl: false,
           zoomSnap: 0.25,
         });
-        L.control.zoom({ position: "topright" }).addTo(map);
+        L.control.zoom({ position: "topright", zoomInTitle: "Μεγέθυνση", zoomOutTitle: "Σμίκρυνση" }).addTo(map);
+        map.attributionControl.setPrefix('<a href="https://leafletjs.com" title="Βιβλιοθήκη χαρτών Leaflet">Leaflet</a>');
         L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-          attribution: "&copy; OpenStreetMap contributors | NUTS 2024: Eurostat GISCO | Places: <a href=\"https://www.geonames.org/\">GeoNames</a>",
+          attribution: "&copy; συντελεστές OpenStreetMap | Όρια: Eurostat GISCO | Τοπωνύμια: <a href=\"https://www.geonames.org/\">GeoNames</a>",
           maxZoom: 19,
         }).addTo(map);
         const layerControl = L.control.layers(undefined, undefined, {
           collapsed: true,
           position: "topright",
         }).addTo(map);
+        layerControl.getContainer()?.querySelector("a.leaflet-control-layers-toggle")?.setAttribute("title", "Επίπεδα χάρτη");
         try {
           const layerResponse = await fetch("/api/v1/analytics/reference-map-layers");
           if (layerResponse.ok) {
@@ -313,7 +315,7 @@ export function GreeceNutsMap({
         }}
       />
       {status === "loading" && <div className="map-loading">Φόρτωση γεωγραφικών ορίων…</div>}
-      {status === "error" && <div className="map-loading map-error">Δεν φορτώθηκαν τα όρια NUTS.</div>}
+      {status === "error" && <div className="map-loading map-error">Δεν φορτώθηκαν τα όρια των περιφερειών.</div>}
     </div>
   );
 }

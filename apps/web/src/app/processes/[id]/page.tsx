@@ -6,6 +6,8 @@ import Link from "next/link";
 import { CalendarClock, Download, ExternalLink, FileCheck2, Files, Landmark, MapPinned, Radar, ReceiptText, ShieldCheck, Trophy, Users, UsersRound } from "lucide-react";
 import {
   BackLink,
+  DataDetails,
+  detailLabel,
   Badge,
   EmptyState,
   ErrorState,
@@ -29,6 +31,7 @@ import { RequirementReadingSection } from "@/components/requirement-reading";
 import { TenderVerdictSection } from "@/components/tender-verdict";
 import { LotPrices } from "@/components/lot-prices";
 import { WhatChangedSection } from "@/components/what-changed";
+import { codeLabel } from "@/lib/labels";
 
 function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
@@ -66,7 +69,7 @@ function GenericRecordList({
       {records.slice(0, 8).map((record, index) => {
         const title = pickText(record, titleKeys) ?? `#${index + 1}`;
         const meta = metaKeys
-          .map((key) => valueText(record[key]))
+          .map((key) => codeLabel(valueText(record[key])))
           .filter((value) => value !== "—")
           .join(" · ");
 
@@ -82,12 +85,19 @@ function GenericRecordList({
   );
 }
 
+/** Before VAT, like every other figure; with VAT, and saying so, only when that is all there is. */
+function beforeVat(net: number | string | null | undefined, gross: number | null, currency: string): { value: string; detail?: string } {
+  if (net !== null && net !== undefined && net !== "") return { value: formatAmount(Number(net), currency), detail: "χωρίς ΦΠΑ" };
+  if (gross !== null) return { value: formatAmount(gross, currency), detail: "με ΦΠΑ" };
+  return { value: "—" };
+}
+
 function countText(count: number): string {
   return count === 1 ? "1 εγγραφή" : `${count} εγγραφές`;
 }
 
 function LocationList({ locations }: { locations: Record<string, unknown>[] }) {
-  if (locations.length === 0) return <EmptyState title="Δεν υπάρχει γεωγραφικό context" />;
+  if (locations.length === 0) return <EmptyState title="Δεν υπάρχει τόπος εκτέλεσης" />;
 
   return (
     <div className="compact-list">
@@ -100,7 +110,7 @@ function LocationList({ locations }: { locations: Record<string, unknown>[] }) {
         const latitude = typeof location.latitude === "number" ? location.latitude : null;
         const longitude = typeof location.longitude === "number" ? location.longitude : null;
         const confidence = typeof location.confidence === "number" ? `${Math.round(location.confidence * 100)}%` : null;
-        const meta = [regionalUnit, region, postal !== "—" ? `ΤΚ ${postal}` : "—", nuts !== "—" ? `NUTS ${nuts}` : "—"]
+        const meta = [regionalUnit, region, postal !== "—" ? `ΤΚ ${postal}` : "—", nuts !== "—" && regionalUnit === "—" && region === "—" ? `περιοχή ${nuts}` : "—"]
           .filter((value) => value !== "—")
           .join(" · ");
 
@@ -120,7 +130,7 @@ function LocationList({ locations }: { locations: Record<string, unknown>[] }) {
               ) : municipality}
               {meta && <small>{meta}</small>}
             </span>
-            <strong>{confidence ? `${confidence} confidence` : "Πηγή χωρίς geocode"}</strong>
+            {!confidence && <strong>χωρίς ακριβή θέση</strong>}
           </div>
         );
       })}
@@ -167,7 +177,7 @@ function CompetitionParticipantRow({ participant }: { participant: ProcessPartic
         <Badge tone={confirmed ? (participant.role === "WINNER" ? "green" : "blue") : "amber"}>
           {participant.role === "WINNER" ? "Ανάδοχος" : confirmed ? "Συμμετέχων" : "Πιθανός"}
         </Badge>
-        <small>{Math.round(participant.confidence * 100)}% confidence</small>
+        <small>{Math.round(participant.confidence * 100)}% βεβαιότητα</small>
       </span>
     </>
   );
@@ -226,22 +236,21 @@ export default function ProcessPage({ params }: { params: Promise<{ id: string }
   const score = scoreQuery.query.isSuccess ? scoreQuery.result.data[0] : null;
   const primaryPublication = process.official_records.find((record) => record.official_url || record.document_url);
   const tabs = [
-    ["overview", "Overview"], ["documents", "Documents"], ["bid", "Bid workspace"], ["buyer", "Buyer history"],
-    ["competitors", "Competitors"], ["similar", "Similar contracts"],
-    ["lifecycle", "Τι άλλαξε"], ["funding", "Funding"], ["notes", "Notes"],
+    ["overview", "Σύνοψη"], ["documents", "Έγγραφα"], ["bid", "Προσφορά"], ["buyer", "Ιστορικό φορέα"],
+    ["competitors", "Ανταγωνιστές"], ["similar", "Παρόμοιες συμβάσεις"],
+    ["lifecycle", "Τι άλλαξε"], ["funding", "Χρηματοδότηση"], ["notes", "Σημειώσεις"],
   ] as const;
 
   return (
     <div className="detail-layout">
       <PageHeader
-        eyebrow="Διαδικασία 360"
+        eyebrow="Διαγωνισμός"
         title={process.title ?? "(χωρίς τίτλο)"}
-        subtitle={process.public_id}
         actions={
           <>
             <button className="button button-primary" type="button" onClick={() => setReportOpen(true)}>
               <FileCheck2 size={16} aria-hidden="true" />
-              BID / NO-BID
+              Έκθεση απόφασης
             </button>
             {primaryPublication?.official_url && (
               <a className="button button-secondary" href={primaryPublication.official_url} target="_blank" rel="noreferrer">
@@ -261,9 +270,7 @@ export default function ProcessPage({ params }: { params: Promise<{ id: string }
         }
       >
         <div className="badge-row">
-          <Badge tone="green">{process.lifecycle_status}</Badge>
-          <Badge>{process.record_status}</Badge>
-          {process.currency && <Badge tone="blue">{process.currency}</Badge>}
+          <Badge tone="green">{codeLabel(process.lifecycle_status)}</Badge>
         </div>
       </PageHeader>
       {reportOpen && <BidReportPanel processId={id} onClose={() => setReportOpen(false)} />}
@@ -271,16 +278,11 @@ export default function ProcessPage({ params }: { params: Promise<{ id: string }
       <RequirementReadingSection processId={id} onRead={markTermsRead} />
 
       <div className="metric-grid">
-        <MetricCard label="Εκτίμηση" value={formatAmount(process.estimated_value, process.currency)} icon={Landmark} />
-        <MetricCard label="Ανάθεση" value={formatAmount(process.awarded_value, process.currency)} icon={ReceiptText} tone="green" />
-        <MetricCard
-          label="Τρέχουσα σύμβαση"
-          value={formatAmount(process.current_contract_value, process.currency)}
-          icon={CalendarClock}
-          tone="amber"
-        />
-        <MetricCard label="Γεωγραφία" value={process.locations.length} detail="NUTS / περιοχές εκτέλεσης" icon={MapPinned} />
-        {score && <MetricCard label="Opportunity score" value={Math.round(Number(score.score ?? 0))} detail="tenant-specific fit" icon={Radar} tone="blue" />}
+        <MetricCard label="Εκτίμηση" {...beforeVat(process.estimated_value_net, process.estimated_value, process.currency)} icon={Landmark} />
+        <MetricCard label="Ανάθεση" {...beforeVat(process.awarded_value_net, process.awarded_value, process.currency)} icon={ReceiptText} tone="green" />
+        <MetricCard label="Τρέχουσα σύμβαση" {...beforeVat(process.current_contract_value_net, process.current_contract_value, process.currency)} icon={CalendarClock} tone="amber" />
+        <MetricCard label="Γεωγραφία" value={process.locations.length} detail="περιοχές εκτέλεσης" icon={MapPinned} />
+        {score && <MetricCard label="Ταίριασμα με το προφίλ" value={`${Math.round(Number(score.score ?? 0))}/100`} detail="μόνο το αντικείμενο· η απόφαση είναι πιο πάνω" icon={Radar} tone="blue" />}
       </div>
 
       <nav className="detail-tabs" aria-label="Ενότητες ευκαιρίας">
@@ -309,15 +311,6 @@ export default function ProcessPage({ params }: { params: Promise<{ id: string }
           )}
         </Section>
 
-        <Section title="Ποιότητα δεδομένων">
-          <KeyValueList>
-            {Object.keys(dataQuality).length > 0 ? (
-              Object.entries(dataQuality).map(([key, value]) => <KeyValue key={key} label={key} value={valueText(value)} />)
-            ) : (
-              <KeyValue label="Κατάσταση" value="—" />
-            )}
-          </KeyValueList>
-        </Section>
       </div>
 
       <Section title="Ανάδοχοι">
@@ -356,18 +349,26 @@ export default function ProcessPage({ params }: { params: Promise<{ id: string }
       <LotPrices processId={process.process_id} />
       <div className="two-column">
         <Section title="Γεωγραφία"><LocationList locations={process.locations} /></Section>
-        <Section title="Κάλυψη εμπλουτισμού"><EnrichmentCoverage process={process} /></Section>
-      </div></div>
+      </div>
+      <DataDetails>
+        <KeyValueList>
+          <KeyValue label={detailLabel("public_id")} value={process.public_id} />
+          <KeyValue label={detailLabel("record_status")} value={codeLabel(process.record_status)} />
+          {Object.entries(dataQuality).map(([key, value]) => <KeyValue key={key} label={detailLabel(key)} value={key === "freshness" && typeof value === "string" ? formatDate(value) : valueText(value)} />)}
+        </KeyValueList>
+        <h3>Κάλυψη εμπλουτισμού</h3>
+        <EnrichmentCoverage process={process} />
+      </DataDetails></div>
 
-      <div hidden={activeTab !== "competitors"} className="detail-tab-panel"><Section title="Ανταγωνιστικό τοπίο" eyebrow="Evidence-aware intelligence">
-        {competitionQuery.query.isLoading && <LoadingState label="Ανάλυση συμμετοχών και incumbents" />}
+      <div hidden={activeTab !== "competitors"} className="detail-tab-panel"><Section title="Ανταγωνιστικό τοπίο" eyebrow="Από επίσημες εγγραφές">
+        {competitionQuery.query.isLoading && <LoadingState label="Ανάλυση συμμετοχών και τρεχόντων αναδόχων" />}
         {competitionQuery.query.isError && <ErrorState title="Δεν είναι διαθέσιμο το ανταγωνιστικό τοπίο" error={competitionQuery.query.error} />}
         {competitionQuery.query.isSuccess && (
           <div className="process-competition">
             <div className="competition-column">
               <div className="competition-column-heading">
                 <ShieldCheck size={16} aria-hidden="true" />
-                <div><h3>Τεκμηριωμένα facts</h3><p>Επίσημη πηγή ή ρητός ρόλος με ΑΦΜ σε έγγραφο.</p></div>
+                <div><h3>Τεκμηριωμένα στοιχεία</h3><p>Επίσημη πηγή ή ρητός ρόλος με ΑΦΜ σε έγγραφο.</p></div>
               </div>
               <div className="competition-people">
                 {competitionQuery.result.data.confirmed_participants.map((participant) => (
@@ -379,13 +380,13 @@ export default function ProcessPage({ params }: { params: Promise<{ id: string }
             <div className="competition-column">
               <div className="competition-column-heading">
                 <UsersRound size={16} aria-hidden="true" />
-                <div><h3>Market intelligence</h3><p>Ιστορικό ίδιου φορέα ή CPV. Δεν αποτελεί δήλωση συμμετοχής.</p></div>
+                <div><h3>Η αγορά</h3><p>Ιστορικό ίδιου φορέα ή CPV. Δεν αποτελεί δήλωση συμμετοχής.</p></div>
               </div>
               <div className="competition-people">
                 {competitionQuery.result.data.likely_competitors.map((participant) => (
                   <CompetitionParticipantRow key={`${participant.company_id ?? participant.name}-${participant.role}`} participant={participant} />
                 ))}
-                {!competitionQuery.result.data.likely_competitors.length && <EmptyState title="Δεν υπάρχουν ακόμη επαρκή market signals" />}
+                {!competitionQuery.result.data.likely_competitors.length && <EmptyState title="Δεν υπάρχουν ακόμη αρκετά στοιχεία για την αγορά" />}
               </div>
             </div>
             <p className="competition-coverage-note"><ShieldCheck size={14} /> {competitionQuery.result.data.coverage_note}</p>
@@ -414,8 +415,8 @@ export default function ProcessPage({ params }: { params: Promise<{ id: string }
                   <div className="timeline-dot" aria-hidden="true" />
                   <div className="timeline-content">
                     <div className="result-badges">
-                      <Badge tone="blue">{node.act_type}</Badge>
-                      {node.status && <Badge tone="green">{node.status}</Badge>}
+                      <Badge tone="blue">{codeLabel(node.act_type)}</Badge>
+                      {node.status && <Badge tone="green">{codeLabel(node.status)}</Badge>}
                     </div>
                     <h3>{node.title ?? "(χωρίς τίτλο)"}</h3>
                     <div className="result-meta">
@@ -486,8 +487,8 @@ export default function ProcessPage({ params }: { params: Promise<{ id: string }
           />
         </Section>
 
-        <Section title="TED notices">
-          <GenericRecordList records={process.ted_notices} titleKeys={["title", "ted_notice_id", "publication_number"]} metaKeys={["notice_type", "publication_date", "source"]} emptyTitle="Δεν υπάρχουν συνδεδεμένα TED notices" />
+        <Section title="Προκηρύξεις TED">
+          <GenericRecordList records={process.ted_notices} titleKeys={["title", "ted_notice_id", "publication_number"]} metaKeys={["notice_type", "publication_date", "source"]} emptyTitle="Δεν υπάρχουν συνδεδεμένες προκηρύξεις TED" />
         </Section>
       </div></div>
 
@@ -504,13 +505,13 @@ export default function ProcessPage({ params }: { params: Promise<{ id: string }
       </div></div>
 
       <div hidden={activeTab !== "buyer"} className="detail-tab-panel">
-        <Section title="Buyer history" eyebrow="Canonical buyer intelligence">
-          {process.buyer?.entity_id ? <div className="buyer-history-callout"><Landmark size={22} /><div><strong>{process.buyer.name}</strong><p>Άνοιξε το πλήρες προφίλ για spend trend, CPV mix, top suppliers, concentration και λήξεις συμβάσεων.</p></div><Link className="button button-secondary" href={`/buyers/${process.buyer.entity_id}`}>Προφίλ φορέα</Link></div> : <EmptyState title="Δεν έχει ταυτοποιηθεί φορέας" />}
+        <Section title="Ιστορικό φορέα" eyebrow="Στοιχεία του φορέα">
+          {process.buyer?.entity_id ? <div className="buyer-history-callout"><Landmark size={22} /><div><strong>{process.buyer.name}</strong><p>Ανοίξτε τη σελίδα του φορέα για δαπάνες, αντικείμενα, κύριους αναδόχους και λήξεις συμβάσεων.</p></div><Link className="button button-secondary" href={`/buyers/${process.buyer.entity_id}`}>Προφίλ φορέα</Link></div> : <EmptyState title="Δεν έχει ταυτοποιηθεί φορέας" />}
         </Section>
       </div>
 
       <div hidden={activeTab !== "similar"} className="detail-tab-panel">
-        <Section title="Similar contracts" eyebrow="CPV, buyer, title and value cohort">
+        <Section title="Παρόμοιες συμβάσεις" eyebrow="Ίδιος κωδικός CPV, φορέας, τίτλος και μέγεθος">
           {similarQuery.query.isLoading && <LoadingState label="Σύγκριση συμβάσεων" />}
           {similarQuery.query.isError && <ErrorState title="Δεν είναι διαθέσιμες οι παρόμοιες συμβάσεις" error={similarQuery.query.error} />}
           {similarQuery.query.isSuccess && <div className="similar-contract-list">{similarQuery.result.data.map((item) => <Link href={`/processes/${item.process_id}`} key={item.process_id}><span><strong>{item.title ?? "Χωρίς τίτλο"}</strong><small>{item.buyer_name ?? "Άγνωστος φορέας"}</small></span><span className="badge-row">{item.reasons.slice(0, 2).map((reason) => <Badge key={reason}>{reason}</Badge>)}</span><strong>{formatAmount(item.contract_value, process.currency)}</strong><Badge tone="blue">{Math.round(item.similarity_score * 100)}%</Badge></Link>)}{!similarQuery.result.data.length && <EmptyState title="Δεν βρέθηκαν συγκρίσιμες συμβάσεις" />}</div>}

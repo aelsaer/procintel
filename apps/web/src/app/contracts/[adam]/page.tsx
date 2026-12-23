@@ -7,6 +7,7 @@ import { Building2, Download, ExternalLink, FileText, Landmark, Network, Receipt
 import {
   BackLink,
   Badge,
+  DataDetails,
   EmptyState,
   ErrorState,
   KeyValue,
@@ -19,6 +20,7 @@ import {
 import type { ContractResponse } from "@/lib/api";
 import { formatAmount } from "@/lib/format";
 import { PublicationSources, TenderSummarySection } from "@/components/tender-publication";
+import { codeLabel } from "@/lib/labels";
 
 export default function ContractPage({ params }: { params: Promise<{ adam: string }> }) {
   const { adam: encodedIdentifier } = use(params);
@@ -69,16 +71,16 @@ export default function ContractPage({ params }: { params: Promise<{ adam: strin
             {contract.process_id && (
               <Link href={`/processes/${contract.process_id}`} className="button button-primary">
                 <Network size={16} aria-hidden="true" />
-                Διαδικασία 360
+                Ο διαγωνισμός
               </Link>
             )}
           </>
         }
       >
         <div className="badge-row">
-          <Badge tone="blue">{contract.act_type}</Badge>
-          {contract.status && <Badge tone="green">{contract.status}</Badge>}
-          {contract.procedure_type && <Badge tone="amber">{contract.procedure_type}</Badge>}
+          <Badge tone="blue">{codeLabel(contract.act_type)}</Badge>
+          {contract.status && <Badge tone="green">{codeLabel(contract.status)}</Badge>}
+          {contract.procedure_type && <Badge tone="amber">{codeLabel(contract.procedure_type)}</Badge>}
         </div>
       </PageHeader>
 
@@ -136,7 +138,7 @@ export default function ContractPage({ params }: { params: Promise<{ adam: strin
           {identifierEntries.length > 0 ? (
             <KeyValueList>
               {identifierEntries.map(([scheme, values]) => (
-                <KeyValue key={scheme} label={scheme} value={values.join(", ")} />
+                <KeyValue key={scheme} label={codeLabel(scheme)} value={values.join(", ")} />
               ))}
             </KeyValueList>
           ) : (
@@ -144,13 +146,14 @@ export default function ContractPage({ params }: { params: Promise<{ adam: strin
           )}
         </Section>
 
-        <Section title="Προέλευση">
+        <DataDetails>
+          <h3>Προέλευση</h3>
           {contract.provenance.length > 0 ? (
             <KeyValueList>
               {contract.provenance.map((entry, index) => (
                 <KeyValue
                   key={`${entry.source}-${entry.source_native_id ?? index}`}
-                  label={entry.source}
+                  label={codeLabel(entry.source)}
                   value={entry.source_native_id ?? entry.retrieved_at ?? "—"}
                 />
               ))}
@@ -158,7 +161,7 @@ export default function ContractPage({ params }: { params: Promise<{ adam: strin
           ) : (
             <EmptyState title="Δεν υπάρχει προέλευση" />
           )}
-        </Section>
+        </DataDetails>
       </div>
 
       <Section title="Επίσημες πηγές και αρχεία">

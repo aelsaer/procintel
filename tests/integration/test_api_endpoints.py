@@ -168,6 +168,11 @@ async def test_api_endpoints_against_a_seeded_contract(tmp_path, monkeypatch):
         assert len(process_resp.json()["acts"]) >= 1
         assert process_resp.json()["summary"]["text"]
         assert process_resp.json()["official_records"][0]["identifier"] == SEED_ADAM
+        # The stored process amount has VAT; the page also gets the same contract before VAT.
+        assert contract_body["amounts"]["net"] is not None
+        assert process_resp.json()["current_contract_value_net"] == contract_body["amounts"]["net"]
+        labels = {point["label"]: point["value"] for point in process_resp.json()["summary"]["key_points"]}
+        assert labels.get("Αξία χωρίς ΦΠΑ", "").endswith(" €")
 
         timeline_resp = await api_client.get(f"/v1/processes/{process_id}/timeline")
         assert timeline_resp.status_code == 200

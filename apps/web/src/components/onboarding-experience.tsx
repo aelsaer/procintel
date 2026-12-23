@@ -202,7 +202,7 @@ export function OnboardingExperience({ onFinished }: { onFinished: () => void })
             </li>
             <li className={step === "results" ? "is-active" : ""}>
               <span>3</span>
-              <div><strong>Ευκαιρίες</strong><small>Πρώτη shortlist</small></div>
+              <div><strong>Ευκαιρίες</strong><small>Πρώτη λίστα</small></div>
             </li>
           </ol>
           <div className="onboarding-assurance">
@@ -215,7 +215,7 @@ export function OnboardingExperience({ onFinished }: { onFinished: () => void })
           {step === "company" && (
             <form className="onboarding-step" onSubmit={inferScope}>
               <header>
-                <span className="eyebrow">Νέο workspace</span>
+                <span className="eyebrow">Νέος χώρος εργασίας</span>
                 <h1 id="onboarding-title">Τι αναλαμβάνει η εταιρεία;</h1>
                 <p>Χρησιμοποιήστε πραγματικά προϊόντα, υπηρεσίες και τύπους έργων.</p>
               </header>
@@ -257,7 +257,7 @@ export function OnboardingExperience({ onFinished }: { onFinished: () => void })
               <header>
                 <span className="eyebrow">Επιβεβαίωση αγοράς</span>
                 <h1 id="onboarding-title">Επιλέξτε τι θα παρακολουθείται</h1>
-                <p>Οι επιλογές αποθηκεύονται ως το κοινό προφίλ του workspace.</p>
+                <p>Οι επιλογές αποθηκεύονται ως το προφίλ της εταιρείας.</p>
               </header>
               <section>
                 <div className="onboarding-section-heading">
@@ -275,7 +275,7 @@ export function OnboardingExperience({ onFinished }: { onFinished: () => void })
                     >
                       <span>{selectedCpvs.includes(suggestion.value) && <Check size={13} />}{suggestion.value}</span>
                       <strong>{suggestion.label}</strong>
-                      <small>{Math.round(suggestion.confidence * 100)}% confidence</small>
+                      <small>{Math.round(suggestion.confidence * 100)}% βεβαιότητα</small>
                     </button>
                   ))}
                 </div>
@@ -324,7 +324,7 @@ export function OnboardingExperience({ onFinished }: { onFinished: () => void })
                 <button className="button button-ghost" type="button" onClick={() => setStep("company")}><ArrowLeft size={16} />Πίσω</button>
                 <button className="button button-primary" type="button" onClick={() => void complete()} disabled={busy || !selectedCpvs.length}>
                   {busy ? <Loader2 className="spin" size={16} /> : <SearchCheck size={16} />}
-                  Δημιουργία shortlist
+                  Δημιουργία λίστας
                 </button>
               </footer>
             </div>
@@ -334,9 +334,9 @@ export function OnboardingExperience({ onFinished }: { onFinished: () => void })
             <div className="onboarding-step onboarding-results">
               <header>
                 <div className="onboarding-success-mark"><CheckCircle2 size={24} /></div>
-                <span className="eyebrow">Το workspace είναι έτοιμο</span>
+                <span className="eyebrow">Ο χώρος εργασίας είναι έτοιμος</span>
                 <h1 id="onboarding-title">{result.opportunities.length} ευκαιρίες για πρώτη αξιολόγηση</h1>
-                <p>Το καθημερινό digest δημιουργήθηκε με το επιβεβαιωμένο προφίλ.</p>
+                <p>Η καθημερινή σύνοψη δημιουργήθηκε με το επιβεβαιωμένο προφίλ.</p>
                 <div className="onboarding-quality">
                   <Badge tone={result.quality_score >= 80 ? "green" : "amber"}>{Math.round(result.quality_score)}% ποιότητα προφίλ</Badge>
                   {result.review_status && <Badge tone="blue">Human review {result.review_status.toLocaleLowerCase()}</Badge>}

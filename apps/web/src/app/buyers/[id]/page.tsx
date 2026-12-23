@@ -22,6 +22,7 @@ import { EvidenceDrawer } from "@/components/evidence-drawer";
 import { GreeceNutsMap } from "@/components/greece-nuts-map";
 import { BuyerStakeholders } from "@/components/buyer-stakeholders";
 import type { DecisionMakerListResponse, GeocodedLocationAnalyticsResponse, RegionAnalyticsResponse } from "@/lib/api";
+import { codeLabel } from "@/lib/labels";
 
 type BuyerIntelligence = {
   identity: { contract_count: number; total_value: number | string; afm: string | null };
@@ -103,9 +104,9 @@ export default function BuyerPage({ params }: { params: Promise<{ id: string }> 
 
   return (
     <div className="detail-layout">
-      <PageHeader eyebrow="Αναθέτουσα αρχή" title={buyer.name} subtitle={buyer.id} actions={<><EvidenceDrawer objectType="entities" objectId={id} /><BackLink /></>}>
+      <PageHeader eyebrow="Αναθέτουσα αρχή" title={buyer.name} actions={<><EvidenceDrawer objectType="entities" objectId={id} /><BackLink /></>}>
         <div className="badge-row">
-          <Badge tone="blue">Buyer</Badge>
+          <Badge tone="blue">Φορέας</Badge>
           {buyer.vat && <Badge>ΑΦΜ {buyer.vat}</Badge>}
         </div>
       </PageHeader>
@@ -119,7 +120,7 @@ export default function BuyerPage({ params }: { params: Promise<{ id: string }> 
         />
         <MetricCard label="Διαγωνισμοί" value={buyer.contract_count} icon={FileText} />
         <MetricCard label="Ανάδοχοι" value={suppliersQuery.result ? (suppliersQuery.result.supplier_count ?? suppliersQuery.result.suppliers.length) : "—"} icon={Users} tone="amber" />
-        <MetricCard label="Top supplier share" value={intelligence?.concentration?.top_supplier_share !== null && intelligence?.concentration?.top_supplier_share !== undefined ? `${Math.round(Number(intelligence.concentration.top_supplier_share) * 100)}%` : "—"} icon={BarChart3} />
+        <MetricCard label="Μερίδιο μεγαλύτερου αναδόχου" value={intelligence?.concentration?.top_supplier_share !== null && intelligence?.concentration?.top_supplier_share !== undefined ? `${Math.round(Number(intelligence.concentration.top_supplier_share) * 100)}%` : "—"} icon={BarChart3} />
       </div>
 
       <BuyerStakeholders
@@ -143,10 +144,10 @@ export default function BuyerPage({ params }: { params: Promise<{ id: string }> 
       </Section>
 
       <div className="two-column intelligence-sections">
-        <Section title="CPV κατανομή" eyebrow="Recorded procurement mix">
-          {intelligenceQuery.query.isLoading ? <LoadingState label="Υπολογισμός CPV mix" /> : null}
+        <Section title="Κατανομή ανά CPV" eyebrow="Τι αγοράζει">
+          {intelligenceQuery.query.isLoading ? <LoadingState label="Υπολογισμός κατανομής" /> : null}
           <div className="compact-list">{intelligence?.cpv_mix.map((row) => <div className="compact-row" key={row.cpv_prefix}><BarChart3 size={16} /><span>CPV {row.cpv_prefix}<small>{row.tenders} διαγωνισμοί</small></span><strong>{formatAmount(row.value === null ? null : Number(row.value))}</strong></div>)}</div>
-          {intelligence && !intelligence.cpv_mix.length ? <EmptyState title="Δεν υπάρχει CPV ιστορικό" /> : null}
+          {intelligence && !intelligence.cpv_mix.length ? <EmptyState title="Δεν υπάρχει ιστορικό ανά CPV" /> : null}
         </Section>
         <Section title="Λήξεις συμβάσεων" eyebrow="Ημερολόγιο φορέα">
           <div className="compact-list">{intelligence?.renewals.map((renewal) => <Link className="compact-row" href={`/processes/${renewal.process_id}`} key={renewal.contract_act_id}><CalendarClock size={16} /><span>{renewal.end_date ? new Intl.DateTimeFormat("el-GR", { dateStyle: "medium" }).format(new Date(renewal.end_date)) : "Χωρίς λήξη"}<small>{renewal.days_to_end ?? "—"} ημέρες έως λήξη</small></span></Link>)}</div>
@@ -155,11 +156,11 @@ export default function BuyerPage({ params }: { params: Promise<{ id: string }> 
       </div>
 
       <div className="two-column intelligence-sections">
-        <Section title="Spend trends" eyebrow="Contracts by year">
+        <Section title="Δαπάνες ανά έτος" eyebrow="Συμβάσεις ανά έτος">
           <div className="compact-list">{intelligence?.spend_trends.map((row) => <div className="compact-row" key={row.year}><BarChart3 size={16} /><span>{row.year}<small>{row.contract_count} διαγωνισμοί · μ.ο. {formatAmount(Number(row.average_contract_value ?? 0))}</small></span><strong>{formatAmount(Number(row.total_spend))}</strong></div>)}</div>
           {intelligence && !intelligence.spend_trends.length ? <EmptyState title="Δεν υπάρχει ιστορικό δαπανών" /> : null}
         </Section>
-        <Section title="Χρόνοι διαδικασίας" eyebrow={`${intelligence?.process_duration.processes_observed ?? 0} observed processes`}>
+        <Section title="Χρόνοι διαδικασίας" eyebrow={intelligence ? `από ${intelligence.process_duration.processes_observed} διαγωνισμούς` : undefined}>
           <div className="compact-list">
             {[
               ["Αίτημα → προκήρυξη", intelligence?.process_duration.request_to_notice_days],
@@ -172,17 +173,17 @@ export default function BuyerPage({ params }: { params: Promise<{ id: string }> 
       </div>
 
       <div className="two-column intelligence-sections">
-        <Section title="Χρηματοδοτούμενα έργα" eyebrow="ΑΝΑΠΤΥΞΗ linkage">
-          <div className="compact-list">{intelligence?.funding_projects.map((project) => <div className="compact-row" key={project.id}><Landmark size={16} /><span>{project.title}<small>{project.mis_ops_code ?? project.program_title ?? "Χωρίς MIS"} · {project.linked_acts} συνδέσεις</small></span><strong>{formatAmount(project.budget === null ? null : Number(project.budget))}</strong></div>)}</div>
+        <Section title="Χρηματοδοτούμενα έργα" eyebrow="Από το ΑΝΑΠΤΥΞΗ">
+          <div className="compact-list">{intelligence?.funding_projects.map((project) => <div className="compact-row" key={project.id}><Landmark size={16} /><span>{project.title}<small>{project.mis_ops_code ?? project.program_title ?? "Χωρίς κωδικό ΟΠΣ"} · {project.linked_acts} συνδέσεις</small></span><strong>{formatAmount(project.budget === null ? null : Number(project.budget))}</strong></div>)}</div>
           {intelligence && !intelligence.funding_projects.length ? <EmptyState title="Δεν υπάρχουν συνδεδεμένα έργα" /> : null}
         </Section>
-        <Section title="Πρόσφατες δημοσιεύσεις" eyebrow="Official evidence">
-          <div className="compact-list">{intelligence?.recent_notices.map((notice) => <div className="compact-row" key={notice.id}><FileText size={16} /><span>{notice.title ?? notice.official_identifier ?? notice.id}<small>{notice.act_type} · {notice.event_date ?? "χωρίς ημερομηνία"}</small></span>{notice.official_url || notice.document_url ? <a href={notice.official_url ?? notice.document_url ?? "#"} target="_blank" rel="noreferrer" className="icon-button" title="Επίσημη εγγραφή"><ExternalLink size={15} /></a> : null}</div>)}</div>
+        <Section title="Πρόσφατες δημοσιεύσεις" eyebrow="Επίσημες εγγραφές">
+          <div className="compact-list">{intelligence?.recent_notices.map((notice) => <div className="compact-row" key={notice.id}><FileText size={16} /><span>{notice.title ?? notice.official_identifier ?? notice.id}<small>{codeLabel(notice.act_type)} · {notice.event_date ?? "χωρίς ημερομηνία"}</small></span>{notice.official_url || notice.document_url ? <a href={notice.official_url ?? notice.document_url ?? "#"} target="_blank" rel="noreferrer" className="icon-button" title="Επίσημη εγγραφή"><ExternalLink size={15} /></a> : null}</div>)}</div>
           {intelligence && !intelligence.recent_notices.length ? <EmptyState title="Δεν υπάρχουν πρόσφατες δημοσιεύσεις" /> : null}
         </Section>
       </div>
 
-      <Section title="Χάρτης δραστηριότητας φορέα" eyebrow="Geocoded procurement">
+      <Section title="Χάρτης δραστηριότητας φορέα" eyebrow="Πού γίνονται οι συμβάσεις">
         {mapLocations.length ? <div className="buyer-map"><GreeceNutsMap focusCode={mapFocus} locations={mapLocations} regions={mapRegions} onFocus={setMapFocus} /></div> : <EmptyState title="Δεν υπάρχουν ακριβή γεωγραφικά σημεία" />}
         <div className="badge-row">{(intelligence?.map ?? []).slice(0, 12).map((row, index) => <Badge key={`${row.place}-${index}`} tone="blue"><MapPinned size={12} /> {row.place ?? row.nuts_code ?? "Τοποθεσία"} · {row.act_count}</Badge>)}</div>
       </Section>

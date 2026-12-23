@@ -129,21 +129,21 @@ export function BidReportPanel({
       <section className="bid-report-drawer" role="dialog" aria-modal="true" aria-labelledby="bid-report-title">
         <header className="bid-report-header">
           <div>
-            <span className="eyebrow">Committee report</span>
-            <h2 id="bid-report-title">BID / NO-BID</h2>
+            <span className="eyebrow">Έκθεση για την απόφαση</span>
+            <h2 id="bid-report-title">Συμμετοχή ή όχι</h2>
           </div>
           <div>
             <button className="button button-secondary" type="button" onClick={() => void download()} disabled={!data || downloading}>
               {downloading ? <Loader2 className="spin" size={15} /> : <Download size={15} />}
               PDF
             </button>
-            <button className="icon-button" type="button" onClick={onClose} aria-label="Κλείσιμο report"><X size={18} /></button>
+            <button className="icon-button" type="button" onClick={onClose} aria-label="Κλείσιμο έκθεσης"><X size={18} /></button>
           </div>
         </header>
 
         <div className="bid-report-body">
           {report.query.isLoading && <LoadingState label="Σύνθεση τεκμηριωμένης απόφασης" />}
-          {report.query.isError && <ErrorState title="Δεν δημιουργήθηκε το BID / NO-BID report" error={report.query.error} />}
+          {report.query.isError && <ErrorState title="Δεν δημιουργήθηκε η έκθεση" error={report.query.error} />}
           {downloadError && <div className="form-error" role="alert">{downloadError}</div>}
           {data && (
             <>
@@ -228,7 +228,7 @@ export function BidReportPanel({
 
               <div className="bid-report-columns">
                 <section>
-                  <header><AlertTriangle size={16} /><h3>Κίνδυνοι και blockers</h3><Badge tone={data.risks.length ? "amber" : "green"}>{data.risks.length}</Badge></header>
+                  <header><AlertTriangle size={16} /><h3>Κίνδυνοι και εμπόδια</h3><Badge tone={data.risks.length ? "amber" : "green"}>{data.risks.length}</Badge></header>
                   <div className="bid-report-list">
                     {data.risks.map((risk, index) => (
                       <div key={`${text(risk, "code")}-${index}`}>
@@ -236,7 +236,7 @@ export function BidReportPanel({
                         <span><strong>{text(risk, "label")}</strong><small>{text(risk, "code")}</small></span>
                       </div>
                     ))}
-                    {!data.risks.length && <p className="bid-report-clear"><CheckCircle2 size={15} />Δεν εντοπίστηκαν blockers.</p>}
+                    {!data.risks.length && <p className="bid-report-clear"><CheckCircle2 size={15} />Δεν εντοπίστηκαν εμπόδια.</p>}
                   </div>
                 </section>
                 <section>
@@ -264,7 +264,7 @@ export function BidReportPanel({
                   </div>
                 </section>
                 <section>
-                  <header><UsersRound size={16} /><h3>Incumbent και ανταγωνιστές</h3><Badge>{data.competitors.length}</Badge></header>
+                  <header><UsersRound size={16} /><h3>Τρέχων ανάδοχος και ανταγωνιστές</h3><Badge>{data.competitors.length}</Badge></header>
                   <div className="bid-report-list">
                     {data.competitors.map((competitor, index) => (
                       <div key={`${text(competitor, "name")}-${index}`}><UsersRound size={14} /><span><strong>{text(competitor, "name")}</strong><small>{text(competitor, "role")} · {Math.round(Number(competitor.confidence ?? 0) * 100)}%</small></span></div>

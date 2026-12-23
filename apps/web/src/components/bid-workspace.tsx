@@ -13,6 +13,7 @@ import {
 } from "@/lib/api";
 import { Badge, EmptyState } from "@/components/procurement-ui";
 import { ProposalProduction } from "@/components/proposal-production";
+import { codeLabel } from "@/lib/labels";
 
 const workspaceStatuses: BidWorkspace["status"][] = [
   "QUALIFYING",
@@ -85,7 +86,7 @@ export function BidWorkspacePanel({ processId }: { processId: string }) {
           setAvailable(false);
           return;
         }
-        setError(reason instanceof Error ? reason.message : "Δεν φορτώθηκε το bid workspace.");
+        setError(reason instanceof Error ? reason.message : "Δεν φορτώθηκε ο χώρος προσφοράς.");
       });
     return () => {
       active = false;
@@ -158,7 +159,7 @@ export function BidWorkspacePanel({ processId }: { processId: string }) {
   }
 
   if (available === null && !error) {
-    return <div className="workspace-loading"><Loader2 className="spin" size={18} /> Φόρτωση bid workspace</div>;
+    return <div className="workspace-loading"><Loader2 className="spin" size={18} /> Φόρτωση χώρου προσφοράς</div>;
   }
 
   if (available === false) {
@@ -191,7 +192,7 @@ export function BidWorkspacePanel({ processId }: { processId: string }) {
   }
 
   if (!workspace) {
-    return <EmptyState title={error ?? "Δεν φορτώθηκε το bid workspace"} />;
+    return <EmptyState title={error ?? "Δεν φορτώθηκε ο χώρος προσφοράς"} />;
   }
 
   return (
@@ -367,7 +368,7 @@ export function BidWorkspacePanel({ processId }: { processId: string }) {
               <div className="bid-list-row bid-requirement-row" key={requirement.id}>
                 <span>
                   <strong>{requirement.title}</strong>
-                  <small>{requirement.requirement_type}{requirement.evidence_page ? ` · σελ. ${requirement.evidence_page}` : ""}</small>
+                  <small>{codeLabel(requirement.requirement_type)}{requirement.evidence_page ? ` · σελ. ${requirement.evidence_page}` : ""}</small>
                   {requirement.source_excerpt && <q>{requirement.source_excerpt}</q>}
                 </span>
                 <select aria-label={`Κατάσταση ${requirement.title}`} value={requirement.status} onChange={(event) => updateRequirement(requirement.id, { status: event.target.value as BidRequirement["status"] })}>
@@ -484,8 +485,8 @@ export function BidWorkspacePanel({ processId }: { processId: string }) {
             {workspace.reminders.map((reminder) => (
               <div className="bid-list-row" key={reminder.id}>
                 <Bell size={16} />
-                <span><strong>{new Intl.DateTimeFormat("el-GR", { dateStyle: "medium", timeStyle: "short" }).format(new Date(reminder.remind_at))}</strong><small>{reminder.channel}{reminder.last_error?.message ? ` · ${reminder.last_error.message}` : ""}</small></span>
-                <Badge tone={reminder.status === "FAILED" ? "red" : reminder.status === "PENDING" ? "amber" : reminder.status === "SENT" ? "green" : "neutral"}>{reminder.status}</Badge>
+                <span><strong>{new Intl.DateTimeFormat("el-GR", { dateStyle: "medium", timeStyle: "short" }).format(new Date(reminder.remind_at))}</strong><small>{codeLabel(reminder.channel)}{reminder.last_error?.message ? ` · ${reminder.last_error.message}` : ""}</small></span>
+                <Badge tone={reminder.status === "FAILED" ? "red" : reminder.status === "PENDING" ? "amber" : reminder.status === "SENT" ? "green" : "neutral"}>{codeLabel(reminder.status)}</Badge>
                 {reminder.status === "FAILED" ? <button className="icon-button" type="button" title="Επανάληψη αποστολής" disabled={busy} onClick={() => void mutate(
                   async () => {
                     await apiFetch(`/v1/bids/${processId}/reminders/${reminder.id}/retry`, { method: "POST" });
@@ -508,7 +509,7 @@ export function BidWorkspacePanel({ processId }: { processId: string }) {
 
         <section className="bid-section" aria-labelledby="bid-certificates-title">
           <div className="bid-section-heading">
-            <div><span>Reusable library</span><h3 id="bid-certificates-title">Πιστοποιητικά</h3></div>
+            <div><span>Επαναχρησιμοποιούμενα κείμενα</span><h3 id="bid-certificates-title">Πιστοποιητικά</h3></div>
             <FileBadge size={17} />
           </div>
           <form
@@ -567,7 +568,7 @@ export function BidWorkspacePanel({ processId }: { processId: string }) {
 
         <section className="bid-section" aria-labelledby="bid-crm-title">
           <div className="bid-section-heading">
-            <div><span>Sales operations</span><h3 id="bid-crm-title">CRM handoff</h3></div>
+            <div><span>Πωλήσεις</span><h3 id="bid-crm-title">Αποστολή στο CRM</h3></div>
             <Send size={17} />
           </div>
           <form
@@ -590,13 +591,13 @@ export function BidWorkspacePanel({ processId }: { processId: string }) {
               );
             }}
           >
-            <select aria-label="CRM provider" value={crmProvider} onChange={(event) => setCrmProvider(event.target.value)}>
+            <select aria-label="Σύστημα CRM" value={crmProvider} onChange={(event) => setCrmProvider(event.target.value)}>
               <option value="HUBSPOT">HubSpot</option>
               <option value="SALESFORCE">Salesforce</option>
               <option value="PIPEDRIVE">Pipedrive</option>
-              <option value="CUSTOM">Custom webhook</option>
+              <option value="CUSTOM">Δικό σας webhook</option>
             </select>
-            {crmProvider === "SALESFORCE" ? <label>CRM close date (optional)<input type="date" value={crmCloseDate} onChange={(event) => setCrmCloseDate(event.target.value)} /></label> : null}
+            {crmProvider === "SALESFORCE" ? <label>Ημερομηνία κλεισίματος στο CRM (προαιρετικά)<input type="date" value={crmCloseDate} onChange={(event) => setCrmCloseDate(event.target.value)} /></label> : null}
             <button className="button button-secondary" type="submit" disabled={busy}><Send size={15} />Αποστολή</button>
           </form>
           <div className="bid-scroll-list">
@@ -604,14 +605,14 @@ export function BidWorkspacePanel({ processId }: { processId: string }) {
               <div className="bid-list-row" key={handoff.id}>
                 <Send size={16} />
                 <span><strong>{handoff.provider}</strong><small>{handoff.external_reference ?? handoff.error_message ?? handoff.created_at}</small></span>
-                <Badge tone={handoff.status === "SYNCED" ? "green" : handoff.status === "FAILED" ? "red" : "amber"}>{handoff.status}</Badge>
+                <Badge tone={handoff.status === "SYNCED" ? "green" : handoff.status === "FAILED" ? "red" : "amber"}>{codeLabel(handoff.status)}</Badge>
                 {handoff.status === "CONFLICT" ? <span>{([['PUSH', 'Κράτηση ProcIntel'], ['PULL', 'Κράτηση CRM']] as const).map(([direction, label]) => <button key={direction} disabled={busy} onClick={() => void mutate(async () => {
                   await apiFetch(`/v1/crm/sync/${handoff.id}/resolve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ direction }) });
                   return reloadWorkspace();
                 }, setWorkspace)}>{label}</button>)}</span> : null}
               </div>
             ))}
-            {!workspace.crm_handoffs.length && <EmptyState title="Δεν έχει γίνει CRM handoff" />}
+            {!workspace.crm_handoffs.length && <EmptyState title="Δεν έχει σταλεί στο CRM" />}
           </div>
         </section>
       </div>

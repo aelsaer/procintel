@@ -18,7 +18,7 @@ export function SectorProfilePicker({
   if (!templates.length) return null;
   return (
     <section className="sector-profile-picker" aria-labelledby="sector-profiles-title">
-      <div><Layers3 size={17} /><span><strong id="sector-profiles-title">Έτοιμα sector profiles</strong><small>Προσθέτουν CPV και λεκτικά στο draft. Η εφαρμογή παραμένει ρητή.</small></span></div>
+      <div><Layers3 size={17} /><span><strong id="sector-profiles-title">Έτοιμα προφίλ κλάδων</strong><small>Προσθέτουν κωδικούς CPV και λέξεις στο πρόχειρο· ισχύουν μόνο όταν πατήσετε Εφαρμογή.</small></span></div>
       <div>
         {templates.map((template) => (
           <button type="button" key={template.code} title={template.description} onClick={() => {

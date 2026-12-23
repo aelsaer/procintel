@@ -23,9 +23,10 @@ import {
 import { formatDate } from "@/lib/format";
 import { CrmSettings } from "@/components/crm-settings";
 import { SupportInbox } from "@/components/support-inbox";
+import { codeLabel, PLAN_DESCRIPTIONS } from "@/lib/labels";
 
 function price(plan: CommercialPlan): string {
-  if (plan.monthly_price_cents === null) return "Custom";
+  if (plan.monthly_price_cents === null) return "Κατά συμφωνία";
   return `${new Intl.NumberFormat("el-GR", { style: "currency", currency: plan.currency, maximumFractionDigits: 0 }).format(plan.monthly_price_cents / 100)}/μήνα`;
 }
 
@@ -88,11 +89,11 @@ export function CommercialSettings() {
       {error ? <p className="form-error" role="alert">{error}</p> : null}
       <section className="settings-band commercial-current" aria-labelledby="subscription-title">
         <div className="settings-heading">
-          <div><CreditCard size={18} /><span><strong id="subscription-title">{subscription?.plan.name}</strong><small>{subscription?.status} · {subscription?.billing_provider}</small></span></div>
-          <Badge tone={subscription?.status === "ACTIVE" ? "green" : "blue"}>{subscription?.status}</Badge>
+          <div><CreditCard size={18} /><span><strong id="subscription-title">{codeLabel(subscription?.plan.code)}</strong><small>{codeLabel(subscription?.status)} · {codeLabel(subscription?.billing_provider)}</small></span></div>
+          <Badge tone={subscription?.status === "ACTIVE" ? "green" : "blue"}>{codeLabel(subscription?.status)}</Badge>
         </div>
         <div className="commercial-facts">
-          <span><small>Trial λήγει</small><strong>{subscription?.trial_ends_at ? formatDate(subscription.trial_ends_at) : "—"}</strong></span>
+          <span><small>Η δοκιμή λήγει</small><strong>{subscription?.trial_ends_at ? formatDate(subscription.trial_ends_at) : "—"}</strong></span>
           <span><small>Τρέχουσα περίοδος</small><strong>{subscription?.current_period_end ? formatDate(subscription.current_period_end) : "—"}</strong></span>
           {["ai_reports_month", "proposal_drafts_month", "exports_month"].map((metric) => {
             const limit = subscription?.entitlements[metric];
@@ -107,13 +108,13 @@ export function CommercialSettings() {
         const result = await apiFetch<{ url: string }>("/v1/commercial/portal", { method: "POST" });
         window.location.assign(result.url);
       })}>Διαχείριση συνδρομής & τιμολογίων</button> : null}
-      <section className="commercial-plan-grid" aria-label="Available plans">
+      <section className="commercial-plan-grid" aria-label="Διαθέσιμα πακέτα">
         {plans.map((plan) => (
           <article className={plan.code === subscription?.plan.code ? "is-current" : ""} key={plan.code}>
-            <header><strong>{plan.name}</strong>{plan.code === subscription?.plan.code ? <Badge tone="green">Current</Badge> : null}</header>
-            <p>{plan.description}</p>
+            <header><strong>{codeLabel(plan.code)}</strong>{plan.code === subscription?.plan.code ? <Badge tone="green">Τρέχον</Badge> : null}</header>
+            <p>{PLAN_DESCRIPTIONS[plan.code] ?? plan.description}</p>
             <strong className="commercial-price">{price(plan)}</strong>
-            <span>{plan.entitlements.users === -1 ? "Unlimited" : plan.entitlements.users} users · {plan.entitlements.cpv_codes === -1 ? "Unlimited" : plan.entitlements.cpv_codes} CPV</span>
+            <span>{plan.entitlements.users === -1 ? "Χωρίς όριο" : plan.entitlements.users} users · {plan.entitlements.cpv_codes === -1 ? "Χωρίς όριο" : plan.entitlements.cpv_codes} CPV</span>
             {plan.code !== subscription?.plan.code || subscription?.billing_provider !== "STRIPE" || ["CANCELED", "INCOMPLETE_EXPIRED"].includes(subscription?.status ?? "") ? <button className="button button-secondary" type="button" disabled={busy} onClick={() => void run(() => checkout(plan.code))}>{plan.monthly_price_cents === null ? "Επικοινωνία" : "Επιλογή"}</button> : null}
           </article>
         ))}
@@ -121,7 +122,7 @@ export function CommercialSettings() {
 
       <div className="commercial-service-grid">
         <section className="settings-band" aria-labelledby="success-title">
-          <div className="settings-heading"><div><Check size={18} /><span><strong id="success-title">Onboarding plan</strong><small>Managed customer success</small></span></div></div>
+          <div className="settings-heading"><div><Check size={18} /><span><strong id="success-title">Πλάνο εκκίνησης</strong><small>Υποστήριξη εκκίνησης</small></span></div></div>
           <div className="success-task-list">
             {tasks.map((task) => (
               <button type="button" key={task.id} disabled={busy || task.status === "COMPLETED"} onClick={() => void run(async () => { await apiFetch(`/v1/account-success/tasks/${task.id}`, { method: "PATCH" }); await tasksQuery.query.refetch(); })}>
@@ -129,12 +130,12 @@ export function CommercialSettings() {
                 <span><strong>{task.title}</strong><small>{task.description}</small></span>
               </button>
             ))}
-            {!tasks.length ? <EmptyState title="Δεν υπάρχουν onboarding tasks" /> : null}
+            {!tasks.length ? <EmptyState title="Δεν υπάρχουν εργασίες εκκίνησης" /> : null}
           </div>
         </section>
 
         <section className="settings-band" aria-labelledby="support-title">
-          <div className="settings-heading"><div><Headphones size={18} /><span><strong id="support-title">Support</strong><small>SLA-tracked requests</small></span></div><a className="icon-button" href="/help" title="Help centre"><ExternalLink size={15} /></a></div>
+          <div className="settings-heading"><div><Headphones size={18} /><span><strong id="support-title">Support</strong><small>Αιτήματα υποστήριξης</small></span></div><a className="icon-button" href="/help" title="Κέντρο βοήθειας"><ExternalLink size={15} /></a></div>
           <form className="support-form" onSubmit={createTicket}>
             <input value={subject} onChange={(event) => setSubject(event.target.value)} placeholder="Θέμα" aria-label="Θέμα support ticket" />
             <textarea value={description} onChange={(event) => setDescription(event.target.value)} placeholder="Περιγράψτε τι χρειάζεστε" rows={3} aria-label="Περιγραφή support ticket" />

@@ -22,13 +22,13 @@ test("primary workspaces meet serious WCAG checks", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Διαγωνισμοί για την εταιρεία σας" })).toBeVisible();
   await expectNoSeriousAccessibilityViolations(page);
 
-  for (const view of ["Εταιρικό προφίλ", "Alerts", "Ανταγωνισμός", "Frameworks", "Analytics", "Αρχείο"]) {
+  for (const view of ["Εταιρικό προφίλ", "Ειδοποιήσεις", "Ανταγωνισμός", "Συμφωνίες-πλαίσιο", "Αναλύσεις", "Αρχείο"]) {
     await openSidebarView(page, view);
     await page.waitForTimeout(300);
     await expectNoSeriousAccessibilityViolations(page);
   }
 
-  await openSidebarView(page, "Analytics");
+  await openSidebarView(page, "Αναλύσεις");
   await page.getByRole("button", { name: "Ευρώπη" }).click();
   await expect(page.getByRole("heading", { name: "Η αγορά ανά χώρα" })).toBeVisible();
   await expectNoSeriousAccessibilityViolations(page);
@@ -36,16 +36,16 @@ test("primary workspaces meet serious WCAG checks", async ({ page }) => {
 
 test("analytics dialogs, map alternative, and detail workspace meet serious WCAG checks", async ({ page }) => {
   await page.goto("/");
-  await openSidebarView(page, "Analytics");
+  await openSidebarView(page, "Αναλύσεις");
   await page.getByRole("button", { name: "Χάρτης" }).click();
   await expect(page.getByTestId("greece-nuts-map")).toBeVisible();
   await expect(page.getByLabel("Κατάταξη περιφερειών")).toBeVisible();
   await expectNoSeriousAccessibilityViolations(page);
 
   await page.goto("/processes/00000000-0000-0000-0000-000000000301");
-  await page.getByRole("button", { name: "Notes", exact: true }).click();
+  await page.getByRole("button", { name: "Σημειώσεις", exact: true }).click();
   await expectNoSeriousAccessibilityViolations(page);
-  await page.getByRole("button", { name: "Evidence" }).click();
+  await page.getByRole("button", { name: "Πηγές" }).click();
   await expect(page.getByRole("dialog", { name: "Τεκμηρίωση δεδομένων" })).toBeVisible();
   await expectNoSeriousAccessibilityViolations(page);
 });

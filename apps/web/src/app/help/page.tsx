@@ -46,15 +46,15 @@ export default function HelpPage() {
   const articles = query.query.isSuccess ? query.result.data : [];
   return (
     <main className="public-product-page">
-      <header className="public-product-header"><Link href="/" className="button button-secondary"><ArrowLeft size={15} />Workspace</Link><Link href="/status">Service status</Link></header>
-      <section className="help-heading"><BookOpenCheck size={26} /><span>HELP CENTRE</span><h1>Σύντομες, πρακτικές ροές εργασίας</h1></section>
-      {query.query.isLoading ? <LoadingState label="Φόρτωση help centre" /> : null}
+      <header className="public-product-header"><Link href="/" className="button button-secondary"><ArrowLeft size={15} />Εφαρμογή</Link><Link href="/status">Κατάσταση υπηρεσίας</Link></header>
+      <section className="help-heading"><BookOpenCheck size={26} /><span>ΚΕΝΤΡΟ ΒΟΗΘΕΙΑΣ</span><h1>Σύντομες, πρακτικές ροές εργασίας</h1></section>
+      {query.query.isLoading ? <LoadingState label="Φόρτωση βοήθειας" /> : null}
       {query.query.isError ? <ErrorState error={query.query.error} /> : null}
       <section className="help-grid">
         {articles.map((article) => <article key={article.slug}><span>{article.category}</span><h2>{article.title}</h2><ol>{article.steps.map((step) => <li key={step}>{step}</li>)}</ol></article>)}
       </section>
       <MeasuredFigures />
-      <section className="help-support"><Headphones size={20} /><div><strong>Χρειάζεστε ανθρώπινη βοήθεια;</strong><p>Ανοίξτε SLA-tracked ticket από Ρυθμίσεις → Πλάνο και υποστήριξη.</p></div><Link className="button button-primary" href="/settings">Support</Link></section>
+      <section className="help-support"><Headphones size={20} /><div><strong>Χρειάζεστε ανθρώπινη βοήθεια;</strong><p>Ανοίξτε αίτημα υποστήριξης από Ρυθμίσεις → Πλάνο και υποστήριξη.</p></div><Link className="button button-primary" href="/settings">Υποστήριξη</Link></section>
     </main>
   );
 }

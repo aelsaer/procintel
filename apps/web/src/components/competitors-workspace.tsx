@@ -70,14 +70,14 @@ function CompetitorRow({
   return (
     <article className={`competitor-row${active ? " is-active" : ""}`}>
       <button className="competitor-select" type="button" onClick={onSelect} aria-pressed={active}>
-        <span className="competitor-score" aria-label={`Συνάφεια market ${Math.round(competitor.similarity_score)} στα 100`}>
+        <span className="competitor-score" aria-label={`Συνάφεια με την αγορά σας ${Math.round(competitor.similarity_score)} στα 100`}>
           <strong>{Math.round(competitor.similarity_score)}</strong>
-          <small>fit</small>
+          <small>ταίριασμα</small>
         </span>
         <span className="competitor-copy">
           <span className="competitor-badges">
             {evidenceBadge(competitor)}
-            <Badge tone="amber">Market inference {Math.round(competitor.similarity_score)}%</Badge>
+            <Badge tone="amber">Συνάφεια {Math.round(competitor.similarity_score)}%</Badge>
           </span>
           <strong>{competitor.name}</strong>
           <small>
@@ -213,13 +213,13 @@ export function CompetitorsWorkspace({
     <div className="view-stack competitors-view">
       <div className="view-heading competitor-heading">
         <div>
-          <span className="eyebrow">Competitive intelligence</span>
+          <span className="eyebrow">Ανταγωνισμός</span>
           <h1>Ανταγωνιστικό τοπίο</h1>
-          <p>Ποιοι δραστηριοποιούνται στο market, πού κερδίζουν και με ποιους φορείς έχουν σχέση.</p>
+          <p>Ποιοι δραστηριοποιούνται στην αγορά σας, πού κερδίζουν και με ποιους φορείς έχουν σχέση.</p>
         </div>
         <div className="view-heading-actions">
-          <div className="segmented-control" aria-label="Χρονικό scope ανταγωνισμού">
-            <button type="button" className={scopeMode === "history" ? "is-active" : ""} onClick={() => { setScopeMode("history"); setSelectedId(null); }}>Ανάδοχοι market</button>
+          <div className="segmented-control" aria-label="Περίοδος ανταγωνισμού">
+            <button type="button" className={scopeMode === "history" ? "is-active" : ""} onClick={() => { setScopeMode("history"); setSelectedId(null); }}>Ανάδοχοι της αγοράς</button>
             <button type="button" className={scopeMode === "period" ? "is-active" : ""} onClick={() => { setScopeMode("period"); setSelectedId(null); }}>Τρέχον διάστημα</button>
             <button type="button" className={scopeMode === "global" ? "is-active" : ""} onClick={() => { setScopeMode("global"); setSelectedId(null); }}>Όλη η βάση</button>
           </div>
@@ -236,7 +236,7 @@ export function CompetitorsWorkspace({
       </div>
 
       <section className="competition-summary" aria-label="Σύνοψη ανταγωνισμού">
-        <div><UsersRound size={17} /><span><strong>{data?.coverage.companies_found ?? "—"}</strong><small>εταιρείες στο radar</small></span></div>
+        <div><UsersRound size={17} /><span><strong>{data?.coverage.companies_found ?? "—"}</strong><small>εταιρείες στη λίστα</small></span></div>
         <div><CheckCircle2 size={17} /><span><strong>{data?.coverage.confirmed_bidder_facts ?? "—"}</strong><small>τεκμηριωμένες συμμετοχές</small></span></div>
         <div><Trophy size={17} /><span><strong>{data?.coverage.confirmed_winner_facts ?? "—"}</strong><small>τεκμηριωμένες αναθέσεις</small></span></div>
         <div><Eye size={17} /><span><strong>{watched.size}</strong><small>σε παρακολούθηση</small></span></div>
@@ -249,16 +249,16 @@ export function CompetitorsWorkspace({
           : scopeMode === "history"
             ? `Ιστορικοί ανάδοχοι και συμμετέχοντες σε αντίστοιχο CPV ή τίτλο · ${data?.scope.cpv_prefixes.length || "Όλα"} CPV · ${data?.scope.keywords.join(", ") || "όλα τα αντικείμενα"}`
             : scopeLabel}</span>
-        <Badge tone={scopeMode === "history" ? "blue" : "amber"}>{scopeMode === "global" ? "Συνολική βάση" : scopeMode === "history" ? "Ανάδοχοι market" : "Τρέχον διάστημα"}</Badge>
+        <Badge tone={scopeMode === "history" ? "blue" : "amber"}>{scopeMode === "global" ? "Συνολική βάση" : scopeMode === "history" ? "Ανάδοχοι της αγοράς" : "Τρέχον διάστημα"}</Badge>
       </div>
 
       {failed && <ErrorState title="Δεν είναι διαθέσιμη η ανάλυση ανταγωνισμού" error={activeDiscovery.query.error} />}
-      {loading && <LoadingState label="Ανάλυση ανταγωνιστικού market" />}
+      {loading && <LoadingState label="Ανάλυση ανταγωνισμού" />}
       {!loading && !failed && !competitors.length && (
         <EmptyState
           title={`Δεν βρέθηκαν εταιρείες στο ${scopeMode === "global" ? "φορτωμένο αρχείο" : scopeMode === "history" ? "ιστορικό" : "επιλεγμένο διάστημα"}`}
           detail={scopeMode === "period"
-            ? "Επίλεξε Ανάδοχοι market για το ίδιο CPV/keyword/γεωγραφικό προφίλ χωρίς ημερομηνίες. Δεν προβάλλουμε άσχετη συνολική αγορά."
+            ? "Επίλεξε Ανάδοχοι της αγοράς για τον ίδιο κωδικό CPV, λέξεις και περιοχή, χωρίς όριο ημερομηνιών."
             : scopeMode === "history"
               ? "Διεύρυνε CPV, λέξεις-κλειδιά ή περιοχή στο Προφίλ, ή επίλεξε ρητά Όλη η βάση."
               : "Δεν υπάρχουν ακόμη επιβεβαιωμένοι ανάδοχοι ή συμμετέχοντες στο φορτωμένο αρχείο."}
@@ -269,7 +269,7 @@ export function CompetitorsWorkspace({
         <div className="competition-grid">
           <section className="competitor-roster" aria-labelledby="competitor-roster-title">
             <div className="panel-heading">
-              <div><span className="eyebrow">Market roster</span><h2 id="competitor-roster-title">Εταιρείες με σχετική δραστηριότητα</h2></div>
+              <div><span className="eyebrow">Εταιρείες της αγοράς</span><h2 id="competitor-roster-title">Εταιρείες με σχετική δραστηριότητα</h2></div>
               <Badge>{competitors.length}</Badge>
             </div>
             <div className="competitor-list">
@@ -293,18 +293,18 @@ export function CompetitorsWorkspace({
               <>
                 <header className="dossier-heading">
                   <span className="dossier-mark" aria-hidden="true"><Building2 size={20} /></span>
-                  <div><span className="eyebrow">Competitor dossier</span><h2>{profile.name}</h2><p>{profile.afm ? `ΑΦΜ ${profile.afm}` : "Χωρίς διαθέσιμο ΑΦΜ"}{profile.gemi_number ? ` · ΓΕΜΗ ${profile.gemi_number}` : ""}</p></div>
+                  <div><span className="eyebrow">Φάκελος ανταγωνιστή</span><h2>{profile.name}</h2><p>{profile.afm ? `ΑΦΜ ${profile.afm}` : "Χωρίς διαθέσιμο ΑΦΜ"}{profile.gemi_number ? ` · ΓΕΜΗ ${profile.gemi_number}` : ""}</p></div>
                   <Link href={`/companies/${profile.company_id}`} className="icon-button" aria-label="Άνοιγμα πλήρους εταιρικού προφίλ" title="Πλήρες εταιρικό προφίλ"><Network size={16} /></Link>
                 </header>
                 <div className="dossier-metrics">
                   <span><strong>{profile.metrics.award_count}</strong><small>αναθέσεις</small></span>
                   <span><strong>{profile.metrics.bid_count}</strong><small>συμμετοχές</small></span>
                   <span><strong>{compactCurrency(profile.metrics.recorded_value)}</strong><small>αξία</small></span>
-                  <span><strong>{profile.metrics.head_to_head_count}</strong><small>head-to-head</small></span>
+                  <span><strong>{profile.metrics.head_to_head_count}</strong><small>σύγκριση</small></span>
                 </div>
                 <div className="dossier-breakdowns">
                   <Breakdown title="Κύριοι αγοραστές" rows={profile.top_buyers} icon={Landmark} />
-                  <Breakdown title="CPV footprint" rows={profile.cpv_distribution} icon={GitCompareArrows} />
+                  <Breakdown title="Αντικείμενα (CPV)" rows={profile.cpv_distribution} icon={GitCompareArrows} />
                 </div>
                 <section className="competitor-activity">
                   <h3><CalendarClock size={15} aria-hidden="true" /> Πρόσφατη δραστηριότητα</h3>

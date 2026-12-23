@@ -85,7 +85,7 @@ export default function CpvMarketPage({
       <div className="metric-grid">
         <MetricCard label="Αναθέσεις" value={s.awards} icon={BarChart3} />
         <MetricCard label="Αξία" value={amount(s.value)} detail={`${pct(s.unallocated_pct)} χωρίς κατανομή σε έναν ανάδοχο`} icon={Landmark} tone="green" />
-        <MetricCard label="Ανάδοχοι" value={s.winners} detail={`HHI αξίας ${s.hhi_value ?? "—"}`} icon={Users} tone="amber" />
+        <MetricCard label="Ανάδοχοι" value={s.winners} detail={`Δείκτης συγκέντρωσης ${s.hhi_value ?? "—"}`} icon={Users} tone="amber" />
         <MetricCard label="Ίδιος ανάδοχος ξανά" value={pct(data.succession.retention_pct)} detail={`${data.succession.kept} από ${data.succession.transitions} επαναλήψεις`} icon={Repeat2} />
       </div>
 

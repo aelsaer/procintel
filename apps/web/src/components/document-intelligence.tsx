@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { ExternalLink, FileDiff, ListChecks, Loader2, MessageSquareText, Send, Sparkles } from "lucide-react";
 import { apiFetch, type DocumentAnswer } from "@/lib/api";
 import { Badge } from "@/components/procurement-ui";
+import { codeLabel } from "@/lib/labels";
 
 interface Exchange {
   question: string;
@@ -92,7 +93,7 @@ export function DocumentIntelligence({ processId }: { processId: string }) {
       </details> : null}
       <section className="document-structured" aria-labelledby="document-structured-title">
         <div className="document-assistant-heading">
-          <div><span>Structured compliance</span><h3 id="document-structured-title">Όροι, απαιτήσεις και μεταβολές</h3></div>
+          <div><span>Απαιτήσεις συμμόρφωσης</span><h3 id="document-structured-title">Όροι, απαιτήσεις και μεταβολές</h3></div>
           <div className="document-structured-actions">
             <button className="button button-secondary" type="button" disabled={busy} onClick={() => void runAction("extract-compliance")}><Sparkles size={15} />Εξαγωγή πεδίων</button>
             <button className="button button-secondary" type="button" disabled={busy} onClick={() => void runAction("compare")}><FileDiff size={15} />Σύγκριση εκδόσεων</button>
@@ -100,13 +101,13 @@ export function DocumentIntelligence({ processId }: { processId: string }) {
         </div>
         <div className="document-structured-grid">
           <section>
-            <div className="coverage-section-heading"><h4><ListChecks size={15} /> Compliance fields</h4><Badge tone="blue">{fields.length}</Badge></div>
+            <div className="coverage-section-heading"><h4><ListChecks size={15} /> Πεδία συμμόρφωσης</h4><Badge tone="blue">{fields.length}</Badge></div>
             <div className="document-field-list">
               {fields.slice(0, 40).map((field) => (
                 <article key={field.id}>
-                  <span><Badge>{field.category}</Badge><strong>{field.field_name.replaceAll("_", " ")}</strong></span>
+                  <span><Badge>{codeLabel(field.category)}</Badge><strong>{codeLabel(field.field_name)}</strong></span>
                   <p>{String(field.value.normalized ?? field.value.raw ?? "")}</p>
-                  <small>σελ. {field.page_number ?? "—"} · {Math.round(Number(field.confidence) * 100)}% confidence</small>
+                  <small>σελ. {field.page_number ?? "—"} · {Math.round(Number(field.confidence) * 100)}% βεβαιότητα</small>
                   {field.source_excerpt && <q>{field.source_excerpt}</q>}
                 </article>
               ))}
@@ -114,7 +115,7 @@ export function DocumentIntelligence({ processId }: { processId: string }) {
             </div>
           </section>
           <section>
-            <div className="coverage-section-heading"><h4><FileDiff size={15} /> Document changes</h4><Badge tone="amber">{comparisons.length}</Badge></div>
+            <div className="coverage-section-heading"><h4><FileDiff size={15} /> Αλλαγές εγγράφων</h4><Badge tone="amber">{comparisons.length}</Badge></div>
             <div className="document-comparison-list">
               {comparisons.map((comparison) => (
                 <article key={comparison.id}>
@@ -138,10 +139,10 @@ export function DocumentIntelligence({ processId }: { processId: string }) {
       <section className="document-assistant" aria-labelledby="document-assistant-title">
       <div className="document-assistant-heading">
         <div>
-          <span>Document intelligence</span>
+          <span>Ανάγνωση εγγράφων</span>
           <h3 id="document-assistant-title">Ερωτήσεις στα τεύχη</h3>
         </div>
-        <Badge tone="blue">Evidence cited</Badge>
+        <Badge tone="blue">Πηγές</Badge>
       </div>
 
       <div className="document-chat-log" aria-live="polite">
@@ -207,7 +208,7 @@ export function DocumentIntelligence({ processId }: { processId: string }) {
         }}
       >
         <label className="sr-only" htmlFor="document-question">Ερώτηση στα έγγραφα</label>
-        <select aria-label="Τρόπος αναζήτησης" value={retrieval} onChange={(event) => setRetrieval(event.target.value)}><option value="HYBRID">Hybrid search</option><option value="LEXICAL">Keyword search</option></select>
+        <select aria-label="Τρόπος αναζήτησης" value={retrieval} onChange={(event) => setRetrieval(event.target.value)}><option value="HYBRID">Αναζήτηση με νόημα</option><option value="LEXICAL">Αναζήτηση λέξεων</option></select>
         <input
           id="document-question"
           value={question}

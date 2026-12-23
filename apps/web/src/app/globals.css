@@ -10853,3 +10853,22 @@ a.competition-person:hover {
   white-space: nowrap;
   font-size: 0.84rem;
 }
+
+/* Λεπτομέρειες δεδομένων: record ids, timestamps and coverage, folded by default */
+.data-details {
+  margin-top: 1rem;
+  border: 1px solid var(--line, #d8dee6);
+  border-radius: 8px;
+  background: var(--surface, #fff);
+}
+.data-details > summary {
+  cursor: pointer;
+  padding: 0.7rem 1rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--muted, #4a5563);
+}
+.data-details[open] > summary { border-bottom: 1px solid var(--line, #d8dee6); }
+.data-details-body { padding: 0.8rem 1rem 1rem; display: grid; gap: 0.8rem; }
+.data-details-body h3 { margin: 0.4rem 0 0; font-size: 0.95rem; }
+.tender-key-points dd small { display: block; margin-top: 0.15rem; }

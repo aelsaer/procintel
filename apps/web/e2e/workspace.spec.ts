@@ -41,7 +41,7 @@ test("competitor intelligence distinguishes evidence from market inference", asy
 
 test("Leaflet NUTS map, region ranking, and copilot stay synchronized", async ({ page }, testInfo) => {
   await page.goto("/");
-  await page.getByRole("button", { name: "Analytics" }).click();
+  await page.getByRole("button", { name: "Αναλύσεις" }).click();
   await page.getByRole("button", { name: "Χάρτης" }).click();
 
   const map = page.getByTestId("greece-nuts-map");
@@ -87,7 +87,7 @@ test("archive returns loaded ADAM records without provider waiting", async ({ pa
 
 test("process 360 exposes confirmed competition evidence", async ({ page }) => {
   await page.goto("/processes/00000000-0000-0000-0000-000000000301");
-  await page.getByRole("button", { name: "Competitors" }).click();
+  await page.getByRole("button", { name: "Ανταγωνιστές" }).click();
 
   await expect(page.getByRole("heading", { name: "Ανταγωνιστικό τοπίο" })).toBeVisible();
   await expect(page.getByText("Τεκμηριωμένα facts")).toBeVisible();
@@ -99,7 +99,7 @@ test("process 360 exposes confirmed competition evidence", async ({ page }) => {
 
 test("market intelligence and relationship explorer expose operational views", async ({ page, request }) => {
   await page.goto("/");
-  await page.getByRole("button", { name: "Analytics" }).click();
+  await page.getByRole("button", { name: "Αναλύσεις" }).click();
 
   await expect(page.getByRole("heading", { name: "Ανάλυση αγοράς" })).toBeVisible();
   await page.getByRole("button", { name: "Αγορά" }).click();
@@ -125,7 +125,7 @@ test("market intelligence and relationship explorer expose operational views", a
 test("source coverage exposes imported records, links, and connector runs", async ({ page }, testInfo) => {
   await page.goto("/");
   await expect(page.getByLabel("Κατάσταση εισαγωγής δεδομένων")).toBeVisible();
-  await page.getByRole("button", { name: "Analytics" }).click();
+  await page.getByRole("button", { name: "Αναλύσεις" }).click();
   await page.getByRole("button", { name: "Πηγές" }).click();
 
   await expect(page.getByRole("heading", { name: "Πηγές και συνδέσεις δεδομένων" })).toBeVisible();
@@ -142,9 +142,9 @@ test("source coverage exposes imported records, links, and connector runs", asyn
 
 test("process 360 provides comparable contracts as a separate intelligence view", async ({ page }) => {
   await page.goto("/processes/00000000-0000-0000-0000-000000000301");
-  await page.getByRole("button", { name: "Similar contracts" }).click();
+  await page.getByRole("button", { name: "Παρόμοιες συμβάσεις" }).click();
 
-  await expect(page.getByRole("heading", { name: "Similar contracts" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Παρόμοιες συμβάσεις" })).toBeVisible();
   await expect(page.getByText("CPV, buyer, title and value cohort")).toBeVisible();
   await expectNoHorizontalOverflow(page);
 });

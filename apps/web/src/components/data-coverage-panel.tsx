@@ -5,6 +5,7 @@ import { Activity, ArrowRight, CheckCircle2, Clock3, Database, Gauge, RefreshCw,
 import { Badge, ErrorState, LoadingState } from "@/components/procurement-ui";
 import type { DataCoverageResponse } from "@/lib/api";
 import { SourceOperations } from "@/components/source-operations";
+import { codeLabel } from "@/lib/labels";
 
 const SOURCE_LABELS: Record<string, string> = {
   KHMDHS: "ΚΗΜΔΗΣ",
@@ -14,9 +15,9 @@ const SOURCE_LABELS: Record<string, string> = {
   ANAPTYXI: "ΑΝΑΠΤΥΞΗ",
   MEF: "ΜΕΦ",
   DOCUMENTS: "Έγγραφα",
-  GEOCODING: "Geocoding",
-  CANONICAL: "Canonical store",
-  LIFECYCLE: "Lifecycle",
+  GEOCODING: "Θέση στον χάρτη",
+  CANONICAL: "Κεντρική βάση",
+  LIFECYCLE: "Πορεία διαγωνισμών",
   SUPPLIERS: "Προμηθευτές",
   ACTS: "Πράξεις",
   INSPIRE: "INSPIRE",
@@ -58,10 +59,10 @@ function statusLabel(status: string): string {
     SUCCEEDED: "ολοκληρώθηκε",
     PARTIAL: "μερικό",
     FAILED: "απέτυχε",
-    BLOCKED_UPSTREAM: "μη διαθέσιμο upstream",
+    BLOCKED_UPSTREAM: "μη διαθέσιμο στην πηγή",
     HEALTHY: "εντός στόχου",
     DEGRADED: "χρειάζεται έλεγχο",
-    STALE: "εκτός freshness SLO",
+    STALE: "καθυστερεί η ενημέρωση",
     UNAVAILABLE: "μη διαθέσιμο",
   } as Record<string, string>)[status] ?? status;
 }
@@ -91,9 +92,9 @@ export function DataCoveragePanel({ compact = false, onOpen }: { compact?: boole
     const sourceCount = data.sources.filter((source) => source.source_system !== "TEST").length;
     return (
       <section className="ingestion-status-strip" aria-label="Κατάσταση εισαγωγής δεδομένων">
-        <div><span className="live-dot" /><span><strong>{number(data.totals.acts)}</strong><small>canonical πράξεις</small></span></div>
+        <div><span className="live-dot" /><span><strong>{number(data.totals.acts)}</strong><small>πράξεις</small></span></div>
         <div><Database size={16} /><span><strong>{sourceCount}</strong><small>πηγές με δεδομένα</small></span></div>
-        <div><ShieldCheck size={16} /><span><strong>{healthy}/{data.assessments.length}</strong><small>πηγές εντός SLO</small></span></div>
+        <div><ShieldCheck size={16} /><span><strong>{healthy}/{data.assessments.length}</strong><small>πηγές ενημερωμένες στην ώρα τους</small></span></div>
         {onOpen ? <button type="button" onClick={onOpen}>Πηγές και ροές <ArrowRight size={15} /></button> : null}
       </section>
     );
@@ -102,7 +103,7 @@ export function DataCoveragePanel({ compact = false, onOpen }: { compact?: boole
   return (
     <section className="data-coverage-panel" aria-labelledby="data-coverage-title">
       <header className="panel-heading">
-        <div><span className="eyebrow">Live ingestion</span><h2 id="data-coverage-title">Πηγές και συνδέσεις δεδομένων</h2></div>
+        <div><span className="eyebrow">Συλλογή δεδομένων</span><h2 id="data-coverage-title">Πηγές και συνδέσεις δεδομένων</h2></div>
         <button className="icon-button" type="button" onClick={() => response.query.refetch()} aria-label="Ανανέωση κατάστασης εισαγωγής"><RefreshCw size={16} /></button>
       </header>
       {response.query.isLoading ? <LoadingState label="Ανάγνωση εισαγωγών και συνδέσεων" /> : null}
@@ -111,14 +112,14 @@ export function DataCoveragePanel({ compact = false, onOpen }: { compact?: boole
         <section className="completeness-trust" aria-labelledby="completeness-trust-title">
           <div className="completeness-trust-summary">
             <div>
-              <span className="eyebrow">Coverage assurance</span>
+              <span className="eyebrow">Πόσο πλήρη είναι τα δεδομένα</span>
               <h3 id="completeness-trust-title">Τι γνωρίζουμε ότι είναι πλήρες</h3>
-              <p>Κάθε πηγή βαθμολογείται ως προς ingestion, canonical σύνδεση, έγγραφα, parties και freshness. Η ένδειξη «παρατηρούμενη» δεν παρουσιάζεται ως επαληθευμένο upstream σύνολο.</p>
+              <p>Κάθε πηγή βαθμολογείται για το πόσα φέραμε, πόσα συνδέθηκαν, έγγραφα, συμβαλλόμενους και πόσο πρόσφατα είναι. Η «παρατηρούμενη» κάλυψη δεν είναι επιβεβαιωμένο σύνολο της πηγής.</p>
             </div>
             <div className="completeness-summary-metrics">
-              <span><strong>{data.assessments.filter((item) => item.status === "HEALTHY").length}/{data.assessments.length}</strong><small>εντός SLO</small></span>
-              <span><strong>{data.assessments.filter((item) => item.claim_level === "VERIFIED_WINDOW").length}</strong><small>verified windows</small></span>
-              <span><strong>{Math.round(data.assessments.reduce((sum, item) => sum + item.score, 0) / Math.max(data.assessments.length, 1))}%</strong><small>weighted coverage</small></span>
+              <span><strong>{data.assessments.filter((item) => item.status === "HEALTHY").length}/{data.assessments.length}</strong><small>στην ώρα τους</small></span>
+              <span><strong>{data.assessments.filter((item) => item.claim_level === "VERIFIED_WINDOW").length}</strong><small>επιβεβαιωμένα διαστήματα</small></span>
+              <span><strong>{Math.round(data.assessments.reduce((sum, item) => sum + item.score, 0) / Math.max(data.assessments.length, 1))}%</strong><small>σταθμισμένη κάλυψη</small></span>
             </div>
           </div>
           <div className="completeness-source-grid">
@@ -142,12 +143,12 @@ export function DataCoveragePanel({ compact = false, onOpen }: { compact?: boole
             ))}
           </div>
         </section>
-        <div className="coverage-totals" aria-label="Σύνολα canonical βάσης">
-          <div><Database size={17} /><span><strong>{number(data.totals.source_records)}</strong><small>source records</small></span></div>
+        <div className="coverage-totals" aria-label="Σύνολα κεντρικής βάσης">
+          <div><Database size={17} /><span><strong>{number(data.totals.source_records)}</strong><small>εγγραφές πηγών</small></span></div>
           <div><Workflow size={17} /><span><strong>{number(data.totals.processes)}</strong><small>διαδικασίες</small></span></div>
-          <div><Activity size={17} /><span><strong>{number(data.totals.acts)}</strong><small>canonical πράξεις</small></span></div>
+          <div><Activity size={17} /><span><strong>{number(data.totals.acts)}</strong><small>πράξεις</small></span></div>
           <div><CheckCircle2 size={17} /><span><strong>{number(data.totals.precise_locations)}</strong><small>ακριβείς τοποθεσίες</small></span></div>
-          <div><RefreshCw size={17} /><span><strong>{number(data.totals.pending_enrichments)}</strong><small>enrichments σε ουρά</small></span></div>
+          <div><RefreshCw size={17} /><span><strong>{number(data.totals.pending_enrichments)}</strong><small>εμπλουτισμοί σε αναμονή</small></span></div>
           <div><TriangleAlert size={17} /><span><strong>{number(data.totals.open_data_quality_issues)}</strong><small>ανοιχτοί έλεγχοι ποιότητας</small></span></div>
         </div>
 
@@ -163,7 +164,7 @@ export function DataCoveragePanel({ compact = false, onOpen }: { compact?: boole
           </section>
 
           <section className="connection-coverage-list" aria-labelledby="connection-coverage-title">
-            <div className="coverage-section-heading"><h3 id="connection-coverage-title">Cross-source συνδέσεις</h3><small>{number(data.totals.act_links)} act links</small></div>
+            <div className="coverage-section-heading"><h3 id="connection-coverage-title">Συνδέσεις μεταξύ πηγών</h3><small>{number(data.totals.act_links)} act links</small></div>
             {data.connections.map((connection) => <article key={`${connection.source}-${connection.target}-${connection.relation}`}>
               <span>{label(connection.source)}</span>
               <span className="connection-relation"><small>{connection.relation}</small><ArrowRight size={14} /></span>
@@ -175,28 +176,28 @@ export function DataCoveragePanel({ compact = false, onOpen }: { compact?: boole
         </div>
 
         <section className="connector-run-list" aria-labelledby="connector-run-title">
-          <div className="coverage-section-heading"><h3 id="connector-run-title">Πρόσφατα ingestion windows</h3><small>τελευταίες 12 εκτελέσεις</small></div>
+          <div className="coverage-section-heading"><h3 id="connector-run-title">Πρόσφατες συλλογές</h3><small>τελευταίες 12 εκτελέσεις</small></div>
           <div role="table">
-            <div role="row" className="connector-run-head"><span>Resource</span><span>Window</span><span>Read / new / same</span><span>Κατάσταση</span><span>Τέλος</span></div>
+            <div role="row" className="connector-run-head"><span>Resource</span><span>Window</span><span>Διαβάστηκαν / νέα / ίδια</span><span>Κατάσταση</span><span>Τέλος</span></div>
             {data.recent_runs.slice(0, 12).map((run) => <div role="row" key={`${run.source_system}-${run.resource_type}-${run.partition_key}-${run.started_at}`}>
               <span><strong>{label(run.source_system)}</strong><small>{run.resource_type}</small></span>
               <span title={run.partition_key}>{run.partition_key.split(":").slice(-2).join(" → ")}</span>
               <span>{number(run.records_fetched)} / {number(run.records_upserted)} / {number(run.records_unchanged)}</span>
               <Badge tone={tone(run.status)}>{statusLabel(run.status)}</Badge>
               <span>{dateTime(run.finished_at)}</span>
-              {run.error ? <small className="connector-run-error"><TriangleAlert size={13} />{String(run.error.message ?? "record failures")}</small> : null}
+              {run.error ? <small className="connector-run-error"><TriangleAlert size={13} />{String(run.error.message ?? "αποτυχίες")}</small> : null}
             </div>)}
           </div>
         </section>
         <section className="dataset-validation-list" aria-labelledby="dataset-validation-title">
-          <div className="coverage-section-heading"><h3 id="dataset-validation-title">CKAN dataset contracts</h3><small>{data.dataset_validations.length} validations</small></div>
+          <div className="coverage-section-heading"><h3 id="dataset-validation-title">Έλεγχοι συνόλων δεδομένων</h3><small>{data.dataset_validations.length} validations</small></div>
           <div role="table">
             <div role="row"><strong>Dataset</strong><strong>Adapter</strong><strong>Schema</strong><strong>Status</strong><strong>Έλεγχος</strong></div>
             {data.dataset_validations.map((validation) => <div role="row" key={`${validation.dataset_name}-${validation.validated_at}`}>
               <a href={validation.resource_url} target="_blank" rel="noreferrer">{validation.dataset_name}</a>
               <span>{validation.adapter_name}</span>
               <span>{validation.detected_format ?? "unknown"} · {validation.columns.slice(0, 5).join(", ")}</span>
-              <Badge tone={validation.status === "VALID" ? "green" : "red"}>{validation.status}</Badge>
+              <Badge tone={validation.status === "VALID" ? "green" : "red"}>{codeLabel(validation.status)}</Badge>
               <time>{dateTime(validation.validated_at)}</time>
             </div>)}
           </div>

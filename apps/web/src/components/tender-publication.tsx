@@ -2,6 +2,18 @@ import { Download, ExternalLink, FileCheck2, FileText, Sparkles } from "lucide-r
 import type { OfficialRecord, TenderDocument, TenderSummary } from "@/lib/api";
 import { formatDate } from "@/lib/format";
 import { Badge, EmptyState, Section } from "@/components/procurement-ui";
+import { codeLabel } from "@/lib/labels";
+
+function fileKind(mime: string | null | undefined): string | null {
+  if (!mime) return null;
+  if (mime.includes("pdf")) return "PDF";
+  if (mime.includes("word") || mime.includes("officedocument.wordprocessing")) return "Word";
+  if (mime.includes("sheet") || mime.includes("excel")) return "Excel";
+  if (mime.includes("zip")) return "ZIP";
+  if (mime.startsWith("image/")) return "Εικόνα";
+  if (mime.startsWith("text/")) return "Κείμενο";
+  return null;
+}
 
 export function TenderSummarySection({ summary }: { summary: TenderSummary }) {
   return (
@@ -15,8 +27,7 @@ export function TenderSummarySection({ summary }: { summary: TenderSummary }) {
           {summary.key_points.map((point) => (
             <div key={`${point.label}-${point.value}`}>
               <dt>{point.label}</dt>
-              <dd>{point.value}</dd>
-              <small>{point.source}</small>
+              <dd>{point.value}<small>{codeLabel(point.source)}</small></dd>
             </div>
           ))}
         </dl>
@@ -57,8 +68,8 @@ export function PublicationSources({
                 <FileCheck2 size={18} aria-hidden="true" />
                 <div>
                   <span className="badge-row">
-                    <Badge tone="blue">{record.source_system}</Badge>
-                    <Badge>{record.act_type}</Badge>
+                    <Badge tone="blue">{codeLabel(record.source_system)}</Badge>
+                    <Badge>{codeLabel(record.act_type)}</Badge>
                   </span>
                   <strong>{record.title ?? record.identifier ?? "Επίσημη εγγραφή"}</strong>
                   <small>{[record.identifier, formatDate(record.event_date)].filter(Boolean).join(" · ")}</small>
@@ -94,9 +105,9 @@ export function PublicationSources({
                   <strong>{document.title ?? document.document_type}</strong>
                   <small>
                     {[
-                      document.mime_type,
+                      fileKind(document.mime_type),
                       document.page_count ? `${document.page_count} σελίδες` : null,
-                      document.text_extraction_status,
+                      document.text_extraction_status ? codeLabel(document.text_extraction_status) : null,
                     ].filter(Boolean).join(" · ")}
                   </small>
                 </div>

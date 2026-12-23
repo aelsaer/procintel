@@ -188,7 +188,7 @@ test("framework route-to-market workspace exposes economics, suppliers, and watc
   });
 
   await page.goto("/");
-  await openSidebarView(page, "Frameworks");
+  await openSidebarView(page, "Συμφωνίες-πλαίσιο");
   await expect(page.getByRole("heading", { name: "Συμφωνίες-πλαίσιο" })).toBeVisible();
   await expect(page.getByText("Συμφωνία-πλαίσιο υπηρεσιών GIS")).toBeVisible();
   await expect(page.getByText("Geo Supplier AE")).toBeVisible();
@@ -207,7 +207,7 @@ test("framework route-to-market workspace exposes economics, suppliers, and watc
   await page.getByRole("button", { name: "Παρακολούθηση Συμφωνία-πλαίσιο υπηρεσιών GIS" }).click();
   await expect.poll(() => watched).toBe(true);
   await expect(page.getByRole("button", { name: "Αφαίρεση Συμφωνία-πλαίσιο υπηρεσιών GIS από watchlist" })).toBeVisible();
-  await page.getByRole("button", { name: "Watchlist", exact: true }).click();
+  await page.getByRole("button", { name: "Παρακολουθώ", exact: true }).click();
   await expect(page.getByText("Συμφωνία-πλαίσιο υπηρεσιών GIS")).toBeVisible();
   const beforeRefresh = requestedUrls.length;
   await page.getByRole("button", { name: "Ανανέωση συμφωνιών-πλαίσιο" }).click();
@@ -296,7 +296,7 @@ test("European analytics consumes the shared date and CPV scope", async ({ page 
   await expect(page.locator(".workspace-scope-bar")).toHaveCount(1);
   const expectedDateFrom = await page.getByLabel("Κοινή ημερομηνία από").inputValue();
   const expectedDateTo = await page.getByLabel("Κοινή ημερομηνία έως").inputValue();
-  await openSidebarView(page, "Analytics");
+  await openSidebarView(page, "Αναλύσεις");
   await page.getByRole("button", { name: "Ευρώπη" }).click();
 
   await expect(page.getByRole("heading", { name: "Η αγορά ανά χώρα" })).toBeVisible();
@@ -325,8 +325,8 @@ test("committee report, proposal production, and daily document tools are reacha
     await expect(verdict.getByText(question)).toBeVisible();
   }
   await expect(verdict.getByRole("link", { name: "Πώς και πότε μετρήθηκαν τα ποσοστά" })).toHaveAttribute("href", "/help#figures");
-  await page.getByRole("button", { name: "BID / NO-BID" }).click();
-  const report = page.getByRole("dialog", { name: "BID / NO-BID" });
+  await page.getByRole("button", { name: "Έκθεση απόφασης" }).click();
+  const report = page.getByRole("dialog", { name: "Συμμετοχή ή όχι" });
   await expect(report).toBeVisible();
   await expect(report.getByRole("region", { name: "Να συμμετάσχω;", exact: true })).toBeVisible();
   await expect(report.getByRole("heading", { name: "Κίνδυνοι και blockers" })).toBeVisible();
@@ -335,7 +335,7 @@ test("committee report, proposal production, and daily document tools are reacha
   await expect(report.getByRole("button", { name: "PDF" })).toBeEnabled();
   await report.getByRole("button", { name: "Κλείσιμο report" }).click();
 
-  await page.getByRole("button", { name: "Bid workspace", exact: true }).click();
+  await page.getByRole("button", { name: "Προσφορά", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Τεχνική προσφορά" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Word" }).last()).toBeVisible();
   await expect(page.getByRole("button", { name: "Βιβλιοθήκη", exact: true })).toBeVisible();
@@ -347,9 +347,9 @@ test("committee report, proposal production, and daily document tools are reacha
   const documentProcessId = documentSearch.data.find((item) => item.process_id)?.process_id;
   expect(documentProcessId).toBeTruthy();
   await page.goto(`/processes/${documentProcessId}`);
-  await page.getByRole("button", { name: "Documents", exact: true }).click();
+  await page.getByRole("button", { name: "Έγγραφα", exact: true }).click();
   await expect(page.getByText("Document tools", { exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Bulk ZIP" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Όλα σε ZIP" })).toBeVisible();
   await expect(page.getByLabel("Έγγραφο για μετατροπή σε Word")).toBeVisible();
   await expectNoHorizontalOverflow(page);
 });

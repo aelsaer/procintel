@@ -119,7 +119,7 @@ function WebIntelBody({ intel }: { intel: CompanyWebIntel }) {
             {site.status === "OK" && verification ? <small>{verification.detail}</small> : null}
           </div>
         ) : (
-          <EmptyState title="Δεν έχει διαβαστεί ιστότοπος" detail="Διαβάζονται μόνο ιστότοποι που δηλώνει η εταιρεία στο ΓΕΜΗ ή το domain του email της." />
+          <EmptyState title="Δεν έχει διαβαστεί ιστότοπος" detail="Διαβάζονται μόνο ιστότοποι που δηλώνει η εταιρεία στο ΓΕΜΗ ή τον τομέα του e-mail της." />
         )}
       </div>
 

@@ -99,10 +99,10 @@ test("workspace admin creates and revokes invitations and API keys", async ({ pa
     await expect(page.locator(".settings-row").filter({ hasText: keyName })).toBeVisible();
 
     await page.locator(".settings-row").filter({ hasText: keyName }).getByRole("button", { name: "Ανάκληση API key" }).click();
-    await expect(page.locator(".settings-row").filter({ hasText: keyName })).toContainText("REVOKED");
+    await expect(page.locator(".settings-row").filter({ hasText: keyName })).toContainText("Ανακλήθηκε");
     keyId = null;
     await page.locator(".settings-row").filter({ hasText: inviteEmail }).getByRole("button", { name: "Ανάκληση πρόσκλησης" }).click();
-    await expect(page.locator(".settings-row").filter({ hasText: inviteEmail })).toContainText("REVOKED");
+    await expect(page.locator(".settings-row").filter({ hasText: inviteEmail })).toContainText("Ανακλήθηκε");
     invitationId = null;
   } finally {
     if (keyId) await apiDelete(request, `/v1/account/api-keys/${keyId}`);

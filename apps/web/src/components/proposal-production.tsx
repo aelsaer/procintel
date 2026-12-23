@@ -126,7 +126,7 @@ export function ProposalProduction({ processId }: { processId: string }) {
     <section className="proposal-production" aria-labelledby="proposal-production-title">
       <header className="proposal-header">
         <div>
-          <span>Evidence-grounded production</span>
+          <span>Σύνταξη με παραπομπές</span>
           <h3 id="proposal-production-title">Τεχνική προσφορά</h3>
         </div>
         <div className="proposal-header-actions">
@@ -168,7 +168,7 @@ export function ProposalProduction({ processId }: { processId: string }) {
               })}
             >
               {busy ? <Loader2 className="spin" size={15} /> : <Sparkles size={15} />}
-              {proposal?.sections.length ? "Επαναδημιουργία" : "Δημιουργία πρώτου draft"}
+              {proposal?.sections.length ? "Επαναδημιουργία" : "Δημιουργία πρώτου κειμένου"}
             </button>
           </div>
 
@@ -188,22 +188,22 @@ export function ProposalProduction({ processId }: { processId: string }) {
                     <select
                       aria-label="Κατάσταση απάντησης"
                       value={selected.status}
-                      onChange={(event) => void action(() => updateSection({ status: event.target.value, change_summary: "Review status updated" }))}
+                      onChange={(event) => void action(() => updateSection({ status: event.target.value, change_summary: "Η κατάσταση ενημερώθηκε" }))}
                     >
                       <option value="DRAFT">Draft</option>
-                      <option value="IN_REVIEW">In review</option>
-                      <option value="NEEDS_CHANGES">Needs changes</option>
+                      <option value="IN_REVIEW">Σε έλεγχο</option>
+                      <option value="NEEDS_CHANGES">Θέλει αλλαγές</option>
                       <option value="APPROVED">Approved</option>
                     </select>
                     <Badge tone={selected.generation_metadata.llm_used ? "blue" : "amber"}>
-                      {selected.generation_metadata.llm_used ? "AI first draft" : "Deterministic draft"}
+                      {selected.generation_metadata.llm_used ? "Πρώτο κείμενο από AI" : "Πρώτο κείμενο από πρότυπο"}
                     </Badge>
                     <button className="icon-button" type="button" title="Ιστορικό εκδόσεων" onClick={() => void action(async () => {
                       const history = await apiFetch<ProposalVersionResponse[]>(`/v1/proposals/sections/${selected.id}/versions`);
                       setVersions(history);
                       setShowVersions((current) => !current);
                     })}><FileClock size={16} /></button>
-                    <button className="button button-primary" type="button" disabled={busy || body.trim() === selected.body.trim()} onClick={() => void action(() => updateSection({ body, change_summary: "Edited in proposal workspace" }))}><Save size={15} />Νέα έκδοση</button>
+                    <button className="button button-primary" type="button" disabled={busy || body.trim() === selected.body.trim()} onClick={() => void action(() => updateSection({ body, change_summary: "Αλλάχτηκε στη σύνταξη" }))}><Save size={15} />Νέα έκδοση</button>
                   </div>
                   <textarea value={body} onChange={(event) => setBody(event.target.value)} aria-label={`Απάντηση: ${selected.title}`} />
                   <div className="proposal-evidence">
@@ -225,7 +225,7 @@ export function ProposalProduction({ processId }: { processId: string }) {
                       {versions.map((version) => (
                         <button type="button" key={version.id} onClick={() => setBody(version.body)}>
                           <strong>v{version.version_number}</strong>
-                          <span>{version.change_summary ?? "Version snapshot"}</span>
+                          <span>{version.change_summary ?? "Αποθήκευση έκδοσης"}</span>
                           <small>{new Intl.DateTimeFormat("el-GR", { dateStyle: "short", timeStyle: "short" }).format(new Date(version.created_at))}</small>
                         </button>
                       ))}

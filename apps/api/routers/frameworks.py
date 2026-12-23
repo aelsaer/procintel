@@ -567,9 +567,9 @@ async def list_frameworks(
         },
         frameworks=results,
         methodology=[
-            "Framework ceiling is shown separately and is never counted as realized public spend.",
-            "Realized spend includes only CALL_OFF acts explicitly linked to this framework; same-process proximity alone is excluded.",
-            "Reopening indicates an agreement expiring within 180 days; confirm renewal dates in official evidence.",
+            "Το ανώτατο ποσό της συμφωνίας-πλαίσιο φαίνεται χωριστά και δεν μετριέται ποτέ ως πραγματική δαπάνη.",
+            "Η πραγματική δαπάνη μετρά μόνο εκτελεστικές συμβάσεις που συνδέονται ρητά με τη συμφωνία· δεν αρκεί να ανήκουν στον ίδιο διαγωνισμό.",
+            "«Ξανανοίγει» σημαίνει ότι η συμφωνία λήγει μέσα σε 180 ημέρες· επιβεβαιώστε τις ημερομηνίες στις επίσημες πηγές.",
         ],
     )
 

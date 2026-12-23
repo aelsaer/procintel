@@ -15,7 +15,7 @@ test("standalone Diavgeia ADA is searchable and opens its canonical act", async 
   await expect(page.getByRole("heading", { name: "Σύνοψη προκήρυξης" })).toBeVisible({ timeout: 20_000 });
   await expect(page.getByRole("link", { name: "Επίσημη σελίδα" }).first()).toBeVisible();
   await expect(page.getByRole("link", { name: "Έγγραφο", exact: true }).first()).toBeVisible();
-  await expect(page.getByRole("link", { name: "Διαδικασία 360" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Ο διαγωνισμός" })).toHaveCount(0);
   await expectNoHorizontalOverflow(page);
 });
 
@@ -33,12 +33,12 @@ test("real KHMDHS notice exposes summary, provider page, PDF, and extracted file
   await page.locator(".result-card-body-link").click();
 
   await expect(page.getByRole("heading", { name: "Σύνοψη προκήρυξης" })).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByText("15.700,00 EUR", { exact: true })).toBeVisible();
+  await expect(page.getByText("12.661,29 €", { exact: true })).toBeVisible();
   await expect(page.getByText("10/07/2026 10:00", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Documents", exact: true }).click();
+  await page.getByRole("button", { name: "Έγγραφα", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Επίσημες πηγές και αρχεία" })).toBeVisible();
   await expect(page.getByText("69 σελίδες")).toBeVisible();
-  await expect(page.getByText("TEXT_LAYER")).toBeVisible();
+  await expect(page.getByText("PDF · 69 σελίδες · με κείμενο")).toBeVisible();
   await expectNoHorizontalOverflow(page);
 });
 
@@ -47,22 +47,22 @@ test("process 360 exposes every intelligence tab and evidence drawer", async ({ 
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Σύνοψη προκήρυξης" })).toBeVisible();
 
-  await page.getByRole("button", { name: "Evidence" }).click();
+  await page.getByRole("button", { name: "Πηγές" }).click();
   const evidence = page.getByRole("dialog", { name: "Τεκμηρίωση δεδομένων" });
   await expect(evidence).toBeVisible();
   await expect(evidence).toContainText(/field references|Δεν υπάρχουν field references/);
   await evidence.getByRole("button", { name: "Κλείσιμο" }).click();
 
   const tabs = [
-    ["Overview", "Αναθέτουσα αρχή"],
-    ["Documents", "Πράξεις"],
-    ["Bid workspace", /Αξιολόγηση και προετοιμασία προσφοράς|Καθήκοντα ομάδας/],
-    ["Buyer history", "Buyer history"],
-    ["Competitors", "Ανταγωνιστικό τοπίο"],
-    ["Similar contracts", "Similar contracts"],
+    ["Σύνοψη", "Αναθέτουσα αρχή"],
+    ["Έγγραφα", "Πράξεις"],
+    ["Προσφορά", /Αξιολόγηση και προετοιμασία προσφοράς|Καθήκοντα ομάδας/],
+    ["Ιστορικό φορέα", "Ιστορικό φορέα"],
+    ["Ανταγωνιστές", "Ανταγωνιστικό τοπίο"],
+    ["Παρόμοιες συμβάσεις", "Παρόμοιες συμβάσεις"],
     ["Τι άλλαξε", "Τι άλλαξε και τι έγινε γύρω του"],
-    ["Funding", "Χρηματοδοτούμενα έργα"],
-    ["Notes", "Σημειώσεις"],
+    ["Χρηματοδότηση", "Χρηματοδοτούμενα έργα"],
+    ["Σημειώσεις", "Σημειώσεις"],
   ] as const;
   for (const [tab, heading] of tabs) {
     await page.getByRole("button", { name: tab, exact: true }).click();
@@ -73,7 +73,7 @@ test("process 360 exposes every intelligence tab and evidence drawer", async ({ 
 
 test("document intelligence answers against page evidence with citations", async ({ page }) => {
   await page.goto(`/processes/${PROCESS_ID}`);
-  await page.getByRole("button", { name: "Documents", exact: true }).click();
+  await page.getByRole("button", { name: "Έγγραφα", exact: true }).click();
   await page.getByLabel("Ερώτηση στα έγγραφα").fill("Ποιες είναι οι βασικές απαιτήσεις;");
   await page.getByRole("button", { name: "Υποβολή ερώτησης" }).click();
   await expect(page.locator(".document-answer")).toBeVisible({ timeout: 20_000 });
@@ -101,7 +101,7 @@ test("bid workspace persists decision, tasks, and requirements", async ({ page, 
 
   try {
     await page.goto(`/processes/${PROCESS_ID}`);
-    await page.getByRole("button", { name: "Bid workspace", exact: true }).click();
+    await page.getByRole("button", { name: "Προσφορά", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Καθήκοντα ομάδας" })).toBeVisible();
     await page.getByLabel("Νέο καθήκον").fill(taskTitle);
     const taskResponse = page.waitForResponse((response) =>
@@ -146,7 +146,7 @@ test("process notes and tags persist and can be removed", async ({ page, request
 
   try {
     await page.goto(`/processes/${PROCESS_ID}`);
-    await page.getByRole("button", { name: "Notes", exact: true }).click();
+    await page.getByRole("button", { name: "Σημειώσεις", exact: true }).click();
     await page.getByLabel("Νέα σημείωση").fill(noteText);
     await page.getByRole("button", { name: "Προσθήκη", exact: true }).click();
     const noteRow = page.locator(".notes-list article").filter({ hasText: noteText });
@@ -186,14 +186,14 @@ test("buyer and supplier drill-downs expose intelligence and provenance", async 
   expect(companyHref).toBeTruthy();
 
   await page.goto(buyerHref!);
-  await expect(page.getByText("Buyer", { exact: true })).toBeVisible();
+  await expect(page.getByText("Φορέας", { exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "CPV κατανομή" })).toBeVisible();
-  await page.getByRole("button", { name: "Evidence" }).click();
+  await page.getByRole("button", { name: "Πηγές" }).click();
   await expect(page.getByRole("dialog", { name: "Τεκμηρίωση δεδομένων" })).toBeVisible();
   await page.getByRole("button", { name: "Κλείσιμο" }).click();
 
   await page.goto(companyHref!);
-  await expect(page.getByText("Supplier", { exact: true })).toBeVisible();
+  await expect(page.getByText("Ανάδοχος", { exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Buyer dependency" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "CPV και γεωγραφική παρουσία" })).toBeVisible();
   await expectNoHorizontalOverflow(page);

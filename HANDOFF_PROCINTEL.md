@@ -66,6 +66,26 @@ it is checked. The review script (read-only, Playwright + axe) is
    - Tests: `tests/unit/test_verdict_as_of_now.py`, the end of
      `tests/integration/test_verdict_db.py`.
 
+4. **Greek only; internal fields folded away.**
+   - English UI strings on 18 pages went from 447 to 152; what is left is
+     data (company names, tender titles) and standard terms (CPV, TED,
+     Word, Slack, webhook). Scan: `scratchpad/ux/english.cjs`.
+   - `apps/web/src/lib/labels.ts` (`codeLabel`) turns API codes (act
+     types, statuses, roles, sources, requirement kinds, plans) into Greek
+     wherever they are shown; unknown codes show as plain words.
+   - Record ids, the tender's data-quality keys (freshness,
+     lifecycle_confidence…), enrichment coverage and source history sit in
+     a closed "Λεπτομέρειες δεδομένων" block (`DataDetails`).
+   - The tender page showed the stored amounts, which include VAT, next to
+     a summary before VAT. `/v1/processes/{id}` now also returns
+     `*_value_net` from the same acts; the page shows before VAT and says
+     "με ΦΠΑ" only when that is all there is. The summary's amount is
+     before VAT with "€".
+   - The company page shows only the domain of the ΓΕΜΗ e-mail (ITML's is
+     an accountant's own address). Its contract list shows amounts before
+     VAT.
+   - Help articles, framework notes and status names are Greek in the API.
+
 ## 23 December (evening) — pages count like the chat; price check and company comparison
 
 What changed (committed and pushed as d6dd9e1 and a0b07a9):

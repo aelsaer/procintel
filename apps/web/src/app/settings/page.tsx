@@ -2,6 +2,7 @@
 
 import { FormEvent, useState } from "react";
 import { useCustom } from "@refinedev/core";
+import { codeLabel } from "@/lib/labels";
 import { Check, Copy, CreditCard, KeyRound, ShieldCheck, Trash2, UserPlus, Users } from "lucide-react";
 import {
   api,
@@ -51,7 +52,7 @@ export default function SettingsPage() {
     void run(async () => {
       const result = await api.createInvitation(email, inviteRole);
       if (result.invitation_token) {
-        setOneTimeSecret({ label: `Invitation για ${result.email}`, value: result.invitation_token });
+        setOneTimeSecret({ label: `Πρόσκληση για ${result.email}`, value: result.invitation_token });
       }
       setInviteEmail("");
       await invitationsQuery.query.refetch();
@@ -73,9 +74,9 @@ export default function SettingsPage() {
   return (
     <div className="account-settings">
       <PageHeader
-        eyebrow="Workspace administration"
+        eyebrow="Διαχείριση χώρου εργασίας"
         title="Ομάδα και πρόσβαση"
-        subtitle="Διαχειριστείτε μέλη, προσκλήσεις και machine-to-machine πρόσβαση."
+        subtitle="Διαχειριστείτε μέλη, προσκλήσεις και πρόσβαση από άλλα συστήματα."
         actions={<BackLink />}
       />
 
@@ -91,7 +92,7 @@ export default function SettingsPage() {
           <ShieldCheck size={20} aria-hidden="true" />
           <div>
             <strong>{oneTimeSecret.label}</strong>
-            <small>Εμφανίζεται μόνο τώρα. Αποθηκεύστε το σε password manager.</small>
+            <small>Εμφανίζεται μόνο τώρα. Αποθηκεύστε το σε διαχειριστή κωδικών.</small>
             <code>{oneTimeSecret.value}</code>
           </div>
           <button
@@ -107,15 +108,15 @@ export default function SettingsPage() {
 
       <section className="settings-band" aria-labelledby="members-title">
         <div className="settings-heading">
-          <div><Users size={18} /><span><strong id="members-title">Μέλη workspace</strong><small>{members.length} ενεργά μέλη</small></span></div>
+          <div><Users size={18} /><span><strong id="members-title">Μέλη</strong><small>{members.length} ενεργά μέλη</small></span></div>
         </div>
         {membersQuery.query.isLoading && <LoadingState label="Φόρτωση μελών" />}
         {membersQuery.query.isError && <ErrorState error={membersQuery.query.error} />}
-        <div className="settings-table" role="table" aria-label="Μέλη workspace">
+        <div className="settings-table" role="table" aria-label="Μέλη">
           {members.map((member) => (
             <div className="settings-row" role="row" key={member.id}>
               <span><strong>{member.display_name ?? member.email}</strong><small>{member.email} · από {formatDate(member.joined_at)}</small></span>
-              {member.mfa_enabled ? <Badge tone="green">MFA</Badge> : <Badge tone="amber">χωρίς MFA</Badge>}
+              {member.mfa_enabled ? <Badge tone="green">Διπλή επαλήθευση</Badge> : <Badge tone="amber">χωρίς διπλή επαλήθευση</Badge>}
               <select
                 aria-label={`Ρόλος ${member.email}`}
                 value={member.role}
@@ -125,7 +126,7 @@ export default function SettingsPage() {
                   await membersQuery.query.refetch();
                 })}
               >
-                {roles.map((role) => <option key={role}>{role}</option>)}
+                {roles.map((role) => <option key={role} value={role}>{codeLabel(role)}</option>)}
               </select>
             </div>
           ))}
@@ -134,11 +135,11 @@ export default function SettingsPage() {
 
       <section className="settings-band" aria-labelledby="invitations-title">
         <div className="settings-heading">
-          <div><UserPlus size={18} /><span><strong id="invitations-title">Προσκλήσεις</strong><small>Το token λήγει σε 7 ημέρες</small></span></div>
+          <div><UserPlus size={18} /><span><strong id="invitations-title">Προσκλήσεις</strong><small>Η πρόσκληση λήγει σε 7 ημέρες</small></span></div>
           <form className="settings-create" onSubmit={invite}>
             <input type="email" required value={inviteEmail} onChange={(event) => setInviteEmail(event.target.value)} placeholder="email@company.gr" aria-label="Email πρόσκλησης" />
             <select value={inviteRole} onChange={(event) => setInviteRole(event.target.value as AccountMember["role"])} aria-label="Ρόλος πρόσκλησης">
-              {roles.filter((role) => role !== "OWNER").map((role) => <option key={role}>{role}</option>)}
+              {roles.filter((role) => role !== "OWNER").map((role) => <option key={role} value={role}>{codeLabel(role)}</option>)}
             </select>
             <button className="button button-primary" type="submit" disabled={busy}>Πρόσκληση</button>
           </form>
@@ -150,7 +151,7 @@ export default function SettingsPage() {
             <div className="settings-row" key={invitation.id}>
               <span><strong>{invitation.email}</strong><small>Λήξη {formatDate(invitation.expires_at)}</small></span>
               <Badge tone={invitation.accepted_at ? "green" : invitation.revoked_at ? "neutral" : "blue"}>
-                {invitation.accepted_at ? "ACCEPTED" : invitation.revoked_at ? "REVOKED" : "PENDING"}
+                {invitation.accepted_at ? "Αποδεκτή" : invitation.revoked_at ? "Ανακλήθηκε" : "Σε αναμονή"}
               </Badge>
               {!invitation.accepted_at && !invitation.revoked_at && (
                 <button className="icon-button is-danger" type="button" title="Ανάκληση πρόσκλησης" onClick={() => void run(async () => {
@@ -165,20 +166,20 @@ export default function SettingsPage() {
 
       <section className="settings-band" aria-labelledby="keys-title">
         <div className="settings-heading">
-          <div><KeyRound size={18} /><span><strong id="keys-title">API keys</strong><small>Read-only bearer access, hashed at rest</small></span></div>
+          <div><KeyRound size={18} /><span><strong id="keys-title">Κλειδιά API</strong><small>Πρόσβαση μόνο ανάγνωσης· το κλειδί αποθηκεύεται κρυπτογραφημένο</small></span></div>
           <form className="settings-create settings-create-key" onSubmit={createKey}>
-            <input required value={keyName} onChange={(event) => setKeyName(event.target.value)} placeholder="π.χ. BI integration" aria-label="Όνομα API key" />
-            <button className="button button-primary" type="submit" disabled={busy}>Νέο key</button>
+            <input required value={keyName} onChange={(event) => setKeyName(event.target.value)} placeholder="π.χ. σύνδεση με BI" aria-label="Όνομα κλειδιού API" />
+            <button className="button button-primary" type="submit" disabled={busy}>Νέο κλειδί</button>
           </form>
         </div>
-        {keysQuery.query.isLoading && <LoadingState label="Φόρτωση API keys" />}
-        {!keysQuery.query.isLoading && keys.length === 0 && <EmptyState title="Δεν υπάρχουν API keys" />}
+        {keysQuery.query.isLoading && <LoadingState label="Φόρτωση κλειδιών API" />}
+        {!keysQuery.query.isLoading && keys.length === 0 && <EmptyState title="Δεν υπάρχουν κλειδιά API" />}
         <div className="settings-table">
           {keys.map((key) => (
             <div className="settings-row" key={key.id}>
               <span><strong>{key.name}</strong><small><code>{key.key_prefix}…</code> · χρήση {key.last_used_at ? formatDate(key.last_used_at) : "ποτέ"}</small></span>
-              <Badge tone={key.revoked_at ? "neutral" : "green"}>{key.revoked_at ? "REVOKED" : "ACTIVE"}</Badge>
-              {!key.revoked_at && <button className="icon-button is-danger" type="button" title="Ανάκληση API key" onClick={() => void run(async () => {
+              <Badge tone={key.revoked_at ? "neutral" : "green"}>{key.revoked_at ? "Ανακλήθηκε" : "Ενεργό"}</Badge>
+              {!key.revoked_at && <button className="icon-button is-danger" type="button" title="Ανάκληση κλειδιού API" onClick={() => void run(async () => {
                 await api.revokeApiKey(key.id);
                 await keysQuery.query.refetch();
               })}><Trash2 size={15} /></button>}

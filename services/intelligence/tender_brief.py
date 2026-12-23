@@ -134,7 +134,8 @@ def _format_money(value: Decimal | float | int | str | None, currency: str | Non
         return None
     amount = Decimal(str(value))
     formatted = f"{amount:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
-    return f"{formatted} {currency or 'EUR'}"
+    code = currency or "EUR"
+    return f"{formatted} €" if code == "EUR" else f"{formatted} {code}"
 
 
 def _format_date(value: date | datetime | None) -> str | None:
@@ -390,11 +391,14 @@ def _build_summary(
     if object_descriptions:
         sentences.append(f"Το δημοσιευμένο αντικείμενο περιλαμβάνει: {' · '.join(object_descriptions[:3])}.")
 
-    amount = primary["amount_gross"] or primary["amount_net"]
+    # Before VAT, as every other figure in the product; with VAT only when that is all there is.
+    before_vat = primary["amount_net"] is not None
+    amount = primary["amount_net"] if before_vat else primary["amount_gross"]
     amount_text = _format_money(amount, primary["currency"])
     if amount_text:
-        key_points.append({"label": "Καταγεγραμμένη αξία", "value": amount_text, "source": "CANONICAL_ACT"})
-        sentences.append(f"Η καταγεγραμμένη αξία είναι {amount_text}.")
+        label = "Αξία χωρίς ΦΠΑ" if before_vat else "Αξία με ΦΠΑ"
+        key_points.append({"label": label, "value": amount_text, "source": "CANONICAL_ACT"})
+        sentences.append(f"Η αξία {'χωρίς' if before_vat else 'με'} ΦΠΑ είναι {amount_text}.")
 
     deadline_text = _format_date(primary["submission_deadline"])
     if deadline_text:
