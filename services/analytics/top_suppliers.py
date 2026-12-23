@@ -16,7 +16,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from services.analytics.market_scope import AFM_SQL, LEGAL_FORM_SQL, PLAUSIBLE_AMOUNT, Scope, award_ctes
+from services.analytics.market_scope import AFM_SQL, LEGAL_FORM_SQL, Scope, award_ctes, own_amount_sql
 from services.search_index.lexical import (
     normalize_lexical_text,
     query_concept_pattern,
@@ -196,8 +196,7 @@ async def top_suppliers(
                 f"""
                 {ctes}, per_act AS (
                     SELECT w.id, w.award_key, party.entity_id,
-                           MAX(COALESCE(CASE WHEN party.amount <= {PLAUSIBLE_AMOUNT} THEN party.amount END,
-                                        w.amount_net, w.amount_gross)) AS amount
+                           MAX({own_amount_sql("party", "w")}) AS amount
                     FROM awards w
                     JOIN act_parties party ON party.act_id = w.id
                     WHERE party.party_role IN ('SUPPLIER', 'CONTRACTOR')

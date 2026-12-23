@@ -175,7 +175,12 @@ GROUP BY sms.cpv_prefix_4, sms.nuts_code, sms.period_year;
 CREATE MATERIALIZED VIEW buyer_concentration AS
 WITH buyer_supplier_value AS (
     SELECT buyer_ap.entity_id AS buyer_entity_id, ap.entity_id AS supplier_entity_id,
-           SUM(ap.amount) AS value
+           -- Before VAT, as every market answer counts (services/analytics/market_scope.own_amount_sql):
+           -- ΚΗΜΔΗΣ puts the act's total with VAT on the supplier.
+           SUM(CASE WHEN ap.amount IS NULL OR ap.amount > 2000000000
+                    THEN CASE WHEN a.amount_net <= 2000000000 THEN a.amount_net END
+                    WHEN ap.amount = a.amount_gross AND a.amount_net <= 2000000000 THEN a.amount_net
+                    ELSE ap.amount END) AS value
     FROM procurement_acts a
     JOIN act_parties ap ON ap.act_id = a.id AND ap.party_role IN ('SUPPLIER','CONTRACTOR')
     JOIN act_parties buyer_ap ON buyer_ap.act_id = a.id AND buyer_ap.party_role IN ('BUYER','CONTRACTING_AUTHORITY')
@@ -209,7 +214,12 @@ JOIN top_supplier ts ON ts.buyer_entity_id = bt.buyer_entity_id;
 CREATE MATERIALIZED VIEW supplier_dependency AS
 WITH supplier_buyer_value AS (
     SELECT ap.entity_id AS supplier_entity_id, buyer_ap.entity_id AS buyer_entity_id,
-           SUM(ap.amount) AS value
+           -- Before VAT, as every market answer counts (services/analytics/market_scope.own_amount_sql):
+           -- ΚΗΜΔΗΣ puts the act's total with VAT on the supplier.
+           SUM(CASE WHEN ap.amount IS NULL OR ap.amount > 2000000000
+                    THEN CASE WHEN a.amount_net <= 2000000000 THEN a.amount_net END
+                    WHEN ap.amount = a.amount_gross AND a.amount_net <= 2000000000 THEN a.amount_net
+                    ELSE ap.amount END) AS value
     FROM procurement_acts a
     JOIN act_parties ap ON ap.act_id = a.id AND ap.party_role IN ('SUPPLIER','CONTRACTOR')
     JOIN act_parties buyer_ap ON buyer_ap.act_id = a.id AND buyer_ap.party_role IN ('BUYER','CONTRACTING_AUTHORITY')

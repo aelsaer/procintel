@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncConnection
-from services.analytics.market_scope import PLAUSIBLE_AMOUNT
+from services.analytics.market_scope import own_amount_sql
 from services.analytics.records import company_record
 from services.search_index.lexical import query_concept_pattern, taxonomy_cpv_patterns
 
@@ -256,7 +256,7 @@ async def discover_competitors(
     rows = (
         await conn.execute(
             sa.text(
-                """
+                f"""
                 WITH cpv_processes AS MATERIALIZED (
                     SELECT DISTINCT scope_act.process_id
                     FROM act_cpv_codes scope_code
@@ -325,13 +325,8 @@ async def discover_competitors(
                         a.process_id,
                         party.entity_id,
                         a.act_type,
-                        -- As the market answers count: the supplier's own amount, then the act's,
-                        -- never a typed slip over 2 bn €.
-                        COALESCE(
-                            CASE WHEN party.amount <= {PLAUSIBLE_AMOUNT} THEN party.amount END,
-                            CASE WHEN a.amount_net <= {PLAUSIBLE_AMOUNT} THEN a.amount_net END,
-                            CASE WHEN a.amount_gross <= {PLAUSIBLE_AMOUNT} THEN a.amount_gross END
-                        ) AS amount,
+                        -- As the market answers count: before VAT, never a typed slip over 2 bn €.
+                        {own_amount_sql("party", "a")} AS amount,
                         -- A contract replaced by a later amendment (its new total is that one's).
                         a.act_type = 'CONTRACT' AND EXISTS (
                             SELECT 1 FROM act_links amendment
@@ -495,14 +490,20 @@ async def discover_competitors(
                     SELECT entity_id FROM participation_facts
                 ), won_facts AS (
                     -- One per tender: its contracts, or its awards when no contract is
-                    -- published; payment orders and replaced versions never count.
+                    -- published, or an award for a lot nobody has signed yet (the
+                    -- company holds no contract there and no contract repeats its
+                    -- amount); payment orders and replaced versions never count.
                     SELECT kept.process_id, kept.entity_id, kept.amount
                     FROM (
-                        SELECT af.*, BOOL_OR(af.act_type = 'CONTRACT') OVER (PARTITION BY af.process_id) AS has_contract
+                        SELECT af.*,
+                               BOOL_OR(af.act_type = 'CONTRACT') OVER (PARTITION BY af.process_id) AS has_contract,
+                               BOOL_OR(af.act_type = 'CONTRACT') OVER (PARTITION BY af.process_id, af.entity_id) AS own_contract,
+                               BOOL_OR(af.act_type = 'CONTRACT') OVER (PARTITION BY af.process_id, af.amount) AS same_amount_contract
                         FROM award_facts af
                         WHERE af.act_type IN ('CONTRACT', 'AWARD') AND NOT af.superseded
                     ) kept
                     WHERE kept.act_type = 'CONTRACT' OR NOT kept.has_contract
+                       OR (NOT kept.own_contract AND kept.amount IS NOT NULL AND NOT kept.same_amount_contract)
                 ), award_aggregates AS (
                     SELECT
                         wf.entity_id,
@@ -590,7 +591,7 @@ async def discover_competitors(
                       AND ll.nuts_code IS NOT NULL
                 ) nuts ON TRUE
                 ORDER BY (cm.bid_count > 0) DESC, cm.recorded_value DESC NULLS LAST, cm.award_count DESC, cm.canonical_name
-                """.replace("/*taxonomy_scope*/", taxonomy_scope).replace("{PLAUSIBLE_AMOUNT}", str(PLAUSIBLE_AMOUNT))
+                """.replace("/*taxonomy_scope*/", taxonomy_scope)
             ),
             {
                 "date_from": date_from,
@@ -805,19 +806,19 @@ async def get_competitor_profile(
     activities = (
         await conn.execute(
             sa.text(
-                """
+                f"""
                 WITH winner_activity AS (
                     SELECT a.id AS activity_id, p.id AS process_id, p.public_id, p.title,
                            'WINNER'::TEXT AS role,
                            'OFFICIAL_SOURCE'::TEXT AS evidence_level,
                            COALESCE(a.decision_date, a.publication_date, a.submission_date) AS event_date,
-                           COALESCE(ap.amount, a.amount_gross, a.amount_net) AS value,
+                           {own_amount_sql("ap", "a")} AS value,
                            buyer.canonical_name AS buyer_name,
                            ROW_NUMBER() OVER (
                                PARTITION BY p.id
                                ORDER BY
                                    COALESCE(a.decision_date, a.publication_date, a.submission_date) DESC NULLS LAST,
-                                   COALESCE(ap.amount, a.amount_gross, a.amount_net) DESC NULLS LAST,
+                                   {own_amount_sql("ap", "a")} DESC NULLS LAST,
                                    a.id DESC
                            ) AS activity_rank
                     FROM act_parties ap JOIN procurement_acts a ON a.id = ap.act_id

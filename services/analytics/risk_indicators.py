@@ -27,6 +27,8 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from services.analytics.market_scope import own_amount_sql
+
 logger = logging.getLogger(__name__)
 
 NON_ACCUSATORY_MESSAGE = "Εντοπίστηκε ασυνήθιστο μοτίβο που απαιτεί περαιτέρω εξέταση."
@@ -84,10 +86,10 @@ async def high_buyer_concentration(
     rows = (
         await conn.execute(
             sa.text(
-                """
+                f"""
                 WITH buyer_supplier_value AS (
                     SELECT buyer_ap.entity_id AS buyer_id, ap.entity_id AS supplier_id,
-                           SUM(ap.amount) AS value, COUNT(DISTINCT a.id) AS contract_count
+                           SUM({own_amount_sql("ap", "a")}) AS value, COUNT(DISTINCT a.id) AS contract_count
                     FROM procurement_acts a
                     JOIN act_parties ap ON ap.act_id = a.id AND ap.party_role IN ('SUPPLIER','CONTRACTOR')
                     JOIN act_parties buyer_ap ON buyer_ap.act_id = a.id AND buyer_ap.party_role IN ('BUYER','CONTRACTING_AUTHORITY')

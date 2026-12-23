@@ -17,6 +17,33 @@ Switching the app to that candidate would lose workspaces, users, documents and
 ΓΕΜΗ data. The 1 December measurements ("3% of contracts name a supplier")
 describe `procintel`; the live database has 13–15%.
 
+## 23 December (night) — UI/UX review and the fixes that followed
+
+The owner asked for a review of the UI/UX against ISO 9241-110, WCAG 2.2 and
+similar tools, then: "correct them all", committing and pushing each fix once
+it is checked. The review script (read-only, Playwright + axe) is
+`scratchpad/ux/audit.cjs` in the session scratchpad, not in the repo.
+
+1. **Company amounts before VAT; unsigned lots count.**
+   - ΚΗΜΔΗΣ puts the act's total *with* VAT on the supplier (97% of supplier
+     records since July 2025). Company figures used it while market figures use
+     the total before VAT, so every company figure was 24% too high.
+     `market_scope.own_amount_sql()` is now the one rule (records, top
+     suppliers, competitors, analytics, intelligence, exports, risk
+     indicators, and the `buyer_concentration` / `supplier_dependency` marts).
+   - "Contracts win over awards" dropped an award for a lot nobody had signed
+     when another lot of the same tender had a contract (ITML's Παλαιό Φάληρο
+     award, 110,000 €). `OTHER_LOT_AWARD_SQL` keeps such an award unless its
+     company holds a contract there or a contract repeats its amount (Sep–Dec
+     2026: 1,883 awards / 32.7 M € come back; 116 repeating a contract's
+     amount, 1.1 bn €, stay out).
+   - Live: ITML 2 tenders / 280,378 € (was 1 / 211,268.72 incl. VAT); Uni
+     Systems 580 / 624.2 M € (was 577 / 774.0 M €); ΟΤΕ at ΚτΠ 609.1 M €.
+   - Test: `tests/integration/test_own_amounts_db.py`.
+   - The two marts need DROP + CREATE live (with `contract_modification_stats`)
+     in a quiet moment; until then the company page's buyer-dependency euros
+     still include VAT.
+
 ## 23 December (evening) — pages count like the chat; price check and company comparison
 
 What changed (committed and pushed as d6dd9e1 and a0b07a9):

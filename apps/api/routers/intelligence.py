@@ -32,7 +32,7 @@ from packages.domain.tables import (
 from services.analytics.coming_up import coming_up_for_tenant
 from services.analytics.direct_award import direct_award_watch_for_tenant
 from services.analytics.quality_gate import eligible_act_sql
-from services.analytics.market_scope import Scope
+from services.analytics.market_scope import Scope, own_amount_sql
 from services.analytics.records import company_record, cpv_mix, market_summary
 from services.analytics.top_suppliers import VALUE, top_suppliers
 from services.analytics.risk_indicators import compute_risk_indicators
@@ -630,7 +630,7 @@ async def market_dashboard(
         ),
         supplier_values AS (
             SELECT party.entity_id,
-                   SUM(COALESCE(party.amount, contract.amount_net, 0)) AS supplier_value
+                   SUM(COALESCE({own_amount_sql("party", "contract")}, 0)) AS supplier_value
             FROM filtered_contracts contract
             JOIN act_parties party ON party.act_id=contract.id
              AND party.party_role IN ('SUPPLIER','CONTRACTOR')
@@ -831,7 +831,7 @@ async def market_dashboard(
                    contract.submission_date,contract.start_date
                ))::INT AS period_year,
                entity.id AS supplier_id,entity.canonical_name AS supplier_name,
-               SUM(COALESCE(party.amount,contract.amount_net,0)) AS recorded_value,
+               SUM(COALESCE({own_amount_sql("party", "contract")}, 0)) AS recorded_value,
                COUNT(DISTINCT contract.id) AS contracts
         FROM procurement_acts contract
         JOIN act_parties party ON party.act_id=contract.id
@@ -1563,11 +1563,11 @@ async def relationship_explorer(
     )
     taxonomy_match_all = taxonomy_match_mode in {"ALL", "CPV_AND_KEYWORD"}
     rows = (await conn.execute(sa.text(
-        """
+        f"""
         SELECT pp.id AS process_id, pp.title AS process_title,
                buyer.id AS buyer_id, buyer.canonical_name AS buyer_name,
                supplier.id AS supplier_id, supplier.canonical_name AS supplier_name,
-               MAX(COALESCE(sp.amount,a.amount_net)) AS value,
+               MAX({own_amount_sql("sp", "a")}) AS value,
                (ARRAY_AGG(a.id ORDER BY COALESCE(a.publication_date,a.decision_date,a.submission_date) DESC NULLS LAST))[1] AS evidence_act_id,
                MAX(COALESCE(a.publication_date,a.decision_date,a.submission_date)) AS evidence_date,
                (ARRAY_AGG(official.scheme ORDER BY COALESCE(a.publication_date,a.decision_date,a.submission_date) DESC NULLS LAST)
@@ -1636,7 +1636,7 @@ async def relationship_explorer(
               )
           )
         GROUP BY pp.id, pp.title, buyer.id, buyer.canonical_name, supplier.id, supplier.canonical_name
-        HAVING (CAST(:minimum_value AS numeric) IS NULL OR MAX(COALESCE(sp.amount,a.amount_net)) >= CAST(:minimum_value AS numeric))
+        HAVING (CAST(:minimum_value AS numeric) IS NULL OR MAX({own_amount_sql("sp", "a")}) >= CAST(:minimum_value AS numeric))
         ORDER BY value DESC NULLS LAST LIMIT :limit
         """
     ), {

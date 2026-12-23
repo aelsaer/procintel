@@ -4,7 +4,8 @@ A scope is a subject (CPV codes and/or title words), a period, a place and
 optionally one buyer. `award_ctes` turns it into CTEs that end in `awards`:
 the contracts and awards in scope, where a tender that has both keeps only its
 contracts, so a tender is counted once and a tender with lots keeps every lot's
-contract. `award_key` is the tender (its process, or the act itself when it
+contract; an award for a lot nobody has signed yet still counts
+(OTHER_LOT_AWARD_SQL). `award_key` is the tender (its process, or the act itself when it
 has none).
 
 An amendment is published as another contract carrying the contract's new
@@ -29,6 +30,48 @@ PLAUSIBLE_AMOUNT = 2_000_000_000
 # The date an act happened: decision_date is almost never filled (1 in 2 million
 # supplier records); contracts carry publication and submission dates.
 EVENT_DATE = "COALESCE({a}.decision_date, {a}.publication_date, {a}.submission_date)"
+
+
+def own_amount_sql(party: str = "party", act: str = "a") -> str:
+    """A company's amount on one act, before VAT, as every market answer counts.
+
+    ΚΗΜΔΗΣ puts the act's total including VAT on the supplier (97% of supplier
+    records since July 2025; the rest carry the total before VAT), so a supplier
+    amount equal to the act's total with VAT becomes the act's total before VAT.
+    Amounts over 2 bn € are typing slips and never count.
+    """
+    plausible_net = f"CASE WHEN {act}.amount_net <= {PLAUSIBLE_AMOUNT} THEN {act}.amount_net END"
+    plausible_gross = f"CASE WHEN {act}.amount_gross <= {PLAUSIBLE_AMOUNT} THEN {act}.amount_gross END"
+    return (
+        f"(CASE WHEN {party}.amount IS NULL OR {party}.amount > {PLAUSIBLE_AMOUNT}"
+        f" THEN COALESCE({plausible_net}, {plausible_gross})"
+        f" WHEN {party}.amount = {act}.amount_gross AND {plausible_net} IS NOT NULL THEN {plausible_net}"
+        f" ELSE {party}.amount END)"
+    )
+
+
+# An award in a tender that already has contracts still counts when it is another
+# lot's: its company holds no contract in the tender, and no contract repeats its
+# amount (then it is the same lot under another company record). Of the awards in
+# tenders with contracts (Sep-Dec 2026), 1,883 (32.7 M €) are other lots; 116 repeat
+# a contract's amount (1.1 bn €) and stay out.
+OTHER_LOT_AWARD_SQL = """(
+    {k}.process_id IS NOT NULL
+    AND EXISTS (SELECT 1 FROM act_parties lot_winner
+                WHERE lot_winner.act_id = {k}.id AND lot_winner.party_role IN ('SUPPLIER', 'CONTRACTOR'))
+    AND NOT EXISTS (
+        SELECT 1 FROM procurement_acts lot_contract
+        WHERE lot_contract.process_id = {k}.process_id
+          AND lot_contract.act_type = 'CONTRACT' AND lot_contract.is_current
+          AND (lot_contract.amount_net = {k}.amount_net
+               OR EXISTS (SELECT 1 FROM act_parties holder
+                          JOIN act_parties lot_winner ON lot_winner.entity_id = holder.entity_id
+                          WHERE holder.act_id = lot_contract.id
+                            AND holder.party_role IN ('SUPPLIER', 'CONTRACTOR')
+                            AND lot_winner.act_id = {k}.id
+                            AND lot_winner.party_role IN ('SUPPLIER', 'CONTRACTOR')))
+    )
+)"""
 
 
 @dataclass(frozen=True)
@@ -218,6 +261,7 @@ def award_ctes(scope: Scope, *, versions: str = LATEST) -> tuple[str, dict[str, 
                 FROM scoped_acts scoped
             ) kept
             WHERE kept.act_type = 'CONTRACT' OR NOT kept.has_contract
+               OR {OTHER_LOT_AWARD_SQL.format(k="kept")}
         )"""
     return sql, {**params, **date_params, **place_params}
 

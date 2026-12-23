@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncConnection
 from services.analytics.quality_gate import eligible_act_sql
+from services.analytics.market_scope import own_amount_sql
 from services.data_quality.completeness import collect_source_completeness
 from services.ingestion.connectors.inspire.selected_layers import (
     SELECTED_INSPIRE_LAYERS,
@@ -801,12 +802,12 @@ async def top_suppliers(
     rows = (
         await conn.execute(
             sa.text(
-                """
+                f"""
                 WITH supplier_acts AS (
                     SELECT DISTINCT
                         a.id AS act_id,
                         ap.entity_id AS supplier_id,
-                        COALESCE(ap.amount, a.amount_gross, a.amount_net) AS amount
+                        {own_amount_sql("ap", "a")} AS amount
                     FROM procurement_acts a
                     JOIN act_parties ap
                         ON ap.act_id = a.id
@@ -904,12 +905,12 @@ async def top_buyers(
     rows = (
         await conn.execute(
             sa.text(
-                """
+                f"""
                 WITH buyer_acts AS (
                     SELECT DISTINCT
                         a.id AS act_id,
                         ap.entity_id AS buyer_id,
-                        COALESCE(ap.amount, a.amount_gross, a.amount_net) AS amount
+                        {own_amount_sql("ap", "a")} AS amount
                     FROM procurement_acts a
                     JOIN act_parties ap
                         ON ap.act_id = a.id

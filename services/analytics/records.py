@@ -15,7 +15,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from services.analytics.market_scope import PLAUSIBLE_AMOUNT, Scope, award_ctes
+from services.analytics.market_scope import Scope, award_ctes, own_amount_sql
 
 
 async def market_summary(conn: AsyncConnection, scope: Scope) -> dict[str, Any]:
@@ -137,8 +137,7 @@ async def company_record(conn: AsyncConnection, company_id: str, scope: Scope | 
     base = f"""
         {ctes}, per_act AS (
             SELECT w.id, w.award_key, w.process_id,
-                   MAX(COALESCE(CASE WHEN party.amount <= {PLAUSIBLE_AMOUNT} THEN party.amount END,
-                                w.amount_net, w.amount_gross)) AS amount
+                   MAX({own_amount_sql("party", "w")}) AS amount
             FROM awards w
             JOIN act_parties party ON party.act_id = w.id
             WHERE party.entity_id = CAST(:company_id AS UUID) AND party.party_role IN ('SUPPLIER', 'CONTRACTOR')

@@ -15,6 +15,8 @@ from xml.sax.saxutils import escape
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
+from services.analytics.market_scope import own_amount_sql
+
 from packages.domain.tables import export_jobs
 from packages.object_storage import configured_object_store
 from packages.tenancy import all_tenant_ids, tenant_session
@@ -132,7 +134,7 @@ async def _export_rows(conn: AsyncConnection, *, tenant_id: uuid.UUID, export_ty
         result = await conn.execute(sa.text(
             f"""
             SELECT e.id, e.canonical_name, MAX(i.value_normalized) FILTER (WHERE i.scheme='AFM') AS afm,
-                   COUNT(DISTINCT p.act_id) AS acts, SUM(COALESCE(p.amount,a.amount_net)) AS recorded_value,
+                   COUNT(DISTINCT p.act_id) AS acts, SUM({own_amount_sql("p", "a")}) AS recorded_value,
                    'KHMDHS/DIAVGEIA/GEMI/TED/MEF' AS source_attribution
             FROM act_parties p JOIN entities e ON e.id=p.entity_id JOIN procurement_acts a ON a.id=p.act_id
             LEFT JOIN entity_identifiers i ON i.entity_id=e.id AND i.is_current
@@ -142,11 +144,11 @@ async def _export_rows(conn: AsyncConnection, *, tenant_id: uuid.UUID, export_ty
         ))
     elif export_type == "RELATIONSHIPS":
         result = await conn.execute(sa.text(
-            """
+            f"""
             SELECT pp.id AS process_id, pp.title AS process,
                    buyer.canonical_name AS buyer,
                    supplier.canonical_name AS supplier,
-                   MAX(COALESCE(sp.amount,a.amount_net)) AS recorded_value,
+                   MAX({own_amount_sql("sp", "a")}) AS recorded_value,
                    STRING_AGG(DISTINCT cpv.cpv_code, ', ') AS cpv_codes,
                    'PROCURES/AWARDED_TO' AS relationship,
                    'act_parties/procurement_processes' AS source_attribution
@@ -185,7 +187,7 @@ async def _export_rows(conn: AsyncConnection, *, tenant_id: uuid.UUID, export_ty
                         )
                   )
               )
-              AND (CAST(:amount_min AS numeric) IS NULL OR COALESCE(sp.amount,a.amount_gross,a.amount_net,pp.estimated_value,0) >= CAST(:amount_min AS numeric))
+              AND (CAST(:amount_min AS numeric) IS NULL OR COALESCE({own_amount_sql("sp", "a")},pp.estimated_value,0) >= CAST(:amount_min AS numeric))
             GROUP BY pp.id, pp.title, buyer.canonical_name, supplier.canonical_name
             ORDER BY recorded_value DESC NULLS LAST
             """
