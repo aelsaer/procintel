@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import os
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import httpx
@@ -60,7 +60,7 @@ async def test_a_reserved_term_makes_the_verdict_a_probably_not(monkeypatch) -> 
             ))
             await conn.execute(procurement_acts.insert().values(
                 id=notice, process_id=process, act_type="NOTICE", title=f"Αναβάθμιση ERP {token}",
-                publication_date=date.today(), submission_deadline=now + timedelta(days=20),
+                publication_date=datetime.now(timezone.utc).date(), submission_deadline=now + timedelta(days=20),
                 amount_net=Decimal("80000"), procedure_type="Ανοικτή διαδικασία", source_record_id=source,
             ))
             await conn.execute(act_cpv_codes.insert().values(act_id=notice, cpv_code="72260000"))

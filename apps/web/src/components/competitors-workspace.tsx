@@ -34,6 +34,8 @@ function toNumber(value: number | string | null | undefined): number {
 }
 
 function compactCurrency(value: number | string | null | undefined): string {
+  // No recorded amount is unknown, not 0 €.
+  if (value === null || value === undefined || value === "") return "—";
   return new Intl.NumberFormat("el-GR", {
     style: "currency",
     currency: "EUR",
@@ -234,9 +236,9 @@ export function CompetitorsWorkspace({
       </div>
 
       <section className="competition-summary" aria-label="Σύνοψη ανταγωνισμού">
-        <div><UsersRound size={17} /><span><strong>{data?.coverage.companies_found ?? 0}</strong><small>εταιρείες στο radar</small></span></div>
-        <div><CheckCircle2 size={17} /><span><strong>{data?.coverage.confirmed_bidder_facts ?? 0}</strong><small>τεκμηριωμένες συμμετοχές</small></span></div>
-        <div><Trophy size={17} /><span><strong>{data?.coverage.confirmed_winner_facts ?? 0}</strong><small>τεκμηριωμένες αναθέσεις</small></span></div>
+        <div><UsersRound size={17} /><span><strong>{data?.coverage.companies_found ?? "—"}</strong><small>εταιρείες στο radar</small></span></div>
+        <div><CheckCircle2 size={17} /><span><strong>{data?.coverage.confirmed_bidder_facts ?? "—"}</strong><small>τεκμηριωμένες συμμετοχές</small></span></div>
+        <div><Trophy size={17} /><span><strong>{data?.coverage.confirmed_winner_facts ?? "—"}</strong><small>τεκμηριωμένες αναθέσεις</small></span></div>
         <div><Eye size={17} /><span><strong>{watched.size}</strong><small>σε παρακολούθηση</small></span></div>
       </section>
 

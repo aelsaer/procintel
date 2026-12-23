@@ -32,7 +32,8 @@ function label(value: string): string {
 }
 
 function number(value: number | undefined): string {
-  return new Intl.NumberFormat("el-GR", { notation: "compact", maximumFractionDigits: 1 }).format(value ?? 0);
+  if (value === undefined) return "—";
+  return new Intl.NumberFormat("el-GR", { notation: "compact", maximumFractionDigits: 1 }).format(value);
 }
 
 function dateTime(value: string | null): string {

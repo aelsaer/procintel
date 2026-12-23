@@ -30,7 +30,8 @@ type FeatureLayer = Layer & {
 };
 
 function compactCurrency(value: number | string | null | undefined): string {
-  const numeric = Number(value ?? 0);
+  if (value === null || value === undefined || value === "") return "—";
+  const numeric = Number(value);
   return new Intl.NumberFormat("el-GR", {
     style: "currency",
     currency: "EUR",

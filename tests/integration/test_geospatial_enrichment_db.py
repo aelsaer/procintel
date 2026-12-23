@@ -4,7 +4,7 @@ import hashlib
 import json
 import os
 import uuid
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 
 import httpx
 import pytest
@@ -73,7 +73,7 @@ async def test_geospatial_enrichment_and_locations_api(tmp_path, monkeypatch):
                     act_type="NOTICE",
                     title=raw["title"],
                     normalized_title=raw["title"].upper(),
-                    publication_date=date.today(),
+                    publication_date=datetime.now(timezone.utc).date(),
                     source_record_id=source_id,
                 )
             )
@@ -167,7 +167,7 @@ async def test_geospatial_enrichment_and_locations_api(tmp_path, monkeypatch):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             response = await client.get(
                 "/v1/analytics/locations",
-                params={"date_from": date.today().isoformat(), "date_to": date.today().isoformat()},
+                params={"date_from": datetime.now(timezone.utc).date().isoformat(), "date_to": datetime.now(timezone.utc).date().isoformat()},
             )
         assert response.status_code == 200
         point = next(item for item in response.json() if item["label"] == "ΔΟΚΙΜΟΧΩΡΙ")

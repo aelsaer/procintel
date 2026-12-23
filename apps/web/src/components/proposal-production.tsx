@@ -149,8 +149,8 @@ export function ProposalProduction({ processId }: { processId: string }) {
       {mode === "draft" ? (
         <>
           <div className="proposal-progress">
-            <span><strong>{proposal?.requirements_mapped ?? 0}/{proposal?.requirements_total ?? 0}</strong> απαιτήσεις με απάντηση</span>
-            <span><strong>{proposal?.approved_sections ?? 0}</strong> εγκεκριμένες</span>
+            <span><strong>{proposal?.requirements_mapped ?? "—"}/{proposal?.requirements_total ?? "—"}</strong> απαιτήσεις με απάντηση</span>
+            <span><strong>{proposal?.approved_sections ?? "—"}</strong> εγκεκριμένες</span>
             <button
               className="button button-primary"
               type="button"

@@ -282,15 +282,16 @@ function formatDate(value: string | null | undefined): string {
   return new Intl.DateTimeFormat("el-GR", { dateStyle: "medium" }).format(new Date(value));
 }
 
+// An unknown or not-yet-loaded figure shows as "—", never as a zero that looks like an answer.
 function formatNumber(value: number | string | null | undefined): string {
   const numeric = toNumber(value);
-  if (numeric === null) return "0";
+  if (numeric === null) return "—";
   return new Intl.NumberFormat("el-GR").format(numeric);
 }
 
 function formatCurrency(value: number | string | null | undefined): string {
   const numeric = toNumber(value);
-  if (numeric === null) return "0 €";
+  if (numeric === null) return "—";
   return new Intl.NumberFormat("el-GR", {
     style: "currency",
     currency: "EUR",
@@ -300,7 +301,7 @@ function formatCurrency(value: number | string | null | undefined): string {
 
 function compactCurrency(value: number | string | null | undefined): string {
   const numeric = toNumber(value);
-  if (numeric === null) return "0 €";
+  if (numeric === null) return "—";
   return new Intl.NumberFormat("el-GR", {
     style: "currency",
     currency: "EUR",
@@ -1024,11 +1025,10 @@ function GreeceMap({
       </div>
       <aside className="region-intelligence" aria-label="Κατάταξη περιφερειών">
         <div className="region-ranking">
-          {(rankedRegions.length ? rankedRegions : NUTS_REGIONS.map((region) => ({
-            nuts_code: region.code,
-            region_name: region.name,
-            act_count: 0,
-          }))).map((region) => (
+          {(rankedRegions.length
+            ? rankedRegions.map((region) => ({ nuts_code: region.nuts_code, region_name: region.region_name, act_count: region.act_count as number | null }))
+            : NUTS_REGIONS.map((region) => ({ nuts_code: region.code, region_name: region.name, act_count: null as number | null }))
+          ).map((region) => (
             <button
               key={region.nuts_code}
               type="button"
@@ -1036,7 +1036,7 @@ function GreeceMap({
               onClick={() => onFocus(region.nuts_code)}
             >
               <span><strong>{region.region_name}</strong><small>{region.nuts_code}</small></span>
-              <span className="region-count"><strong>{formatNumber(region.act_count)}</strong><i style={{ width: `${Math.max((region.act_count / maximum) * 100, 3)}%` }} /></span>
+              <span className="region-count"><strong>{formatNumber(region.act_count)}</strong><i style={{ width: `${Math.max(((region.act_count ?? 0) / maximum) * 100, 3)}%` }} /></span>
             </button>
           ))}
         </div>
@@ -2250,7 +2250,7 @@ export default function IntelligencePage() {
             )}
             {opportunityMode === "radar" && opportunityResults.query.isError && profileUpdatePhase !== "scoring" && <ErrorState error={opportunityResults.query.error} title="Δεν είναι διαθέσιμες οι ευκαιρίες" />}
             {opportunityMode === "radar" && (opportunityResults.query.isLoading || profileUpdatePhase === "saving" || profileUpdatePhase === "scoring") && <LoadingState label="Επαναϋπολογισμός ευκαιριών για το ενεργό προφίλ" />}
-            {opportunityMode === "radar" && !opportunityResults.query.isLoading && !["saving", "scoring"].includes(profileUpdatePhase) && !opportunities.length && (
+            {opportunityMode === "radar" && opportunityResults.query.isSuccess && !["saving", "scoring"].includes(profileUpdatePhase) && !opportunities.length && (
               <EmptyState title="Δεν υπάρχουν ακόμα ευκαιρίες για το προφίλ" detail={<IconLabel icon={Database}>Άλλαξε CPV/περιοχή ή επέκτεινε το διαθέσιμο dataset μήνα.</IconLabel>} />
             )}
             {opportunityMode === "radar" && !["saving", "scoring"].includes(profileUpdatePhase) && opportunities.length > 0 && (
@@ -2278,7 +2278,7 @@ export default function IntelligencePage() {
             )}
             {opportunityMode === "signals" && procurementSignals.query.isLoading && <LoadingState label="Ανάγνωση πρώιμων σημάτων" />}
             {opportunityMode === "signals" && procurementSignals.query.isError && <ErrorState error={procurementSignals.query.error} title="Δεν είναι διαθέσιμα τα πρώιμα σήματα" />}
-            {opportunityMode === "signals" && !procurementSignals.query.isLoading && !signals.length && <EmptyState title="Δεν υπάρχουν πρώιμα σήματα για το ενεργό προφίλ" detail="Τα αιτήματα, οι εγκρίσεις και οι λήξεις συμβάσεων ενημερώνονται στον καθημερινό κύκλο." />}
+            {opportunityMode === "signals" && procurementSignals.query.isSuccess && !signals.length && <EmptyState title="Δεν υπάρχουν πρώιμα σήματα για το ενεργό προφίλ" detail="Τα αιτήματα, οι εγκρίσεις και οι λήξεις συμβάσεων ενημερώνονται στον καθημερινό κύκλο." />}
             {opportunityMode === "signals" && signals.length > 0 && (
               <div className="signal-list">
                 {signals.map((signal) => (
@@ -2299,7 +2299,7 @@ export default function IntelligencePage() {
               </div>
             )}
             {opportunityMode === "pipeline" && pipelineResults.query.isLoading && <LoadingState label="Φόρτωση εμπορικού pipeline" />}
-            {opportunityMode === "pipeline" && !pipelineResults.query.isLoading && !pipeline.length && <EmptyState title="Το pipeline είναι κενό" detail="Αποθήκευσε μια ευκαιρία από το Radar για να ξεκινήσεις qualification." />}
+            {opportunityMode === "pipeline" && pipelineResults.query.isSuccess && !pipeline.length && <EmptyState title="Το pipeline είναι κενό" detail="Αποθήκευσε μια ευκαιρία από το Radar για να ξεκινήσεις qualification." />}
             {opportunityMode === "pipeline" && pipeline.length > 0 && <div className="pipeline-table" role="table" aria-label="Opportunity pipeline"><div className="pipeline-table-head" role="row"><span>Ευκαιρία</span><span>Stage</span><span>Priority</span><span>Score</span></div>{pipeline.map((item) => <div className="pipeline-table-row" role="row" key={item.id}><Link href={`/processes/${item.process_id}`}><strong>{item.process_title ?? item.process_id}</strong><small>{item.next_action ?? "Χωρίς επόμενο βήμα"}</small></Link><select value={item.stage} onChange={(event) => void changePipelineStage(item, event.target.value)} aria-label={`Stage για ${item.process_title}`}><option value="WATCHING">Watching</option><option value="QUALIFYING">Qualifying</option><option value="BID_NO_BID">Bid / No bid</option><option value="BIDDING">Bidding</option><option value="WON">Won</option><option value="LOST">Lost</option><option value="DROPPED">Dropped</option></select><Badge tone={item.priority === "HIGH" || item.priority === "URGENT" ? "amber" : "neutral"}>{item.priority}</Badge><strong>{item.opportunity_score ? Math.round(Number(item.opportunity_score)) : "-"}</strong></div>)}</div>}
           </div>
         )}

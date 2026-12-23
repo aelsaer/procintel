@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -31,7 +31,7 @@ async def test_opportunity_endpoints_exclude_expired_and_completed_processes(mon
     request_ids = [uuid.uuid4() for _ in range(4)]
     award_id = uuid.uuid4()
     token = f"lifecycleprobe{uuid.uuid4().hex[:10]}"
-    today = date.today()
+    today = datetime.now(timezone.utc).date()
     yesterday = today - timedelta(days=1)
     now = datetime.now(timezone.utc)
     engine = create_async_engine(_async_url())

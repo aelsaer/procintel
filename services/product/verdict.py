@@ -17,7 +17,7 @@ sentence says what is missing. It never guesses.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Iterable
 from zoneinfo import ZoneInfo
@@ -233,6 +233,22 @@ def _unread(facts: TenderFacts) -> bool:
 def greek_day(moment: datetime) -> str:
     """The date in Greece. A deadline at midnight is the end of the day before."""
     return (moment.astimezone(_ATHENS) - timedelta(minutes=1)).strftime("%d/%m/%Y")
+
+
+def as_of_now(verdict: str | None, headline: str | None, deadline: datetime | None, *,
+              now: datetime | None = None, thresholds: Thresholds = DEFAULT_THRESHOLDS) -> tuple[str | None, str | None]:
+    """A stored verdict as the tender page would give it today. The verdict is stored when
+    the tender is scored, but "little time to prepare" depends on the day it is read: a Go
+    stored a week ago is Consider once the deadline is under `min_days_to_prepare` away,
+    as the tender page says. A passed deadline is left as it was (the list marks it)."""
+    if verdict not in (GO, GO_WITH_PARTNER) or deadline is None:
+        return verdict, headline
+    moment = now or datetime.now(timezone.utc)
+    if deadline.tzinfo is None:
+        deadline = deadline.replace(tzinfo=timezone.utc)
+    if deadline <= moment or deadline - moment >= timedelta(days=thresholds.min_days_to_prepare):
+        return verdict, headline
+    return CONSIDER, f"Λίγος χρόνος για την προσφορά: η προθεσμία λήγει στις {greek_day(deadline)}."
 
 
 def _history_too_short(signals: BidSignals) -> bool:

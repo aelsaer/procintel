@@ -7,7 +7,7 @@ from __future__ import annotations
 import os
 import random
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import httpx
@@ -47,7 +47,7 @@ async def test_cost_and_margin_are_estimated_per_tender_until_the_profile_states
     engine = create_async_engine((DATABASE_URL or "").replace("postgresql://", "postgresql+asyncpg://", 1))
     tenant, source, company, process, notice, small, request = (uuid.uuid4() for _ in range(7))
     token, afm = uuid.uuid4().hex[:10], valid_afm()
-    now, today = datetime.now(timezone.utc), date.today()
+    now, today = datetime.now(timezone.utc), datetime.now(timezone.utc).date()
     monkeypatch.setenv("PROCINTEL_DEV_AUTH", "true")
     monkeypatch.setenv("PROCINTEL_DEV_TENANT_ID", str(tenant))
     monkeypatch.setenv("PROCINTEL_DEV_EMAIL", f"{token}@example.test")

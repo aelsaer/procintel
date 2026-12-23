@@ -102,7 +102,7 @@ async def test_open_tenders_regions_and_finding_a_tender():
 
         async with engine.connect() as conn:
             context = Context(conn=conn, workspace=Workspace(tenant_id=uuid.uuid4()), page=PageFilters(),
-                              today=dt.date.today(), regions=[{"code": regions[0], "name": f"Περιφέρεια {token} 0"}])
+                              today=dt.datetime.now(dt.timezone.utc).date(), regions=[{"code": regions[0], "name": f"Περιφέρεια {token} 0"}])
             resolved = await resolve_scope(context, topic=f"χαρτογράφηση {token}", whole_history=True)
             assert resolved.scope.cpv_likes == (code.rstrip("0") + "%",)
 

@@ -47,6 +47,7 @@ from services.search_index.lexical import (
     taxonomy_cpv_patterns,
 )
 from services.product.entitlements import EntitlementLimitExceeded, consume_entitlement
+from services.product.verdict import as_of_now
 
 from ..auth import get_current_user, require_role
 from ..db import get_conn, get_tenant_scoped_conn
@@ -532,6 +533,8 @@ async def tenant_opportunities(
     results = []
     for row in rows:
         official_url, document_url = links_for_display_identifier("ADAM", row.adam)
+        # As the tender page says it today, not as it was when the tender was scored.
+        verdict, verdict_headline = as_of_now(row.verdict, row.verdict_headline, row.deadline)
         results.append(OpportunityIntelligenceResponse(
             process_id=str(row.process_id), title=row.title,
             buyer_id=str(row.buyer_entity_id) if row.buyer_entity_id else None, buyer_name=row.buyer_name,
@@ -550,9 +553,11 @@ async def tenant_opportunities(
                 "effect": "Opportunity remains visible while tenant scoring is prepared",
             }],
             pipeline_stage=row.pipeline_stage,
-            verdict=row.verdict, verdict_headline=row.verdict_headline, verdict_certainty=row.verdict_certainty,
+            verdict=verdict, verdict_headline=verdict_headline, verdict_certainty=row.verdict_certainty,
         ))
-    return results
+    # Keep the list's order: Go first, then by score, as the query sorted it.
+    order = {"GO": 0, "GO_WITH_PARTNER": 1, "SKIP": 3}
+    return sorted(results, key=lambda item: order.get(item.verdict or "", 2))
 
 
 @router.get("/market-dashboard", response_model=dict[str, Any])
@@ -614,7 +619,7 @@ async def market_dashboard(
     concentration = (await conn.execute(sa.text(
         f"""
         WITH filtered_contracts AS (
-            SELECT DISTINCT contract.id, contract.amount_net
+            SELECT DISTINCT contract.id, contract.amount_net, contract.amount_gross
             FROM procurement_acts contract
             WHERE contract.act_type='CONTRACT' AND contract.is_current=TRUE
               AND procintel_act_is_analytics_eligible(contract.id)

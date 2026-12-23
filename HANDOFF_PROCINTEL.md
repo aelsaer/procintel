@@ -44,6 +44,28 @@ it is checked. The review script (read-only, Playwright + axe) is
      in a quiet moment; until then the company page's buyer-dependency euros
      still include VAT.
 
+2. **The tender list is the first screen** (5e97f50).
+   - `/` opens on "Διαγωνισμοί για την εταιρεία σας": a sortable table
+     (`components/opportunity-table.tsx`) with Αξίζει / Θέλει σκέψη / Όχι
+     filters and counts, 25 rows a page, sorted by fit, deadline or value.
+   - The other tabs (before a direct award, coming up, early signals,
+     tracked) load only when opened. The profile moved to its own view
+     (`?view=home`) without the market pulse and repeated lists.
+
+3. **Unknown figures say so; the list's verdict is as of today.**
+   - While a figure loads or is missing the pages show "—", never 0 or
+     0 €; "nothing found" appears only after the request succeeded.
+   - Stored verdicts are written when a tender is scored, but "little time
+     to prepare" (under 5 days) depends on today. `verdict.as_of_now()`
+     applies it when the list is read, so the list says what the tender page
+     says (Παλλήνη: Θέλει σκέψη on both).
+   - Fixed with it: the market dashboard's concentration query lacked the
+     gross amount `own_amount_sql()` needs (regression from item 1), and ten
+     integration tests used the local date while Postgres runs on UTC, so
+     they failed between 00:00 and 02:00 Athens time.
+   - Tests: `tests/unit/test_verdict_as_of_now.py`, the end of
+     `tests/integration/test_verdict_db.py`.
+
 ## 23 December (evening) — pages count like the chat; price check and company comparison
 
 What changed (committed and pushed as d6dd9e1 and a0b07a9):

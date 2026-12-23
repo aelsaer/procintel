@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import httpx
@@ -54,7 +54,7 @@ async def test_small_requests_in_the_field_are_listed_until_invited_or_too_old(m
     repeat_buyer, rival, own = (uuid.uuid4() for _ in range(3))
     token = uuid.uuid4().hex[:10]
     afm = valid_afm(str(uuid.uuid4().int)[:8])
-    today = date.today()
+    today = datetime.now(timezone.utc).date()
     monkeypatch.setattr(repeat_purchase, "load_calibration", lambda: REPEATS)
     monkeypatch.setenv("PROCINTEL_DEV_AUTH", "true")
     monkeypatch.setenv("PROCINTEL_DEV_TENANT_ID", str(tenant))

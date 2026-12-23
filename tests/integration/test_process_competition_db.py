@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 import sqlalchemy as sa
@@ -28,7 +28,7 @@ async def test_likely_rivals_come_from_the_buyer_and_the_cpv_market() -> None:
     engine = create_async_engine((DATABASE_URL or "").replace("postgresql://", "postgresql+asyncpg://", 1))
     token = uuid.uuid4().hex[:10]
     source = uuid.uuid4()
-    today = date.today()
+    today = datetime.now(timezone.utc).date()
     companies = {name: uuid.uuid4() for name in ("buyer", "other buyer", "winner", "both", "buyer only",
                                                  "act cpv", "process cpv", "unrelated")}
     # name: (buyer, process CPV, act CPV or None, supplier, days ago)

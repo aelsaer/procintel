@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -33,7 +33,7 @@ async def test_verdict_endpoint_reads_profile_deadlines_and_awards(monkeypatch) 
     engine = create_async_engine((DATABASE_URL or "").replace("postgresql://", "postgresql+asyncpg://", 1))
     tenant, source, winner = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     token = uuid.uuid4().hex[:10]
-    now, today = datetime.now(timezone.utc), date.today()
+    now, today = datetime.now(timezone.utc), datetime.now(timezone.utc).date()
     names = ("ours", "other field", "awarded", "corrected", "unclear")
     processes = {name: uuid.uuid4() for name in names}
     monkeypatch.setenv("PROCINTEL_DEV_AUTH", "true")
@@ -138,6 +138,22 @@ async def test_verdict_endpoint_reads_profile_deadlines_and_awards(monkeypatch) 
                 (str(processes["ours"]), "CONSIDER"), (str(processes["other field"]), "SKIP"),
             ]
             assert rows[0]["verdict_headline"] == found["ours"]["headline"]
+
+            # A Go stored days ago turns to "think about it" once fewer than
+            # five days are left, as the tender page says, without a rescore.
+            soon = now + timedelta(days=2)
+            async with engine.begin() as conn:
+                await conn.execute(sa.update(tender_verdicts).where(
+                    tender_verdicts.c.tenant_id == tenant, tender_verdicts.c.process_id == processes["ours"],
+                ).values(verdict="GO", headline="Αξίζει να το δείτε."))
+                await conn.execute(sa.update(procurement_acts).where(
+                    procurement_acts.c.id == acts["ours"]["id"]).values(submission_deadline=soon))
+            rows = (await client.get("/v1/intelligence/opportunities")).json()
+            ours = next(row for row in rows if row["process_id"] == str(processes["ours"]))
+            assert ours["verdict"] == "CONSIDER"
+            assert ours["verdict_headline"].startswith("Λίγος χρόνος για την προσφορά")
+            page = (await client.get(f"/v1/bid-reports/{processes['ours']}/verdict")).json()
+            assert page["verdict"] == "CONSIDER"
     finally:
         async with engine.begin() as conn:
             ids = [row["id"] for row in acts.values()]

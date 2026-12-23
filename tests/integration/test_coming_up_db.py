@@ -39,7 +39,7 @@ async def test_coming_up_lists_yearly_services_in_the_field_not_yet_signed_again
     engine = create_async_engine((DATABASE_URL or "").replace("postgresql://", "postgresql+asyncpg://", 1))
     tenant, source, buyer, supplier = uuid.uuid4(), uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     token = uuid.uuid4().hex[:10]
-    today = date.today()
+    today = datetime.now(timezone.utc).date()
     year_ago = today - timedelta(days=360)
     monkeypatch.setenv("PROCINTEL_DEV_AUTH", "true")
     monkeypatch.setenv("PROCINTEL_DEV_TENANT_ID", str(tenant))

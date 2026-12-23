@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 import uuid
-from datetime import date, timedelta, datetime, timezone
+from datetime import timedelta, datetime, timezone
 
 import httpx
 import pytest
@@ -37,7 +37,7 @@ async def test_framework_sweep_and_billing_lifecycle(monkeypatch):
     monkeypatch.setenv('STRIPE_PRICE_STARTER_MONTHLY', 'price_starter')
     engine = create_async_engine(DATABASE_URL.replace('postgresql://', 'postgresql+asyncpg://', 1))
     framework = uuid.uuid4()
-    today = date.today()
+    today = datetime.now(timezone.utc).date()
     try:
         async with engine.begin() as conn:
             source_id = uuid.uuid4()
@@ -129,7 +129,7 @@ async def test_lot_process_merge_and_conservative_unit_benchmarks():
                 process, act = uuid.uuid4(), uuid.uuid4()
                 await conn.execute(procurement_processes.insert().values(id=process, public_id=f'{token}-{index}', title='Unit price test'))
                 await conn.execute(procurement_acts.insert().values(id=act, act_type='CONTRACT', title='Unit price test',
-                    source_record_id=source, publication_date=date.today(), source_details={}))
+                    source_record_id=source, publication_date=datetime.now(timezone.utc).date(), source_details={}))
                 lines = [{'description': f'Sugar {token}', 'quantity': 1000, 'unit': 'g',
                           'cost_without_vat': index + 1, 'cpv_codes': ['15830000'], 'lot_id': 'LOT-1'}]
                 lots = explicit_lots({'lots': [{'id': 'LOT-1', 'title': 'Food', 'currency': 'EUR',
