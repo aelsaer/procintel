@@ -17,10 +17,77 @@ Switching the app to that candidate would lose workspaces, users, documents and
 ΓΕΜΗ data. The 1 December measurements ("3% of contracts name a supplier")
 describe `procintel`; the live database has 13–15%.
 
+## 23 December (evening) — pages count like the chat; price check and company comparison
+
+What changed (committed and pushed as d6dd9e1 and a0b07a9):
+
+- **One count for pages and chat.** `services/analytics/records.py` holds
+  `market_summary`, `cpv_mix` and `company_record`. They give one count per tender,
+  contracts over awards, the latest amendment, the company's own share, and no
+  payments.
+  - The buyer page, buyer suppliers, buyer intelligence, company page, supplier
+    intelligence, competitor profile and the competitor list now use them.
+  - Live, with ITML's tenant:
+    - ΚτΠ: 344 tenders, 1.79 bn € (was 16.4 bn €).
+    - Uni Systems: 577 tenders, 774.0 M €, 277 buyers, the same on every page and
+      in the chat.
+    - Uni Systems at ΚτΠ: 23 tenders, 283 M €.
+  - The labels say "διαγωνισμοί".
+  - Not changed: the `supplier_dependency` mart (buyer dependency on the company
+    page) and the buyer page's map values still sum records. The competitor
+    list's exposure and buyer counts still include payment acts.
+- **One company's tenders start from its own acts.** `Scope.supplier_id` builds a
+  `supplier_acts` CTE in `taxonomy_ctes`, and the subject's CPV and title matches
+  are looked for only among those acts. Same counts; with a subject, Uni Systems
+  went from 5.7 s to 1.1 s.
+- **Chat tool `price_check`** (`services/analytics/price_check.py`). It uses the
+  bid report's comparison group (signal P-01).
+  - Past winners' discounts (25%, median, 75%), turned into euros for this
+    tender's budget, plus the size of similar contracts.
+  - The buyer's own record when it has at least 3 priced tenders.
+  - The 10 past tenders closest in size, newest first.
+  - Awards that only repeat the budget are not prices.
+- **Chat tool `compare_companies`** (2–4 companies by name, ΑΦΜ or «εμείς»).
+  - For each company: tenders, money, buyers, money per tender and main CPV codes.
+  - The buyers they share, and head-to-head records. Head-to-head covers only
+    award decisions that list every bidder, which is partial coverage, and for
+    the big firms it is usually 0.
+  - With no subject it covers all their work, not our field
+    (`resolve_scope(profile_default=False)`).
+  - Sole traders are refused without repeating the name.
+- **Finding a tender by its buyer.** When the title words find nothing, words
+  that name few buyers (≤ 100 names, e.g. «Περιστερίου», not «Δήμου») choose the
+  buyers. Every word must then be in the tender's title or the buyer's name.
+- **Tests and validation:**
+  - `tests/unit/test_price_check.py`.
+  - The comparison in `test_top_suppliers_db.py`, the price tool in
+    `test_price_check_db.py` and the buyer-word search in
+    `test_assistant_tools_db.py`.
+  - `test_price_check_db.py` failed alone on a fresh database (5 priced tenders,
+    not 7), both before and after these changes: the stored calibration
+    limited the window to 4 months. The test now pins `usable_months`.
+  - Suites: unit + contract 1056 passed. Integration on fresh
+    `procintel_full_test_1223h`: 142 passed, 5 skipped. Web: tsc and eslint
+    clean.
+  - Eval: 7 new questions (`price-*`, `comp-*`); all pass on live data
+    (4–9 s each).
+- Deployed: api (twice) and web, 23 Dec 14:20–14:40 UTC. Not rebuilt:
+  job-worker, platform-maintenance and ingestion-scheduler (none serves these
+  answers; the job-worker was mid-job).
+- **Postgres `shared_buffers` = 2 GB** (approved). `ALTER SYSTEM` is written to
+  `postgresql.auto.conf` and takes effect at the next Postgres restart. The
+  restart is waiting because the 22 Dec cycle is still fetching ΚΗΜΔΗΣ payments
+  (400–600 an hour, cursor at 15 Dec). A restart now would fail the cycle without
+  advancing the cursor, and tomorrow's cycle would fetch those 7 days again.
+  Restart in the gap after the cycle logs "next daily ingestion" and before
+  02:30, then check `SHOW shared_buffers` and re-time the competitor list.
+
 ## 23 December — state of the background jobs (afternoon)
 
-- `procintel-catchup-1221` (`run-once`, started 21 Dec 08:28) is still
-  running: it finished the marts and pre-tender signals and was crawling
+- `procintel-catchup-1221` finished at 14:14 Athens time (exit 0; its last step
+  was the web-intel financials).
+- Before that, `procintel-catchup-1221` (`run-once`, started 21 Dec 08:28) had
+  finished the marts and pre-tender signals and was crawling
   company websites at 15:00. Two marts failed in it: `cycle_time_metrics`
   ("could not resize shared memory segment … No space left on device", while
   the scheduler's 22 Dec cycle ran at the same time) and `renewal_signals`
