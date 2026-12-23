@@ -226,15 +226,15 @@ test("radar never presents an expired deadline as an open opportunity", async ({
 
   await page.goto("/");
   await openSidebarView(page, "Ευκαιρίες");
-  await expect(page.getByText("Έληξε", { exact: true })).toBeVisible();
-  await expect(page.getByText("Deadline μη διαθέσιμο", { exact: true })).toBeVisible();
-  await expect(page.getByText("Ανοικτή ευκαιρία", { exact: true })).toBeVisible();
-  await expect(page.getByText("Ευκαιρία", { exact: true })).toHaveCount(0);
+  await expect(page.locator(".deadline.is-expired")).toHaveCount(1);
+  await expect(page.locator(".deadline.is-expired")).toContainText("Έληξε");
+  await expect(page.getByText("Χωρίς προθεσμία", { exact: true })).toBeVisible();
+  await expect(page.locator(".deadline:not(.is-expired):not(.is-none)")).toHaveCount(1);
 
-  const firstCard = page.locator(".opportunity-card").first();
+  const firstCard = page.locator(".opportunity-table tbody tr").first();
   const cardBox = await firstCard.boundingBox();
   expect(cardBox).not.toBeNull();
-  for (const control of await firstCard.locator(".opportunity-actions > *").all()) {
+  for (const control of await firstCard.locator(".opportunity-row-actions > *").all()) {
     await expect(control).toBeVisible();
     const controlBox = await control.boundingBox();
     expect(controlBox).not.toBeNull();

@@ -5,8 +5,10 @@ async function expectNoHorizontalOverflow(page: import("@playwright/test").Page)
   expect(overflow).toBeLessThanOrEqual(1);
 }
 
-test("company radar is the primary workspace", async ({ page }, testInfo) => {
+test("the tender list is the first screen; the company profile keeps the radar settings", async ({ page }, testInfo) => {
   await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Διαγωνισμοί για την εταιρεία σας" })).toBeVisible();
+  await page.goto("/?view=home");
 
   await expect(page.getByRole("heading", { name: "Δραστηριότητα και μόνιμη στόχευση" })).toBeVisible();
   await expect(page.getByRole("navigation").getByRole("button")).toHaveCount(7);

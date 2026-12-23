@@ -1,10 +1,11 @@
 "use client";
 
-import { FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useCustom, useLogout } from "@refinedev/core";
 import Link from "next/link";
 import dynamic from "next/dynamic";
 import { CopilotTable } from "@/components/copilot-table";
+import { OpportunityTable } from "@/components/opportunity-table";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   Activity,
@@ -13,6 +14,7 @@ import {
   BarChart3,
   Bell,
   BellRing,
+  CalendarClock,
   Bot,
   Bookmark,
   Building2,
@@ -40,8 +42,6 @@ import {
   Send,
   Sparkles,
   Target,
-  ThumbsDown,
-  ThumbsUp,
   UsersRound,
   X,
   Trophy,
@@ -57,7 +57,6 @@ import { DataCoveragePanel } from "@/components/data-coverage-panel";
 import { OnboardingExperience } from "@/components/onboarding-experience";
 import { FrameworksWorkspace } from "@/components/frameworks-workspace";
 import { SectorProfilePicker } from "@/components/sector-profile-picker";
-import { VerdictLabel } from "@/components/tender-verdict";
 import {
   Badge,
   EmptyState,
@@ -115,6 +114,7 @@ const InteractiveGreeceMap = dynamic(
 type HealthResponse = { status: string };
 type QueryKind = "ADA" | "ADAM" | "AFM" | "TEXT" | "EMPTY";
 type WorkspaceView = "home" | "opportunities" | "alerts" | "competitors" | "frameworks" | "analytics" | "archive";
+type OpportunityMode = "radar" | "direct" | "coming" | "signals" | "pipeline";
 type ProfileUpdatePhase = "idle" | "saving" | "scoring" | "ready" | "error";
 
 type BusinessProfile = BusinessScope;
@@ -567,97 +567,13 @@ function SearchResultCard({ item }: { item: SearchResultItem }) {
   );
 }
 
-const OPPORTUNITY_PAGE = 10;
-
-/** Worth a look first; tenders to skip stay reachable but folded away. */
-function OpportunityList({
-  opportunities,
-  renderCard,
-}: {
-  opportunities: OpportunityIntelligenceResponse[];
-  renderCard: (item: OpportunityIntelligenceResponse) => ReactNode;
-}) {
-  const [shown, setShown] = useState(OPPORTUNITY_PAGE);
-  const [showSkipped, setShowSkipped] = useState(false);
-  const open = opportunities.filter((item) => item.verdict !== "SKIP");
-  const skipped = opportunities.filter((item) => item.verdict === "SKIP");
-  return (
-    <div className="opportunity-list compact-list-panel">
-      {open.slice(0, shown).map(renderCard)}
-      {!open.length && <p className="opportunity-list-note">Κανένας ανοιχτός διαγωνισμός δεν αξίζει τον χρόνο σας αυτή τη στιγμή.</p>}
-      {open.length > shown && (
-        <button className="button button-secondary" type="button" onClick={() => setShown(shown + OPPORTUNITY_PAGE)}>
-          Εμφάνιση περισσότερων ({open.length - shown})
-        </button>
-      )}
-      {skipped.length > 0 && (
-        <button className="button button-ghost" type="button" aria-expanded={showSkipped} onClick={() => setShowSkipped(!showSkipped)}>
-          {showSkipped ? "Απόκρυψη" : "Εμφάνιση"} όσων λέμε να προσπεράσετε ({skipped.length})
-        </button>
-      )}
-      {showSkipped && skipped.map(renderCard)}
-    </div>
-  );
-}
-
-function OpportunityCard({
-  item,
-  saved,
-  feedback,
-  onSave,
-  onFeedback,
-}: {
-  item: OpportunityIntelligenceResponse;
-  saved: boolean;
-  feedback?: RelevanceFeedbackResponse["label"];
-  onSave: () => void;
-  onFeedback: (label: RelevanceFeedbackResponse["label"]) => void;
-}) {
-  const href = `/processes/${item.process_id}`;
-  const [renderedAt] = useState(() => Date.now());
-  const deadlinePassed = item.deadline !== null
-    && new Date(item.deadline).getTime() < renderedAt;
-  const content = (
-    <>
-      <div className="opportunity-verdict"><VerdictLabel verdict={item.verdict} /></div>
-      <div className="opportunity-main">
-        <div className="result-badges">
-          <Badge tone={deadlinePassed ? "red" : item.deadline ? "green" : "amber"}>
-            {deadlinePassed ? "Έληξε" : item.deadline ? "Ανοικτή ευκαιρία" : "Deadline μη διαθέσιμο"}
-          </Badge>
-          {item.cpv_codes.slice(0, 2).map((code) => (
-            <Badge key={code} tone="blue">
-              CPV {code}
-            </Badge>
-          ))}
-          {item.locations.slice(0, 2).map((location) => (
-            <Badge key={location} tone="amber">
-              {location}
-            </Badge>
-          ))}
-        </div>
-        <h3>{item.title ?? "Χωρίς τίτλο"}</h3>
-        {item.verdict_headline && <p className="opportunity-why">{item.verdict_headline}</p>}
-        <div className="opportunity-meta">
-          <span>{item.buyer_name ?? "Άγνωστος φορέας"}</span>
-          <span>{formatCurrency(item.amount)}</span>
-          <span>{item.deadline ? `Λήξη ${formatDate(item.deadline)}` : "Χωρίς δηλωμένη λήξη"}</span>
-          {item.locations[0] && <span><MapPinned size={13} /> {item.locations.slice(0, 2).join(" · ")}</span>}
-        </div>
-      </div>
-      <div className="opportunity-actions">
-        <button className={`icon-button ${feedback === "RELEVANT" ? "is-selected" : ""}`} type="button" onClick={() => onFeedback("RELEVANT")} aria-label="Σήμανση ως σχετική" title="Σχετική για την επιχείρηση"><ThumbsUp size={15} fill={feedback === "RELEVANT" ? "currentColor" : "none"} /></button>
-        <button className={`icon-button ${feedback === "IRRELEVANT" ? "is-selected is-danger" : ""}`} type="button" onClick={() => onFeedback("IRRELEVANT")} aria-label="Σήμανση ως άσχετη" title="Άσχετη για την επιχείρηση"><ThumbsDown size={15} fill={feedback === "IRRELEVANT" ? "currentColor" : "none"} /></button>
-        <button className="icon-button" type="button" onClick={onSave} disabled={saved} aria-label={saved ? "Αποθηκευμένη ευκαιρία" : "Αποθήκευση στο pipeline"} title={saved ? "Στο pipeline" : "Αποθήκευση στο pipeline"}><Bookmark size={16} fill={saved ? "currentColor" : "none"} /></button>
-        {item.official_url && <a className="icon-button" href={item.official_url} target="_blank" rel="noreferrer" aria-label="Άνοιγμα επίσημης εγγραφής" title="Επίσημη εγγραφή"><ExternalLink size={16} /></a>}
-        {item.document_url && <a className="icon-button" href={item.document_url} target="_blank" rel="noreferrer" aria-label="Άνοιγμα εγγράφου προκήρυξης" title="Έγγραφο προκήρυξης"><Download size={16} /></a>}
-        <Link className="icon-button" href={href} aria-label="Άνοιγμα ευκαιρίας"><ArrowUpRight size={18} /></Link>
-      </div>
-    </>
-  );
-
-  return <article className="opportunity-card">{content}</article>;
-}
+const OPPORTUNITY_MODES: Array<{ mode: OpportunityMode; label: string; icon: typeof Home }> = [
+  { mode: "radar", label: "Διαγωνισμοί", icon: Target },
+  { mode: "direct", label: "Πριν την απευθείας ανάθεση", icon: Clock3 },
+  { mode: "coming", label: "Τι έρχεται", icon: CalendarClock },
+  { mode: "signals", label: "Πρώιμα σήματα", icon: Activity },
+  { mode: "pipeline", label: "Παρακολούθηση", icon: ListTodo },
+];
 
 function Sidebar({
   active,
@@ -671,13 +587,13 @@ function Sidebar({
   onRefreshHealth: () => void;
 }) {
   const items: Array<{ id: WorkspaceView; label: string; icon: typeof Home }> = [
-    { id: "home", label: "Εταιρικό προφίλ", icon: Building2 },
     { id: "opportunities", label: "Ευκαιρίες", icon: BellRing },
-    { id: "alerts", label: "Alerts", icon: Bell },
     { id: "competitors", label: "Ανταγωνισμός", icon: UsersRound },
-    { id: "frameworks", label: "Frameworks", icon: Route },
     { id: "analytics", label: "Analytics", icon: BarChart3 },
     { id: "archive", label: "Αρχείο", icon: FileSearch },
+    { id: "alerts", label: "Alerts", icon: Bell },
+    { id: "frameworks", label: "Frameworks", icon: Route },
+    { id: "home", label: "Εταιρικό προφίλ", icon: Building2 },
   ];
 
   return (
@@ -720,13 +636,6 @@ function ProfileHome({
   description,
   descriptionChanged,
   suggestions,
-  overview,
-  expandedArchive,
-  opportunities,
-  comingUp,
-  comingUpLoading,
-  directAward,
-  directAwardLoading,
   onDescriptionChange,
   onProfileChange,
   onApply,
@@ -744,13 +653,6 @@ function ProfileHome({
   description: string;
   descriptionChanged: boolean;
   suggestions: ProfileSuggestion[];
-  overview: MarketOverviewResponse | null;
-  expandedArchive: boolean;
-  opportunities: OpportunityIntelligenceResponse[];
-  comingUp: ComingUpResponse[];
-  comingUpLoading: boolean;
-  directAward: DirectAwardWatchResponse[];
-  directAwardLoading: boolean;
   onDescriptionChange: (value: string) => void;
   onProfileChange: (profile: BusinessProfile) => void;
   onApply: () => void;
@@ -1082,34 +984,6 @@ function ProfileHome({
 
       <DataCoveragePanel compact onOpen={onOpenSources} />
 
-      {expandedArchive ? <div className="scope-fallback-notice"><Database size={15} /><span>Δεν υπάρχουν πράξεις στο επιλεγμένο προφίλ και διάστημα. Τα KPI παραμένουν στο επιλεγμένο scope και δεν αναμιγνύονται με το σύνολο της βάσης.</span></div> : null}
-      <section className="market-pulse" aria-label="Σύνοψη ενεργού market">
-        <div className="pulse-metric"><span><BellRing size={17} /></span><strong>{formatNumber(opportunities.length)}</strong><small>radar τελευταίων 120 ημερών</small></div>
-        <div className="pulse-metric"><span><FileSearch size={17} /></span><strong>{formatNumber(overview?.opportunity_count)}</strong><small>ευκαιρίες στο επιλεγμένο διάστημα</small></div>
-        <div className="pulse-metric"><span><Euro size={17} /></span><strong>{compactCurrency(overview?.recorded_contract_value)}</strong><small>συμβάσεις στο επιλεγμένο διάστημα</small></div>
-        <div className="pulse-metric"><span><MapPinned size={17} /></span><strong>{formatNumber(overview?.acts_with_geo)}</strong><small>γεωσήμανση στο επιλεγμένο διάστημα</small></div>
-      </section>
-
-      <section className="home-opportunities" aria-labelledby="home-opportunities-title">
-        <div className="section-heading compact-heading">
-          <div><span className="eyebrow">Best matches</span><h2 id="home-opportunities-title">Πρόσφατα σήματα για την επιχείρηση</h2></div>
-        </div>
-        <div className="home-opportunity-list">
-          {opportunities.filter((item) => item.verdict !== "SKIP").slice(0, 3).map((item) => {
-            const content = <>
-              <VerdictLabel verdict={item.verdict} />
-              <span className="home-opportunity-copy"><strong>{item.title ?? "Χωρίς τίτλο"}</strong><small><Building2 size={13} /> {item.buyer_name ?? "Άγνωστος φορέας"}</small></span>
-              <span className="home-opportunity-meta"><strong>{formatCurrency(item.amount)}</strong><small><Clock3 size={13} /> {item.deadline ? formatDate(item.deadline) : "χωρίς λήξη"}</small></span>
-              <ChevronRight size={17} aria-hidden="true" />
-            </>;
-            return <Link key={item.process_id} className="home-opportunity-row" href={`/processes/${item.process_id}`}>{content}</Link>;
-          })}
-          {!opportunities.length && <EmptyState title="Δεν υπάρχουν ακόμα ταιριαστά σήματα" detail="Εφάρμοσε διαφορετικό CPV ή μεγαλύτερο χρονικό παράθυρο." />}
-        </div>
-      </section>
-
-      <DirectAwardSection items={directAward} loading={directAwardLoading} />
-      <ComingUpSection items={comingUp} loading={comingUpLoading} />
     </div>
   );
 }
@@ -1340,7 +1214,7 @@ function repeatNote(item: DirectAwardWatchResponse): { text: string; tone: "your
 }
 
 /** Requests for funds that will most likely be given without a tender: the moment to ask to be invited. */
-function DirectAwardSection({ items, loading }: { items: DirectAwardWatchResponse[]; loading: boolean }) {
+function DirectAwardSection({ items, loading, error = null }: { items: DirectAwardWatchResponse[]; loading: boolean; error?: unknown }) {
   const basis = items[0];
   const direct = percentRange(items.map((item) => item.direct_pct));
   const uninvited = percentRange(items.map((item) => item.uninvited_pct));
@@ -1353,7 +1227,8 @@ function DirectAwardSection({ items, loading }: { items: DirectAwardWatchRespons
         <div><span className="eyebrow">Πριν την απευθείας ανάθεση</span><h2 id="direct-award-title">Αιτήματα που μάλλον θα δοθούν χωρίς διαγωνισμό</h2></div>
       </div>
       {loading && <LoadingState label="Αναζήτηση πρόσφατων αιτημάτων" />}
-      {!loading && !items.length && (
+      {Boolean(error) && <ErrorState error={error} title="Δεν φορτώθηκαν τα αιτήματα" />}
+      {!loading && !error && !items.length && (
         <EmptyState
           title="Κανένα πρόσφατο αίτημα στο αντικείμενό σας δεν περιμένει απευθείας ανάθεση"
           detail="Εμφανίζονται αιτήματα για δαπάνη σε ποσά όπου η απευθείας ανάθεση είναι ο κανόνας, όσο δεν έχει βγει ακόμη πρόσκληση ή σύμβαση."
@@ -1398,7 +1273,7 @@ function DirectAwardSection({ items, loading }: { items: DirectAwardWatchRespons
   );
 }
 
-function ComingUpSection({ items, loading }: { items: ComingUpResponse[]; loading: boolean }) {
+function ComingUpSection({ items, loading, error = null }: { items: ComingUpResponse[]; loading: boolean; error?: unknown }) {
   const basis = items[0];
   return (
     <section className="home-opportunities coming-up" aria-labelledby="coming-up-title">
@@ -1406,7 +1281,8 @@ function ComingUpSection({ items, loading }: { items: ComingUpResponse[]; loadin
         <div><span className="eyebrow">Τι έρχεται</span><h2 id="coming-up-title">Μπορεί να ξαναγίνουν τους επόμενους 3 μήνες</h2></div>
       </div>
       {loading && <LoadingState label="Αναζήτηση συμβάσεων που κλείνουν χρόνο" />}
-      {!loading && !items.length && (
+      {Boolean(error) && <ErrorState error={error} title="Δεν φορτώθηκαν οι συμβάσεις που κλείνουν χρόνο" />}
+      {!loading && !error && !items.length && (
         <EmptyState
           title="Καμία ετήσια σύμβαση στο αντικείμενό σας δεν κλείνει χρόνο τους επόμενους 3 μήνες"
           detail="Εμφανίζονται μόνο ετήσιες συμβάσεις υπηρεσιών: μόνο σε αυτές η επέτειος προβλέπει πότε ξαναγίνεται η ανάθεση."
@@ -1607,7 +1483,7 @@ export default function IntelligencePage() {
   const requestedView = searchParams.get("view") as WorkspaceView | null;
   const [profileDraft, setProfileDraft] = useState<BusinessProfile>(DEFAULT_PROFILE);
   const [appliedProfile, setAppliedProfile] = useState<BusinessProfile>(DEFAULT_PROFILE);
-  const [activeView, setActiveView] = useState<WorkspaceView>(initialArchiveQuery ? "archive" : requestedView ?? "home");
+  const [activeView, setActiveView] = useState<WorkspaceView>(initialArchiveQuery ? "archive" : requestedView ?? "opportunities");
   const [archiveInput, setArchiveInput] = useState(initialArchiveQuery);
   const [archiveQuery, setArchiveQuery] = useState(initialArchiveQuery);
   const [hiddenSavedSearchIds, setHiddenSavedSearchIds] = useState<string[]>([]);
@@ -1624,7 +1500,7 @@ export default function IntelligencePage() {
   const [profileHydrated, setProfileHydrated] = useState(false);
   const [assistantLocations, setAssistantLocations] = useState<GeocodedLocationAnalyticsResponse[]>([]);
   const [assistantBusy, setAssistantBusy] = useState(false);
-  const [opportunityMode, setOpportunityMode] = useState<"radar" | "signals" | "pipeline">("radar");
+  const [opportunityMode, setOpportunityMode] = useState<OpportunityMode>("radar");
   const [opportunitySearchInput, setOpportunitySearchInput] = useState("");
   const [opportunitySearch, setOpportunitySearch] = useState("");
   const [analyticsMode, setAnalyticsMode] = useState<"market" | "geography" | "europe" | "relationships" | "sources" | "exports">("geography");
@@ -1713,11 +1589,8 @@ export default function IntelligencePage() {
     config: { query: profileQuery },
     queryOptions: {
       retry: 1,
-      enabled: activeView === "home" || (activeView === "analytics" && ["market", "geography"].includes(analyticsMode)),
+      enabled: activeView === "analytics" && ["market", "geography"].includes(analyticsMode),
     },
-  });
-  const overallMarketOverview = useCustom<MarketOverviewResponse>({
-    url: "/v1/analytics/market-overview", method: "get", queryOptions: { retry: 1, enabled: activeView === "home" },
   });
 
   const regionAnalytics = useCustom<RegionAnalyticsResponse[]>({
@@ -1765,14 +1638,14 @@ export default function IntelligencePage() {
     url: "/v1/intelligence/direct-award-watch",
     method: "get",
     config: { query: { limit: 20 } },
-    queryOptions: { retry: 1, enabled: activeView === "home" },
+    queryOptions: { retry: 1, enabled: activeView === "opportunities" && opportunityMode === "direct" },
   });
 
   const comingUpResults = useCustom<ComingUpResponse[]>({
     url: "/v1/intelligence/coming-up",
     method: "get",
     config: { query: { limit: 20 } },
-    queryOptions: { retry: 1, enabled: activeView === "home" },
+    queryOptions: { retry: 1, enabled: activeView === "opportunities" && opportunityMode === "coming" },
   });
 
   const riskIndicators = useCustom<RiskIndicatorResponse[]>({
@@ -1876,8 +1749,6 @@ export default function IntelligencePage() {
   });
 
   const scopedOverview = marketOverview.query.isSuccess ? marketOverview.result.data : null;
-  const allOverview = overallMarketOverview.query.isSuccess ? overallMarketOverview.result.data : null;
-  const expandedArchive = Boolean(scopedOverview && scopedOverview.act_count === 0 && allOverview?.act_count);
   const overview = scopedOverview;
   const regions = mapScopedRegions;
   const geocodedLocations = mapScopedLocations;
@@ -2291,13 +2162,6 @@ export default function IntelligencePage() {
             description={companyDescription}
             descriptionChanged={companyDescription.trim() !== appliedDescription.trim()}
             suggestions={profileSuggestions}
-            overview={overview}
-            expandedArchive={expandedArchive}
-            opportunities={opportunities}
-            comingUp={Array.isArray(comingUpResults.result.data) ? comingUpResults.result.data : []}
-            comingUpLoading={comingUpResults.query.isLoading}
-            directAward={Array.isArray(directAwardResults.result.data) ? directAwardResults.result.data : []}
-            directAwardLoading={directAwardResults.query.isLoading}
             onDescriptionChange={changeCompanyDescription}
             onProfileChange={changeProfileDraft}
             onApply={() => setProfileConfirmationOpen(true)}
@@ -2348,9 +2212,18 @@ export default function IntelligencePage() {
             <div className="view-heading">
               <div>
                 <span className="eyebrow">Ευκαιρίες</span>
-                <h1>Ευκαιρίες radar</h1>
+                <h1>Διαγωνισμοί για την εταιρεία σας</h1>
               </div>
-              <div className="view-heading-actions"><div className="segmented-control" aria-label="Προβολή ευκαιριών"><button type="button" className={opportunityMode === "radar" ? "is-active" : ""} onClick={() => setOpportunityMode("radar")}><Target size={15} />Radar</button><button type="button" className={opportunityMode === "signals" ? "is-active" : ""} onClick={() => setOpportunityMode("signals")}><Activity size={15} />Πρώιμα σήματα</button><button type="button" className={opportunityMode === "pipeline" ? "is-active" : ""} onClick={() => setOpportunityMode("pipeline")}><ListTodo size={15} />Pipeline</button></div><button className="icon-button" type="button" onClick={() => opportunityMode === "signals" ? procurementSignals.query.refetch() : opportunityResults.query.refetch()} aria-label="Ανανέωση ευκαιριών"><RefreshCw size={17} aria-hidden="true" /></button></div>
+              <div className="view-heading-actions">
+                <div className="segmented-control" role="group" aria-label="Προβολή ευκαιριών">
+                  {OPPORTUNITY_MODES.map(({ mode, label, icon: Icon }) => (
+                    <button key={mode} type="button" className={opportunityMode === mode ? "is-active" : ""} aria-pressed={opportunityMode === mode} onClick={() => setOpportunityMode(mode)}>
+                      <Icon size={15} aria-hidden="true" />{label}
+                    </button>
+                  ))}
+                </div>
+                <button className="icon-button" type="button" onClick={() => { if (opportunityMode === "signals") void procurementSignals.query.refetch(); else if (opportunityMode === "direct") void directAwardResults.query.refetch(); else if (opportunityMode === "coming") void comingUpResults.query.refetch(); else void opportunityResults.query.refetch(); }} aria-label="Ανανέωση λίστας"><RefreshCw size={17} aria-hidden="true" /></button>
+              </div>
             </div>
             {profileFeedback && profileUpdatePhase !== "idle" && <div className={`profile-update-notice is-${profileUpdatePhase}`} role={profileUpdatePhase === "error" ? "alert" : "status"}>{profileUpdatePhase === "ready" ? <CheckCircle2 size={16} /> : <RefreshCw size={16} className={profileUpdatePhase === "scoring" ? "is-spinning" : ""} />}<span>{profileFeedback}</span>{profileUpdatePhase === "ready" && <button type="button" onClick={() => setActiveView("home")}>Προβολή προφίλ</button>}</div>}
             {opportunityMode === "radar" && (
@@ -2381,18 +2254,26 @@ export default function IntelligencePage() {
               <EmptyState title="Δεν υπάρχουν ακόμα ευκαιρίες για το προφίλ" detail={<IconLabel icon={Database}>Άλλαξε CPV/περιοχή ή επέκτεινε το διαθέσιμο dataset μήνα.</IconLabel>} />
             )}
             {opportunityMode === "radar" && !["saving", "scoring"].includes(profileUpdatePhase) && opportunities.length > 0 && (
-              <OpportunityList
+              <OpportunityTable
                 opportunities={opportunities}
-                renderCard={(item) => (
-                  <OpportunityCard
-                    key={item.process_id}
-                    item={item}
-                    saved={pipelineByProcess.has(item.process_id)}
-                    feedback={relevanceByProcess.get(item.process_id)}
-                    onSave={() => void saveOpportunity(item)}
-                    onFeedback={(label) => void setOpportunityFeedback(item, label)}
-                  />
-                )}
+                savedIds={new Set(pipelineByProcess.keys())}
+                feedback={relevanceByProcess}
+                onSave={(item) => void saveOpportunity(item)}
+                onFeedback={(item, label) => void setOpportunityFeedback(item, label)}
+              />
+            )}
+            {opportunityMode === "direct" && (
+              <DirectAwardSection
+                items={Array.isArray(directAwardResults.result.data) ? directAwardResults.result.data : []}
+                loading={directAwardResults.query.isLoading}
+                error={directAwardResults.query.error}
+              />
+            )}
+            {opportunityMode === "coming" && (
+              <ComingUpSection
+                items={Array.isArray(comingUpResults.result.data) ? comingUpResults.result.data : []}
+                loading={comingUpResults.query.isLoading}
+                error={comingUpResults.query.error}
               />
             )}
             {opportunityMode === "signals" && procurementSignals.query.isLoading && <LoadingState label="Ανάγνωση πρώιμων σημάτων" />}

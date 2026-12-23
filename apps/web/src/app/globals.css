@@ -10616,3 +10616,240 @@ a.competition-person:hover {
 .copilot-table td a {
   color: var(--blue);
 }
+
+/* The tender list: one row per tender, verdict first (23 Dec 2026 UX review). */
+.opportunity-table-panel {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.opportunity-table-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.verdict-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.verdict-filters button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 2.25rem;
+  padding: 0.35rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+
+.verdict-filters button.is-active {
+  border-color: var(--foreground);
+  background: var(--foreground);
+  color: var(--surface);
+}
+
+.verdict-filters .filter-count {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.8;
+}
+
+.opportunity-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+
+.opportunity-sort select {
+  min-height: 2.25rem;
+  padding: 0.3rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 0.875rem;
+}
+
+.opportunity-table {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+  font-size: 0.9rem;
+}
+
+.opportunity-table th {
+  padding: 0.6rem 0.75rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-soft);
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-align: left;
+  letter-spacing: 0.02em;
+}
+
+.opportunity-table td {
+  padding: 0.7rem 0.75rem;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+
+.opportunity-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.opportunity-table tbody tr:hover {
+  background: var(--surface-soft);
+}
+
+.opportunity-table .is-number {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.opportunity-table td:first-child {
+  width: 9.5rem;
+}
+
+.opportunity-cell {
+  display: grid;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.opportunity-title {
+  color: var(--foreground);
+  font-weight: 600;
+  line-height: 1.35;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.opportunity-title:hover,
+.opportunity-title:focus-visible {
+  color: var(--blue);
+  text-decoration: underline;
+}
+
+.opportunity-buyer {
+  color: var(--muted);
+  font-size: 0.84rem;
+}
+
+.opportunity-reason {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  color: var(--foreground);
+  font-size: 0.84rem;
+  line-height: 1.4;
+}
+
+.opportunity-table .deadline {
+  white-space: nowrap;
+}
+
+.opportunity-table .deadline.is-expired {
+  color: var(--red);
+}
+
+.opportunity-table .deadline.is-none {
+  color: var(--muted);
+  font-size: 0.84rem;
+}
+
+.opportunity-row-actions {
+  white-space: nowrap;
+  text-align: right;
+}
+
+.opportunity-row-actions .icon-button {
+  width: 2.25rem;
+  height: 2.25rem;
+  margin-left: 0.25rem;
+}
+
+.opportunity-more {
+  justify-self: center;
+}
+
+@media (max-width: 760px) {
+  .opportunity-table,
+  .opportunity-table tbody,
+  .opportunity-table tr,
+  .opportunity-table td {
+    display: block;
+    width: 100%;
+  }
+
+  .opportunity-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+
+  .opportunity-table tr {
+    padding: 0.6rem 0.25rem;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .opportunity-table td {
+    padding: 0.25rem 0.5rem;
+    border: 0;
+  }
+
+  .opportunity-table td:first-child {
+    width: auto;
+  }
+
+  .opportunity-table .is-number {
+    text-align: left;
+  }
+
+  .opportunity-table td[data-label]::before {
+    content: attr(data-label) ": ";
+    color: var(--muted);
+    font-size: 0.8rem;
+  }
+
+  .opportunity-table td:first-child::before {
+    content: none;
+  }
+
+  .opportunity-row-actions {
+    text-align: left;
+  }
+}
+
+/* Tabs never break a label over two lines; the heading's tools wrap below it instead. */
+.view-heading {
+  flex-wrap: wrap;
+}
+
+.segmented-control {
+  flex-wrap: wrap;
+}
+
+.segmented-control button {
+  white-space: nowrap;
+  font-size: 0.84rem;
+}

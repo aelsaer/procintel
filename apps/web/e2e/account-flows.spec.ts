@@ -33,12 +33,12 @@ test("opportunity relevance feedback is persisted and can be removed", async ({ 
   });
   await page.goto("/");
   await openSidebarView(page, "Ευκαιρίες");
-  const firstRow = page.locator(".opportunity-card").first();
+  const firstRow = page.locator(".opportunity-table tbody tr").first();
   await expect(firstRow).toBeVisible();
   const href = await firstRow.locator('a[href^="/processes/"]').getAttribute("href");
   const processId = href?.split("/").pop();
   expect(processId).toBeTruthy();
-  const row = page.locator(".opportunity-card").filter({
+  const row = page.locator(".opportunity-table tbody tr").filter({
     has: page.locator(`a[href="/processes/${processId}"]`),
   });
   const existing = await apiGet<Array<{ process_id: string; label: string }>>(

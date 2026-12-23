@@ -19,10 +19,10 @@ async function expectNoSeriousAccessibilityViolations(page: Page) {
 
 test("primary workspaces meet serious WCAG checks", async ({ page }) => {
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Δραστηριότητα και μόνιμη στόχευση" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Διαγωνισμοί για την εταιρεία σας" })).toBeVisible();
   await expectNoSeriousAccessibilityViolations(page);
 
-  for (const view of ["Ευκαιρίες", "Alerts", "Ανταγωνισμός", "Frameworks", "Analytics", "Αρχείο"]) {
+  for (const view of ["Εταιρικό προφίλ", "Alerts", "Ανταγωνισμός", "Frameworks", "Analytics", "Αρχείο"]) {
     await openSidebarView(page, view);
     await page.waitForTimeout(300);
     await expectNoSeriousAccessibilityViolations(page);

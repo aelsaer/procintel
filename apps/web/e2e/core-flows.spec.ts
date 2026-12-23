@@ -65,7 +65,7 @@ test("sidebar, global search, and keyboard shortcut reach every primary workspac
 
   const destinations = [
     ["Εταιρικό προφίλ", "Δραστηριότητα και μόνιμη στόχευση"],
-    ["Ευκαιρίες", "Ευκαιρίες radar"],
+    ["Ευκαιρίες", "Διαγωνισμοί για την εταιρεία σας"],
     ["Alerts", "Κανόνες και ειδοποιήσεις"],
     ["Ανταγωνισμός", "Ανταγωνιστικό τοπίο"],
     ["Frameworks", "Συμφωνίες-πλαίσιο"],
@@ -229,7 +229,7 @@ test("business profile classification persists meaningful targeting", async ({ p
     await expect(page.getByRole("dialog", { name: "Επιβεβαίωση εταιρικού προφίλ" })).toBeVisible();
     await page.getByRole("button", { name: "Επιβεβαίωση και επαναϋπολογισμός" }).click();
     expect((await saved).ok()).toBeTruthy();
-    await expect(page.getByRole("heading", { name: "Ευκαιρίες radar" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Διαγωνισμοί για την εταιρεία σας" })).toBeVisible();
 
     const persisted = await apiGet<BusinessProfile>(request, "/v1/business-profile");
     expect(persisted.description).toBe(description);
@@ -551,8 +551,9 @@ test("API failures and empty results have actionable UI states", async ({ page }
   await expect(page.getByText("Δεν υπάρχει στα φορτωμένα δεδομένα")).toBeVisible();
 });
 
-test("home shows what may be signed again soon, with how often that happens", async ({ page }) => {
+test("the tender view shows what may be signed again soon, with how often that happens", async ({ page }) => {
   await page.goto("/");
+  await page.getByRole("button", { name: "Τι έρχεται", exact: true }).click();
   const section = page.locator("section.coming-up");
   await expect(section.getByRole("heading", { name: "Μπορεί να ξαναγίνουν τους επόμενους 3 μήνες" })).toBeVisible({ timeout: 60_000 });
   const rows = section.locator(".home-opportunity-row");
@@ -563,8 +564,9 @@ test("home shows what may be signed again soon, with how often that happens", as
   }
 });
 
-test("home lists small requests that will likely be given without a tender", async ({ page }) => {
+test("the tender view lists small requests that will likely be given without a tender", async ({ page }) => {
   await page.goto("/");
+  await page.getByRole("button", { name: "Πριν την απευθείας ανάθεση", exact: true }).click();
   const section = page.locator("section.direct-award");
   await expect(section.getByRole("heading", { name: "Αιτήματα που μάλλον θα δοθούν χωρίς διαγωνισμό" })).toBeVisible({ timeout: 60_000 });
   const rows = section.locator(".home-opportunity-row");
