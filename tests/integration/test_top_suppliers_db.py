@@ -248,12 +248,16 @@ async def test_top_suppliers_by_topic_count_value_and_privacy(monkeypatch):
             assert [(year["year"], year["recorded_value"]) for year in joint_market["by_year"]] == [
                 (2022, 30_000), (2026, 5_000)]
             # A company's buyers: its own share of each tender, contracts over awards, no payments.
-            alpha_buyers = await queries.company_buyers(conn, str(alpha))
-            assert (alpha_buyers["tenders"], alpha_buyers["recorded_value"], alpha_buyers["buyers"]) == (4, 34_500, 1)
-            assert alpha_buyers["rows"] == [{"buyer_id": str(buyer), "buyer_name": f"{token} Δήμος", "tenders": 4,
-                                             "recorded_value": 34_500}]
-            beta_buyers = await queries.company_buyers(conn, str(beta))
-            assert (beta_buyers["tenders"], beta_buyers["recorded_value"]) == (4, 162_000)
+            alpha_record = await queries.company_record(conn, str(alpha))
+            assert (alpha_record["tenders"], alpha_record["value"], alpha_record["buyers"]) == (4, 34_500, 1)
+            assert alpha_record["by_buyer"] == [{"key": str(buyer), "label": f"{token} Δήμος", "tenders": 4,
+                                                 "value": 34_500}]
+            # Two codes, two tenders each; no locations, so no region.
+            assert sorted((item["tenders"], item["value"]) for item in alpha_record["by_cpv"]) == [
+                (2, 11_500), (2, 23_000)]
+            assert alpha_record["by_region"] == []
+            beta_record = await queries.company_record(conn, str(beta), breakdowns=False)
+            assert (beta_record["tenders"], beta_record["value"]) == (4, 162_000)
             # The changes answer keeps the first version, whose amendments it follows.
             changes = await queries.contract_changes(conn, Scope(cpv_likes=(f"{topic_code}%",)))
             assert changes["contracts"] == 2
@@ -349,6 +353,49 @@ async def test_top_suppliers_by_topic_count_value_and_privacy(monkeypatch):
         assert company_output["top_buyers"] == [{"name": f"{token} Δήμος", "tenders": 4, "recorded_value": 34_500}]
         assert profiled["tables"][0]["rows"][0]["key"] == str(buyer)
         assert "999999" not in company.text and "999.999" not in company.text
+
+        # The pages count the same way: nine tenders of the buyer, 248.500 €; ΑΛΦΑ's four for
+        # 34.500 € (its payment order of 999.999 € is no contract; the typed slip has no value).
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            pages = {name: (await client.get(path, params=params)) for name, path, params in [
+                ("buyer", f"/v1/buyers/{buyer}", None),
+                ("buyer_suppliers", f"/v1/buyers/{buyer}/suppliers", None),
+                ("buyer_intelligence", f"/v1/intelligence/buyers/{buyer}", None),
+                ("company", f"/v1/companies/{alpha}", None),
+                ("supplier_intelligence", f"/v1/intelligence/suppliers/{alpha}", None),
+                ("competitor", f"/v1/competitors/{alpha}", None),
+                ("discover", "/v1/competitors/discover", {"keywords": token, "taxonomy_match": "ANY", "limit": 10}),
+            ]}
+        for name, response in pages.items():
+            assert response.status_code == 200, (name, response.text)
+        pages = {name: response.json() for name, response in pages.items()}
+        assert (pages["buyer"]["contract_count"], float(pages["buyer"]["total_contract_value"])) == (9, 248_500)
+        listed = pages["buyer_suppliers"]
+        assert listed["supplier_count"] == 4
+        assert [(row["id"], row["contract_count"], float(row["value"])) for row in listed["suppliers"]] == [
+            (str(beta), 4, 162_000), (str(outsider), 1, 50_000), (str(alpha), 4, 34_500), (str(person), 1, 2_000)]
+        assert listed["suppliers"][0]["vat"] == afm_b
+        intel = pages["buyer_intelligence"]
+        assert (intel["identity"]["contract_count"], float(intel["identity"]["total_value"])) == (9, 248_500)
+        assert [(row["year"], row["contract_count"], float(row["total_spend"])) for row in intel["spend_trends"]] == [
+            (2022, 1, 30_000), (2023, 1, 0), (2024, 1, 1_000), (2025, 1, 60_000), (2026, 5, 157_500)]
+        assert sum(row["tenders"] for row in intel["cpv_mix"]) == 9
+        assert sum(float(row["value"] or 0) for row in intel["cpv_mix"]) == 248_500
+        assert intel["top_suppliers"][0]["id"] == str(beta) and float(intel["top_suppliers"][0]["value"]) == 162_000
+        assert (pages["company"]["contract_count"], float(pages["company"]["total_public_sector_value"])) == (
+            4, 34_500)
+        supplier = pages["supplier_intelligence"]
+        assert (supplier["identity"]["contract_count"], float(supplier["identity"]["total_value"])) == (4, 34_500)
+        assert sorted((row["contracts"], float(row["value"])) for row in supplier["market_activity"]) == [
+            (2, 11_500), (2, 23_000)]
+        profiled_page = pages["competitor"]
+        assert (profiled_page["metrics"]["award_count"], float(profiled_page["metrics"]["recorded_value"]),
+                profiled_page["metrics"]["buyer_count"]) == (4, 34_500, 1)
+        assert [(item["key"], item["count"], float(item["recorded_value"])) for item in profiled_page["top_buyers"]] == [
+            (str(buyer), 4, 34_500)]
+        rivals = {item["company_id"]: item for item in pages["discover"]["competitors"]}
+        assert (rivals[str(alpha)]["award_count"], float(rivals[str(alpha)]["recorded_value"])) == (4, 34_500)
+        assert (rivals[str(beta)]["award_count"], float(rivals[str(beta)]["recorded_value"])) == (4, 162_000)
     finally:
         async with engine.begin() as conn:
             await conn.execute(act_links.delete().where(act_links.c.from_act_id.in_(acts)))

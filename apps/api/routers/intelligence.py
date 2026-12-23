@@ -32,6 +32,9 @@ from packages.domain.tables import (
 from services.analytics.coming_up import coming_up_for_tenant
 from services.analytics.direct_award import direct_award_watch_for_tenant
 from services.analytics.quality_gate import eligible_act_sql
+from services.analytics.market_scope import Scope
+from services.analytics.records import company_record, cpv_mix, market_summary
+from services.analytics.top_suppliers import VALUE, top_suppliers
 from services.analytics.risk_indicators import compute_risk_indicators
 from services.intelligence.tender_brief import links_for_display_identifier
 from services.assistant.agent import run as run_assistant
@@ -865,39 +868,32 @@ async def buyer_intelligence(buyer_id: str, conn: AsyncConnection = Depends(get_
     identity = (await conn.execute(sa.text(
         """
         SELECT e.id, e.canonical_name,
-               MAX(i.value_normalized) FILTER (WHERE i.scheme='AFM' AND i.is_current) AS afm,
-               COUNT(DISTINCT a.id) FILTER (WHERE a.act_type='CONTRACT') AS contract_count,
-               COALESCE(SUM(a.amount_net) FILTER (WHERE a.act_type='CONTRACT'), 0) AS total_value
+               MAX(i.value_normalized) FILTER (WHERE i.scheme='AFM' AND i.is_current) AS afm
         FROM entities e
         LEFT JOIN entity_identifiers i ON i.entity_id=e.id
-        LEFT JOIN act_parties p ON p.entity_id=e.id AND p.party_role IN ('BUYER','CONTRACTING_AUTHORITY')
-        LEFT JOIN procurement_acts a
-          ON a.id=p.act_id
-         AND a.is_current=TRUE
-         AND procintel_act_is_analytics_eligible(a.id)
         WHERE e.id=CAST(:id AS uuid) GROUP BY e.id, e.canonical_name
         """
-    ), {"id": str(target)})).first()
+    ), {"id": str(target)})).mappings().first()
     if identity is None:
         raise HTTPException(status_code=404, detail="Buyer not found")
-    suppliers = (await conn.execute(sa.text(
-        """
-        SELECT s.id, s.canonical_name, SUM(sp.amount) AS value, COUNT(DISTINCT sp.act_id) AS contracts
-        FROM act_parties bp JOIN act_parties sp ON sp.act_id=bp.act_id AND sp.party_role IN ('SUPPLIER','CONTRACTOR')
-        JOIN entities s ON s.id=sp.entity_id
-        WHERE bp.entity_id=CAST(:id AS uuid) AND bp.party_role IN ('BUYER','CONTRACTING_AUTHORITY')
-        GROUP BY s.id, s.canonical_name ORDER BY value DESC NULLS LAST LIMIT 10
-        """
-    ), {"id": str(target)})).mappings().all()
-    cpv = (await conn.execute(sa.text(
-        """
-        SELECT LEFT(c.cpv_code,4) AS cpv_prefix, COUNT(DISTINCT c.act_id) AS acts, SUM(a.amount_net) AS value
-        FROM act_parties p JOIN procurement_acts a ON a.id=p.act_id
-        JOIN act_cpv_codes c ON c.act_id=a.id
-        WHERE p.entity_id=CAST(:id AS uuid) AND p.party_role IN ('BUYER','CONTRACTING_AUTHORITY')
-        GROUP BY LEFT(c.cpv_code,4) ORDER BY value DESC NULLS LAST LIMIT 10
-        """
-    ), {"id": str(target)})).mappings().all()
+    # Tenders once each, the latest version of each contract, suppliers' own amounts and
+    # no payment orders: the same counting as the market pages and the chat.
+    buyer_scope = Scope(buyer_id=str(target))
+    market = await market_summary(conn, buyer_scope)
+    overall = market["overall"] or {}
+    suppliers = [
+        {"id": row["entity_id"], "canonical_name": row["canonical_name"], "value": row["recorded_value"],
+         "contracts": row["contracts"]}
+        for row in await top_suppliers(conn, buyer_id=str(target), order=VALUE, limit=10, public=False)
+    ]
+    cpv = await cpv_mix(conn, buyer_scope, limit=10)
+    spend_trends = [
+        {"year": row["year"], "contract_count": row["tenders"], "total_spend": row["recorded_value"] or 0,
+         "average_contract_value": (row["recorded_value"] / row["tenders"])
+         if row["recorded_value"] is not None and row["tenders"] else None,
+         "median_value": row["median_value"]}
+        for row in market["by_year"]
+    ]
     concentration = (await conn.execute(sa.text("SELECT * FROM buyer_concentration WHERE buyer_entity_id=CAST(:id AS uuid)"), {"id": str(target)})).mappings().first()
     renewals = (await conn.execute(sa.text(
         """
@@ -905,20 +901,6 @@ async def buyer_intelligence(buyer_id: str, conn: AsyncConnection = Depends(get_
         FROM renewal_signals r JOIN act_parties p ON p.act_id=r.contract_act_id
         WHERE p.entity_id=CAST(:id AS uuid) AND p.party_role IN ('BUYER','CONTRACTING_AUTHORITY')
         ORDER BY r.end_date LIMIT 20
-        """
-    ), {"id": str(target)})).mappings().all()
-    spend_trends = (await conn.execute(sa.text(
-        """
-        SELECT EXTRACT(YEAR FROM COALESCE(a.decision_date,a.publication_date,a.submission_date,a.start_date))::int AS year,
-               COUNT(DISTINCT a.id) AS contract_count,
-               COALESCE(SUM(a.amount_net),0) AS total_spend,
-               AVG(a.amount_net) FILTER (WHERE a.amount_net IS NOT NULL) AS average_contract_value
-        FROM act_parties p JOIN procurement_acts a ON a.id=p.act_id
-        WHERE p.entity_id=CAST(:id AS uuid)
-          AND p.party_role IN ('BUYER','CONTRACTING_AUTHORITY')
-          AND a.act_type='CONTRACT' AND a.is_current=TRUE
-          AND procintel_act_is_analytics_eligible(a.id)
-        GROUP BY year ORDER BY year
         """
     ), {"id": str(target)})).mappings().all()
     process_duration = (await conn.execute(sa.text(
@@ -998,12 +980,13 @@ async def buyer_intelligence(buyer_id: str, conn: AsyncConnection = Depends(get_
         official_url, _ = links_for_display_identifier(row["scheme"], row["official_identifier"])
         notice_rows.append({**dict(row), "official_url": official_url})
     return {
-        "identity": dict(identity._mapping),
-        "top_suppliers": [dict(row) for row in suppliers],
-        "cpv_mix": [dict(row) for row in cpv],
+        "identity": {**dict(identity), "contract_count": overall.get("tenders") or 0,
+                     "total_value": overall.get("recorded_value") or 0},
+        "top_suppliers": suppliers,
+        "cpv_mix": cpv,
         "concentration": dict(concentration) if concentration else None,
         "renewals": [dict(row) for row in renewals],
-        "spend_trends": [dict(row) for row in spend_trends],
+        "spend_trends": spend_trends,
         "process_duration": dict(process_duration),
         "funding_projects": [dict(row) for row in funding],
         "recent_notices": notice_rows,
@@ -1021,16 +1004,16 @@ async def supplier_intelligence(supplier_id: str, conn: AsyncConnection = Depend
                MAX(i.value_normalized) FILTER (WHERE i.scheme='AFM' AND i.is_current) AS afm,
                MAX(s.gemi_number) FILTER (WHERE s.is_current) AS gemi_number,
                MAX(s.legal_form) FILTER (WHERE s.is_current) AS legal_form,
-               MAX(s.company_status) FILTER (WHERE s.is_current) AS company_status,
-               COUNT(DISTINCT p.act_id) AS contract_count, COALESCE(SUM(p.amount),0) AS total_value
+               MAX(s.company_status) FILTER (WHERE s.is_current) AS company_status
         FROM entities e LEFT JOIN entity_identifiers i ON i.entity_id=e.id
         LEFT JOIN entity_company_snapshots s ON s.entity_id=e.id
-        LEFT JOIN act_parties p ON p.entity_id=e.id AND p.party_role IN ('SUPPLIER','CONTRACTOR')
         WHERE e.id=CAST(:id AS uuid) GROUP BY e.id, e.canonical_name
         """
-    ), {"id": str(target)})).first()
+    ), {"id": str(target)})).mappings().first()
     if identity is None:
         raise HTTPException(status_code=404, detail="Supplier not found")
+    # Tenders won once each, at the company's own amounts (see services.analytics.records).
+    won = await company_record(conn, str(target))
     dependencies = (await conn.execute(sa.text(
         """
         SELECT d.*, b.canonical_name AS buyer_name FROM supplier_dependency d
@@ -1038,18 +1021,8 @@ async def supplier_intelligence(supplier_id: str, conn: AsyncConnection = Depend
         ORDER BY d.dependency_ratio DESC NULLS LAST LIMIT 15
         """
     ), {"id": str(target)})).mappings().all()
-    activity = (await conn.execute(sa.text(
-        """
-        SELECT LEFT(c.cpv_code,4) AS cpv_prefix, COALESCE(l.region_name,l.nuts_code) AS geography,
-               COUNT(DISTINCT a.id) AS contracts, SUM(p.amount) AS value
-        FROM act_parties p JOIN procurement_acts a ON a.id=p.act_id
-        LEFT JOIN act_cpv_codes c ON c.act_id=a.id AND c.is_primary=TRUE
-        LEFT JOIN act_locations l ON l.act_id=a.id
-        WHERE p.entity_id=CAST(:id AS uuid) AND p.party_role IN ('SUPPLIER','CONTRACTOR')
-        GROUP BY LEFT(c.cpv_code,4), COALESCE(l.region_name,l.nuts_code)
-        ORDER BY value DESC NULLS LAST LIMIT 25
-        """
-    ), {"id": str(target)})).mappings().all()
+    activity = [{"cpv_prefix": item["key"], "geography": item["label"], "contracts": item["tenders"],
+                 "value": item["value"]} for item in won["by_cpv_region"]]
     amendments = (await conn.execute(sa.text(
         """
         SELECT m.* FROM contract_modification_stats m JOIN act_parties p ON p.act_id=m.contract_act_id
@@ -1180,9 +1153,9 @@ async def supplier_intelligence(supplier_id: str, conn: AsyncConnection = Depend
         official_url, _ = links_for_display_identifier(row["scheme"], row["official_identifier"])
         active_rows.append({**dict(row), "official_url": official_url})
     return {
-        "identity": dict(identity._mapping),
+        "identity": {**dict(identity), "contract_count": won["tenders"], "total_value": won["value"] or 0},
         "buyer_dependency": [dict(row) for row in dependencies],
-        "market_activity": [dict(row) for row in activity],
+        "market_activity": activity,
         "amendments": [dict(row) for row in amendments],
         "registry_history": [dict(row) for row in registry],
         "kad_details": registry[0]["kad_details"] if registry else [],

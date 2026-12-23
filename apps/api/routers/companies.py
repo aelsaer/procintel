@@ -11,7 +11,7 @@ import os
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from packages.auth.jwt_verifier import AuthenticatedUser
@@ -29,6 +29,7 @@ from packages.source_clients.retry import (
 )
 from packages.source_clients.raw_store import LocalFilesystemRawStore
 from services.analytics.head_to_head import company_head_to_head
+from services.analytics.records import company_record
 from services.analytics.web_presence import company_web_intel
 from services.ingestion.connectors.gemi.client import (
     GemiAuthenticationError,
@@ -171,17 +172,9 @@ async def get_company(company_id: str, conn: AsyncConnection = Depends(get_conn)
 
     vat = await load_entity_vat(conn, cid)
 
-    agg_row = (
-        await conn.execute(
-            select(
-                func.sum(act_parties.c.amount).label("total_value"),
-                func.count(func.distinct(act_parties.c.act_id)).label("contract_count"),
-            ).where(
-                act_parties.c.entity_id == cid,
-                act_parties.c.party_role.in_(("SUPPLIER", "CONTRACTOR")),
-            )
-        )
-    ).first()
+    # Tenders won, once each, at the company's own amounts and each contract's latest
+    # version; the sum of every supplier record counted payment orders and amendments.
+    won = await company_record(conn, str(cid), breakdowns=False)
 
     snapshot = (
         await conn.execute(
@@ -201,8 +194,8 @@ async def get_company(company_id: str, conn: AsyncConnection = Depends(get_conn)
         vat=vat,
         legal_form=snapshot.legal_form if snapshot else None,
         company_status=snapshot.company_status if snapshot else None,
-        total_public_sector_value=agg_row.total_value if agg_row is not None else None,
-        contract_count=agg_row.contract_count if agg_row is not None else 0,
+        total_public_sector_value=won["value"],
+        contract_count=won["tenders"],
     )
 
 

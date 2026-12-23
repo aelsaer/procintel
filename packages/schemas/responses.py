@@ -208,6 +208,8 @@ class SupplierShareResponse(BaseModel):
 class BuyerSuppliersResponse(BaseModel):
     buyer_id: str
     suppliers: list[SupplierShareResponse]
+    # All suppliers that won tenders of the buyer; `suppliers` holds the largest by value.
+    supplier_count: int = 0
 
 
 class CompanySummaryResponse(BaseModel):

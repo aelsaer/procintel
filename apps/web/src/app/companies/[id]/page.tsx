@@ -79,7 +79,7 @@ export default function CompanyPage({ params }: { params: Promise<{ id: string }
           icon={Landmark}
           tone="green"
         />
-        <MetricCard label="Συμβάσεις" value={company.contract_count} icon={FileText} />
+        <MetricCard label="Διαγωνισμοί" value={company.contract_count} icon={FileText} />
         <MetricCard label="Ενεργές εγγραφές" value={contractsQuery.result?.contracts.length ?? "—"} icon={Network} tone="amber" />
         <MetricCard label="Κύριος buyer dependency" value={topDependency ? `${Math.round(Number(topDependency.dependency_ratio) * 100)}%` : "—"} detail={topDependency?.buyer_name ?? "καταγεγραμμένη αξία"} icon={BarChart3} />
       </div>
@@ -91,7 +91,7 @@ export default function CompanyPage({ params }: { params: Promise<{ id: string }
           {intelligence && !intelligence.buyer_dependency.length ? <EmptyState title="Δεν υπάρχει dependency ιστορικό" /> : null}
         </Section>
         <Section title="CPV και γεωγραφική παρουσία" eyebrow="Market footprint">
-          <div className="compact-list">{intelligence?.market_activity.slice(0, 10).map((row, index) => <div className="compact-row" key={`${row.cpv_prefix}-${row.geography}-${index}`}><MapPinned size={16} /><span>{row.geography ?? "Χωρίς γεωγραφία"}<small>{row.cpv_prefix ? `CPV ${row.cpv_prefix}` : "Χωρίς CPV"} · {row.contracts} συμβάσεις</small></span><strong>{formatAmount(row.value === null ? null : Number(row.value))}</strong></div>)}</div>
+          <div className="compact-list">{intelligence?.market_activity.slice(0, 10).map((row, index) => <div className="compact-row" key={`${row.cpv_prefix}-${row.geography}-${index}`}><MapPinned size={16} /><span>{row.geography ?? "Χωρίς γεωγραφία"}<small>{row.cpv_prefix ? `CPV ${row.cpv_prefix}` : "Χωρίς CPV"} · {row.contracts} διαγωνισμοί</small></span><strong>{formatAmount(row.value === null ? null : Number(row.value))}</strong></div>)}</div>
         </Section>
       </div>
 

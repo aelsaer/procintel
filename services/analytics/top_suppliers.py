@@ -170,12 +170,15 @@ async def top_suppliers(
     buyer_id: str | None = None,
     order: str = COUNT,
     limit: int = 20,
+    public: bool = True,
 ) -> list[dict[str, Any]]:
     """Suppliers ranked by tenders won (or value) among contracts and awards.
 
     A tender counts once per supplier, at the supplier's amounts on its
     contracts (or on its award when no contract is published). Without CPV codes
-    or title patterns every contract counts."""
+    or title patterns every contract counts. Each row carries `suppliers_total`, the
+    number of suppliers before the limit. `public=False` keeps sole traders' names (the
+    pages show the public record as it is; the chat does not)."""
     scope = Scope(
         cpv_likes=tuple(cpv_likes), title_patterns=tuple(title_patterns), title_prefilters=tuple(title_prefilters),
         match_all=match_all, date_from=date_from, date_to=date_to, nuts_code=nuts_code,
@@ -204,14 +207,15 @@ async def top_suppliers(
                     SELECT entity_id, award_key, SUM(amount) AS amount
                     FROM per_act GROUP BY entity_id, award_key
                 ), ranked AS (
-                    SELECT entity_id, COUNT(*) AS contracts, SUM(amount) AS recorded_value
+                    SELECT entity_id, COUNT(*) AS contracts, SUM(amount) AS recorded_value,
+                           COUNT(*) OVER () AS suppliers_total
                     FROM per_tender
                     WHERE CAST(:amount_min AS NUMERIC) IS NULL OR COALESCE(amount, 0) >= CAST(:amount_min AS NUMERIC)
                     GROUP BY entity_id
                     ORDER BY {ordering}
                     LIMIT :limit
                 )
-                SELECT r.entity_id, e.canonical_name, r.contracts, r.recorded_value,
+                SELECT r.entity_id, e.canonical_name, r.contracts, r.recorded_value, r.suppliers_total,
                        {AFM_SQL.format(entity="r.entity_id")} AS afm,
                        {LEGAL_FORM_SQL.format(entity="r.entity_id")} AS legal_form
                 FROM ranked r JOIN entities e ON e.id = r.entity_id
@@ -221,7 +225,10 @@ async def top_suppliers(
             {**params, "amount_min": amount_min, "limit": limit},
         )
     ).mappings().all()
-    return [public_row(dict(row)) for row in rows]
+    if not public:
+        return [{**dict(row), "entity_id": str(row["entity_id"]), "contracts": int(row["contracts"]),
+                 "suppliers_total": int(row["suppliers_total"])} for row in rows]
+    return [{**public_row(dict(row)), "suppliers_total": int(row["suppliers_total"])} for row in rows]
 
 
 def public_row(row: dict[str, Any]) -> dict[str, Any]:

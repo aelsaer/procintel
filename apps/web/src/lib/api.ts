@@ -831,6 +831,8 @@ export interface SupplierShareResponse {
 export interface BuyerSuppliersResponse {
   buyer_id: string;
   suppliers: SupplierShareResponse[];
+  /** Every supplier that won tenders of the buyer; `suppliers` holds the largest by value. */
+  supplier_count?: number;
 }
 
 export interface DecisionMakerInvolvement {

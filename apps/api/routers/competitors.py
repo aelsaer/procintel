@@ -13,6 +13,8 @@ import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncConnection
+from services.analytics.market_scope import PLAUSIBLE_AMOUNT
+from services.analytics.records import company_record
 from services.search_index.lexical import query_concept_pattern, taxonomy_cpv_patterns
 
 from ..db import get_conn
@@ -322,7 +324,21 @@ async def discover_competitors(
                         a.id AS act_id,
                         a.process_id,
                         party.entity_id,
-                        COALESCE(party.amount, a.amount_gross, a.amount_net) AS amount,
+                        a.act_type,
+                        -- As the market answers count: the supplier's own amount, then the act's,
+                        -- never a typed slip over 2 bn €.
+                        COALESCE(
+                            CASE WHEN party.amount <= {PLAUSIBLE_AMOUNT} THEN party.amount END,
+                            CASE WHEN a.amount_net <= {PLAUSIBLE_AMOUNT} THEN a.amount_net END,
+                            CASE WHEN a.amount_gross <= {PLAUSIBLE_AMOUNT} THEN a.amount_gross END
+                        ) AS amount,
+                        -- A contract replaced by a later amendment (its new total is that one's).
+                        a.act_type = 'CONTRACT' AND EXISTS (
+                            SELECT 1 FROM act_links amendment
+                            JOIN procurement_acts newer ON newer.id = amendment.from_act_id
+                            WHERE amendment.to_act_id = a.id AND amendment.link_type = 'AMENDS'
+                              AND newer.act_type = 'CONTRACT' AND newer.is_current
+                        ) AS superseded,
                         COALESCE(a.decision_date, a.publication_date, a.submission_date) AS event_date
                     FROM act_parties party
                     JOIN procurement_acts a ON a.id = party.act_id
@@ -427,6 +443,8 @@ async def discover_competitors(
                         a.process_id,
                         a.entity_id,
                         sp.buyer_entity_id,
+                        a.act_type,
+                        a.superseded,
                         a.amount,
                         a.event_date
                     FROM eligible_award_facts a
@@ -475,13 +493,23 @@ async def discover_competitors(
                     SELECT entity_id FROM award_facts
                     UNION
                     SELECT entity_id FROM participation_facts
+                ), won_facts AS (
+                    -- One per tender: its contracts, or its awards when no contract is
+                    -- published; payment orders and replaced versions never count.
+                    SELECT kept.process_id, kept.entity_id, kept.amount
+                    FROM (
+                        SELECT af.*, BOOL_OR(af.act_type = 'CONTRACT') OVER (PARTITION BY af.process_id) AS has_contract
+                        FROM award_facts af
+                        WHERE af.act_type IN ('CONTRACT', 'AWARD') AND NOT af.superseded
+                    ) kept
+                    WHERE kept.act_type = 'CONTRACT' OR NOT kept.has_contract
                 ), award_aggregates AS (
                     SELECT
-                        af.entity_id,
-                        COUNT(DISTINCT af.process_id) AS award_count,
-                        SUM(af.amount) AS recorded_value
-                    FROM award_facts af
-                    GROUP BY af.entity_id
+                        wf.entity_id,
+                        COUNT(DISTINCT wf.process_id) AS award_count,
+                        SUM(wf.amount) AS recorded_value
+                    FROM won_facts wf
+                    GROUP BY wf.entity_id
                 ), exposure_aggregates AS (
                     SELECT
                         ce.entity_id,
@@ -562,7 +590,7 @@ async def discover_competitors(
                       AND ll.nuts_code IS NOT NULL
                 ) nuts ON TRUE
                 ORDER BY (cm.bid_count > 0) DESC, cm.recorded_value DESC NULLS LAST, cm.award_count DESC, cm.canonical_name
-                """.replace("/*taxonomy_scope*/", taxonomy_scope)
+                """.replace("/*taxonomy_scope*/", taxonomy_scope).replace("{PLAUSIBLE_AMOUNT}", str(PLAUSIBLE_AMOUNT))
             ),
             {
                 "date_from": date_from,
@@ -718,29 +746,21 @@ async def get_competitor_profile(
     if company is None:
         raise HTTPException(status_code=404, detail=f"No company found for id {company_id}")
 
-    metric = (
+    # Counted as the market answers and the chat count: one per tender, the company's own
+    # amounts, the latest version of each contract, no payment orders (these sums added
+    # every record of a tender: Uni Systems at ΚτΠ 1.31 bn € instead of 283 M €).
+    won = await company_record(conn, str(cid), limit=8)
+    bid_count = (
         await conn.execute(
             sa.text(
                 """
-                WITH awards AS (
-                    SELECT DISTINCT a.process_id, a.id AS act_id, p.buyer_entity_id,
-                           COALESCE(ap.amount, a.amount_gross, a.amount_net) AS amount
-                    FROM act_parties ap
-                    JOIN procurement_acts a ON a.id = ap.act_id
-                    JOIN procurement_processes p ON p.id = a.process_id
-                    WHERE ap.entity_id = :cid AND ap.party_role IN ('SUPPLIER', 'CONTRACTOR')
-                )
-                SELECT COUNT(DISTINCT process_id) AS award_count,
-                       SUM(amount) AS recorded_value,
-                       COUNT(DISTINCT buyer_entity_id) FILTER (WHERE buyer_entity_id IS NOT NULL) AS buyer_count,
-                       (SELECT COUNT(DISTINCT process_id) FROM process_participations
-                        WHERE entity_id = :cid AND participation_role IN ('BIDDER', 'CONSORTIUM_MEMBER')) AS bid_count
-                FROM awards
+                SELECT COUNT(DISTINCT process_id) FROM process_participations
+                WHERE entity_id = :cid AND participation_role IN ('BIDDER', 'CONSORTIUM_MEMBER')
                 """
             ),
             {"cid": cid},
         )
-    ).one()
+    ).scalar_one()
 
     reference_id = await _entity_id_for_afm(conn, reference_afm)
     head_to_head = 0
@@ -775,46 +795,11 @@ async def get_competitor_profile(
             )
         ).scalar_one()
 
-    breakdown_sql = {
-        "buyers": """
-            SELECT p.buyer_entity_id::TEXT AS key, COALESCE(b.canonical_name, 'Άγνωστος φορέας') AS label,
-                   COUNT(DISTINCT a.process_id) AS count, SUM(COALESCE(ap.amount, a.amount_gross, a.amount_net)) AS recorded_value
-            FROM act_parties ap JOIN procurement_acts a ON a.id = ap.act_id
-            JOIN procurement_processes p ON p.id = a.process_id
-            LEFT JOIN entities b ON b.id = p.buyer_entity_id
-            WHERE ap.entity_id = :cid AND ap.party_role IN ('SUPPLIER', 'CONTRACTOR')
-            GROUP BY p.buyer_entity_id, b.canonical_name ORDER BY recorded_value DESC NULLS LAST, count DESC LIMIT 8
-        """,
-        "cpv": """
-            SELECT cc.cpv_code AS key, cc.cpv_code AS label, COUNT(DISTINCT a.process_id) AS count,
-                   SUM(COALESCE(ap.amount, a.amount_gross, a.amount_net)) AS recorded_value
-            FROM act_parties ap JOIN procurement_acts a ON a.id = ap.act_id
-            JOIN procurement_acts ca ON ca.process_id = a.process_id
-            JOIN act_cpv_codes cc ON cc.act_id = ca.id
-            WHERE ap.entity_id = :cid AND ap.party_role IN ('SUPPLIER', 'CONTRACTOR')
-            GROUP BY cc.cpv_code ORDER BY count DESC, recorded_value DESC NULLS LAST LIMIT 8
-        """,
-        "regions": """
-            SELECT UPPER(LEFT(ll.nuts_code, 4)) AS key, UPPER(LEFT(ll.nuts_code, 4)) AS label,
-                   COUNT(DISTINCT a.process_id) AS count, SUM(COALESCE(ap.amount, a.amount_gross, a.amount_net)) AS recorded_value
-            FROM act_parties ap JOIN procurement_acts a ON a.id = ap.act_id
-            JOIN procurement_acts la ON la.process_id = a.process_id
-            JOIN act_locations ll ON ll.act_id = la.id
-            WHERE ap.entity_id = :cid AND ap.party_role IN ('SUPPLIER', 'CONTRACTOR') AND ll.nuts_code IS NOT NULL
-            GROUP BY UPPER(LEFT(ll.nuts_code, 4)) ORDER BY count DESC, recorded_value DESC NULLS LAST LIMIT 8
-        """,
-    }
-
-    async def load_breakdown(sql: str) -> list[CompetitorBreakdownResponse]:
-        rows = (await conn.execute(sa.text(sql), {"cid": cid})).all()
+    def breakdown(items: list[dict]) -> list[CompetitorBreakdownResponse]:
         return [
-            CompetitorBreakdownResponse(
-                key=row.key or "UNKNOWN",
-                label=row.label or "Άγνωστο",
-                count=row.count,
-                recorded_value=row.recorded_value,
-            )
-            for row in rows
+            CompetitorBreakdownResponse(key=item["key"] or "UNKNOWN", label=item["label"] or "Άγνωστο",
+                                        count=item["tenders"], recorded_value=item["value"])
+            for item in items
         ]
 
     activities = (
@@ -885,15 +870,15 @@ async def get_competitor_profile(
         company_status=company.company_status,
         legal_form=company.legal_form,
         metrics=CompetitorMetricResponse(
-            award_count=metric.award_count,
-            bid_count=metric.bid_count,
-            recorded_value=metric.recorded_value,
-            buyer_count=metric.buyer_count,
+            award_count=won["tenders"],
+            bid_count=bid_count,
+            recorded_value=won["value"],
+            buyer_count=won["buyers"],
             head_to_head_count=head_to_head,
         ),
-        top_buyers=await load_breakdown(breakdown_sql["buyers"]),
-        cpv_distribution=await load_breakdown(breakdown_sql["cpv"]),
-        regions=await load_breakdown(breakdown_sql["regions"]),
+        top_buyers=breakdown(won["by_buyer"]),
+        cpv_distribution=breakdown(won["by_cpv"]),
+        regions=breakdown(won["by_region"]),
         recent_activity=[
             CompetitorActivityResponse(
                 activity_id=str(row.activity_id),

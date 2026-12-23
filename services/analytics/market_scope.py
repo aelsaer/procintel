@@ -69,16 +69,28 @@ def taxonomy_ctes(scope: Scope) -> tuple[str, str, dict[str, Any]]:
     for index, value in enumerate(scope.title_prefilters):
         params[f"scope_title_prefilter_{index}"] = value
         prefilters += f"AND procintel_normalize_lexical(titled.title) LIKE :scope_title_prefilter_{index}\n"
-    ctes = f"""
+    supplier, own_codes, own_titles = "", "", ""
+    if scope.supplier_id:
+        # One company's tenders: its few thousand acts first, then the subject among
+        # them, not the subject's tens of thousands of acts against the company's.
+        params["scope_supplier_id"] = scope.supplier_id
+        supplier = f"""
+        supplier_acts AS MATERIALIZED ({SUPPLIER_ACTS_SQL}
+        ),"""
+        own_codes = "AND code.act_id IN (SELECT act_id FROM supplier_acts)"
+        own_titles = "AND titled.id IN (SELECT act_id FROM supplier_acts)"
+    ctes = f"""{supplier}
         cpv_acts AS MATERIALIZED (
             SELECT DISTINCT code.act_id
             FROM act_cpv_codes code
             WHERE code.cpv_code LIKE ANY(CAST(:scope_cpv_divisions AS TEXT[]))
               AND code.cpv_code LIKE ANY(CAST(:scope_cpv_likes AS TEXT[]))
+              {own_codes}
         ), title_acts AS MATERIALIZED (
             SELECT titled.id AS act_id
             FROM procurement_acts titled
             WHERE CARDINALITY(CAST(:scope_title_patterns AS TEXT[])) > 0
+              {own_titles}
               {prefilters}
               AND procintel_normalize_lexical(titled.title) ~* ANY(CAST(:scope_title_patterns AS TEXT[]))
         )"""
@@ -90,8 +102,27 @@ def taxonomy_ctes(scope: Scope) -> tuple[str, str, dict[str, Any]]:
     return ctes, condition, params
 
 
-def place_sql(scope: Scope, alias: str = "a") -> tuple[str, dict[str, Any]]:
-    """Conditions on the act's tender: its place and its buyer."""
+# The company's own acts and every act of their tenders. By act id, through the
+# company's acts and their processes: an IN on COALESCE(process_id, id) would read
+# every act.
+SUPPLIER_ACTS_SQL = """
+              SELECT own.act_id FROM act_parties own
+              WHERE own.entity_id = CAST(:scope_supplier_id AS UUID)
+                AND own.party_role IN ('SUPPLIER', 'CONTRACTOR')
+              UNION
+              SELECT sibling.id FROM procurement_acts sibling
+              WHERE sibling.process_id IN (
+                  SELECT own_act.process_id FROM act_parties own
+                  JOIN procurement_acts own_act ON own_act.id = own.act_id
+                  WHERE own.entity_id = CAST(:scope_supplier_id AS UUID)
+                    AND own.party_role IN ('SUPPLIER', 'CONTRACTOR')
+                    AND own_act.process_id IS NOT NULL
+              )"""
+
+
+def place_sql(scope: Scope, alias: str = "a", *, supplier_cte: bool = False) -> tuple[str, dict[str, Any]]:
+    """Conditions on the act's tender: its place and its buyer. `supplier_cte`: the
+    query has taxonomy_ctes' `supplier_acts`."""
     sql = ""
     params: dict[str, Any] = {}
     if scope.nuts_code and scope.nuts_code.strip():
@@ -125,22 +156,9 @@ def place_sql(scope: Scope, alias: str = "a") -> tuple[str, dict[str, Any]]:
           )"""
     if scope.supplier_id:
         params["scope_supplier_id"] = scope.supplier_id
-        # By act id, through the company's own acts and their processes: an IN on
-        # COALESCE(process_id, id) would read every act.
+        acts = "SELECT act_id FROM supplier_acts" if supplier_cte else SUPPLIER_ACTS_SQL
         sql += f"""
-          AND {alias}.id IN (
-              SELECT own.act_id FROM act_parties own
-              WHERE own.entity_id = CAST(:scope_supplier_id AS UUID)
-                AND own.party_role IN ('SUPPLIER', 'CONTRACTOR')
-              UNION
-              SELECT sibling.id FROM procurement_acts sibling
-              WHERE sibling.process_id IN (
-                  SELECT own_act.process_id FROM act_parties own
-                  JOIN procurement_acts own_act ON own_act.id = own.act_id
-                  WHERE own.entity_id = CAST(:scope_supplier_id AS UUID)
-                    AND own.party_role IN ('SUPPLIER', 'CONTRACTOR')
-                    AND own_act.process_id IS NOT NULL
-              )
+          AND {alias}.id IN ({acts}
           )"""
     return sql, params
 
@@ -181,7 +199,7 @@ def award_ctes(scope: Scope, *, versions: str = LATEST) -> tuple[str, dict[str, 
     counts and values, ORIGINAL for questions about the amendments."""
     taxonomy, condition, params = taxonomy_ctes(scope)
     dates, date_params = date_sql(scope)
-    places, place_params = place_sql(scope)
+    places, place_params = place_sql(scope, supplier_cte=True)
     skipped = _AMENDED_LATER if versions == LATEST else _AMENDS_EARLIER
     sql = f"""
         WITH {taxonomy}, scoped_acts AS MATERIALIZED (

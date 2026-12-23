@@ -6,15 +6,13 @@ from __future__ import annotations
 import datetime as dt
 import re
 import uuid
-from dataclasses import replace
 from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from services.analytics.market_scope import (
-    AFM_SQL, ORIGINAL, PLAUSIBLE_AMOUNT, Scope, award_ctes, place_sql, taxonomy_ctes,
-)
+from services.analytics.market_scope import AFM_SQL, ORIGINAL, Scope, award_ctes, place_sql, taxonomy_ctes
+from services.analytics.records import company_record, cpv_mix, market_summary  # noqa: F401 - shared with the pages
 from services.analytics.quality_gate import eligible_act_sql
 from services.analytics.top_suppliers import COUNT, VALUE, public_row
 from services.search_index.lexical import normalize_lexical_text, query_concept_pattern, stem_lexical_token
@@ -60,132 +58,6 @@ async def top_buyers(conn: AsyncConnection, scope: Scope, *, order: str = COUNT,
          "tenders": int(row["tenders"]), "recorded_value": row["recorded_value"], "suppliers": int(row["suppliers"])}
         for row in rows
     ]
-
-
-async def company_buyers(conn: AsyncConnection, company_id: str, scope: Scope | None = None, *,
-                         limit: int = 10) -> dict[str, Any]:
-    """The tenders a company won and the buyers they came from, counted as the supplier
-    rankings count: one per tender, the company's own amounts, the latest version of each
-    contract, payment orders left out."""
-    scope = replace(scope or Scope(), supplier_id=company_id)
-    ctes, params = award_ctes(scope)
-    rows = (await conn.execute(sa.text(f"""
-        {ctes}, per_act AS (
-            SELECT w.id, w.award_key, w.process_id,
-                   MAX(COALESCE(CASE WHEN party.amount <= {PLAUSIBLE_AMOUNT} THEN party.amount END,
-                                w.amount_net, w.amount_gross)) AS amount
-            FROM awards w
-            JOIN act_parties party ON party.act_id = w.id
-            WHERE party.entity_id = CAST(:company_id AS UUID) AND party.party_role IN ('SUPPLIER', 'CONTRACTOR')
-            GROUP BY w.id, w.award_key, w.process_id
-        ), per_tender AS (
-            SELECT award_key, MAX(process_id::TEXT) AS process_id, SUM(amount) AS amount
-            FROM per_act GROUP BY award_key
-        )
-        SELECT process.buyer_entity_id AS buyer_id, MAX(e.canonical_name) AS buyer_name,
-               COUNT(*) AS tenders, SUM(t.amount) AS recorded_value,
-               SUM(COUNT(*)) OVER () AS all_tenders, SUM(SUM(t.amount)) OVER () AS all_value,
-               COUNT(process.buyer_entity_id) OVER () AS all_buyers
-        FROM per_tender t
-        LEFT JOIN procurement_processes process ON process.id = CAST(t.process_id AS UUID)
-        LEFT JOIN entities e ON e.id = process.buyer_entity_id
-        GROUP BY process.buyer_entity_id
-        ORDER BY process.buyer_entity_id IS NULL, tenders DESC, recorded_value DESC NULLS LAST, buyer_name
-        LIMIT :limit
-    """), {**params, "company_id": company_id, "limit": limit})).mappings().all()
-    first = rows[0] if rows else {}
-    return {
-        "tenders": int(first.get("all_tenders") or 0),
-        "recorded_value": first.get("all_value"),
-        "buyers": int(first.get("all_buyers") or 0),
-        "rows": [{"buyer_id": str(row["buyer_id"]), "buyer_name": row["buyer_name"], "tenders": int(row["tenders"]),
-                  "recorded_value": row["recorded_value"]} for row in rows if row["buyer_id"]],
-    }
-
-
-async def market_summary(conn: AsyncConnection, scope: Scope) -> dict[str, Any]:
-    """Per year and overall: tenders, recorded value, buyers, winners, typical tender values,
-    and how much the largest winners hold."""
-    ctes, params = award_ctes(scope)
-    rows = (await conn.execute(sa.text(f"""
-        {ctes}, tenders AS (
-            SELECT w.award_key, MIN(w.event_date) AS event_date,
-                   SUM(COALESCE(w.amount_net, w.amount_gross)) AS amount,
-                   MAX(process.buyer_entity_id::TEXT) AS buyer_id
-            FROM awards w LEFT JOIN procurement_processes process ON process.id = w.process_id
-            GROUP BY w.award_key
-        ), winners AS (
-            SELECT DISTINCT w.award_key, party.entity_id
-            FROM awards w JOIN act_parties party ON party.act_id = w.id
-            WHERE party.party_role IN ('SUPPLIER', 'CONTRACTOR') AND party.entity_id IS NOT NULL
-        ), named AS (
-            SELECT DISTINCT award_key FROM winners
-        ), stats AS (
-            -- One row per tender: joined to its winners, a tender with 187 winners (school
-            -- transport routes) counted its value 187 times.
-            SELECT EXTRACT(YEAR FROM t.event_date)::INT AS year,
-                   GROUPING(EXTRACT(YEAR FROM t.event_date)::INT) = 1 AS is_total,
-                   COUNT(*) AS tenders,
-                   SUM(t.amount) AS recorded_value,
-                   COUNT(DISTINCT t.buyer_id) AS buyers,
-                   COUNT(n.award_key) AS tenders_with_winner,
-                   PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY t.amount) AS p25_value,
-                   PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY t.amount) AS median_value,
-                   PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY t.amount) AS p75_value
-            FROM tenders t LEFT JOIN named n ON n.award_key = t.award_key
-            GROUP BY GROUPING SETS ((EXTRACT(YEAR FROM t.event_date)::INT), ())
-        ), winner_years AS (
-            SELECT EXTRACT(YEAR FROM t.event_date)::INT AS year,
-                   GROUPING(EXTRACT(YEAR FROM t.event_date)::INT) = 1 AS is_total,
-                   COUNT(DISTINCT wi.entity_id) AS winners
-            FROM tenders t JOIN winners wi ON wi.award_key = t.award_key
-            GROUP BY GROUPING SETS ((EXTRACT(YEAR FROM t.event_date)::INT), ())
-        ), ranked AS (
-            SELECT entity_id, ROW_NUMBER() OVER (ORDER BY COUNT(*) DESC, entity_id) AS place
-            FROM winners GROUP BY entity_id
-        ), shares AS (
-            -- Tenders won by the first winner, and by at least one of the first five: a
-            -- tender two of them shared counts once, so neither passes 100%.
-            SELECT (SELECT COUNT(*) FROM named) AS with_winner,
-                   COUNT(DISTINCT w.award_key) FILTER (WHERE r.place = 1) AS top1,
-                   COUNT(DISTINCT w.award_key) AS top5
-            FROM winners w JOIN ranked r ON r.entity_id = w.entity_id AND r.place <= 5
-        )
-        -- One statement, so the scope is read once (a second one doubled the time).
-        SELECT s.*, COALESCE(wy.winners, 0) AS winners, sh.with_winner, sh.top1, sh.top5
-        FROM stats s
-        LEFT JOIN winner_years wy ON wy.is_total = s.is_total AND wy.year IS NOT DISTINCT FROM s.year
-        CROSS JOIN shares sh
-        ORDER BY s.is_total DESC, s.year
-    """), params)).mappings().all()
-
-    def year_row(row: Any) -> dict[str, Any]:
-        result = {
-            "tenders": int(row["tenders"]), "recorded_value": row["recorded_value"], "buyers": int(row["buyers"]),
-            "winners": int(row["winners"]), "tenders_with_winner": int(row["tenders_with_winner"]),
-            "p25_value": _round(row["p25_value"]), "median_value": _round(row["median_value"]),
-            "p75_value": _round(row["p75_value"]),
-        }
-        if scope.buyer_id:  # always 1, and read as "a single buyer" by the model
-            del result["buyers"]
-        return result
-
-    total = next((row for row in rows if row["is_total"]), None)
-    overall = year_row(total) if total is not None else None
-    with_winner = int(total["with_winner"] or 0) if total is not None else 0
-    if overall is not None and with_winner:
-        # Of the tenders with a named winner.
-        overall["top_winner_share_pct"] = round(100 * int(total["top1"] or 0) / with_winner, 1)
-        overall["top5_winners_share_pct"] = round(100 * int(total["top5"] or 0) / with_winner, 1)
-    return {
-        "overall": overall,
-        "by_year": [{"year": int(row["year"]), **year_row(row)} for row in rows
-                    if not row["is_total"] and row["year"] is not None],
-    }
-
-
-def _round(value: Any) -> int | None:
-    return None if value is None else int(round(float(value)))
 
 
 async def regions_breakdown(conn: AsyncConnection, scope: Scope, *, limit: int = 13) -> list[dict[str, Any]]:

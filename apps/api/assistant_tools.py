@@ -244,23 +244,23 @@ async def _company_profile(context: Context, args: dict[str, Any]) -> ToolOutput
         SELECT fiscal_year, turnover, gross_profit, profit_before_tax, profit_after_tax
         FROM company_financials WHERE entity_id = CAST(:id AS UUID) ORDER BY fiscal_year DESC LIMIT 4
     """), {"id": company_id})).mappings().all()
-    won = await queries.company_buyers(context.conn, company_id, limit=10)
     data = profile.model_dump(mode="json")
     own = company_id == context.workspace.company_id
     metrics = data["metrics"]
+    # The profile counts as the rankings do (services.analytics.records).
     result = {
         "company": {"name": data["name"], "afm": data["afm"], "legal_form": data["legal_form"],
                     "status": data["company_status"], "is_our_company": own},
-        # The page's sums add every record of a tender (payment orders and each amendment);
-        # the assistant counts as its rankings do.
-        "tenders_won": {"tenders": won["tenders"], "recorded_value": _money(won["recorded_value"]),
-                        "buyers": won["buyers"]},
+        "tenders_won": {"tenders": metrics["award_count"], "recorded_value": _money(metrics["recorded_value"]),
+                        "buyers": metrics["buyer_count"]},
         "bids": {"tenders_bid_recorded": metrics.get("bid_count"),
                  "tenders_against_our_company": metrics.get("head_to_head_count")},
-        "top_buyers": [{"name": row["buyer_name"], "tenders": row["tenders"],
-                        "recorded_value": _money(row["recorded_value"])} for row in won["rows"][:6]],
-        "cpv_fields": [{"cpv": item["label"], "tenders": item["count"]} for item in data["cpv_distribution"][:6]],
-        "regions": [{"nuts": item["label"], "tenders": item["count"]} for item in data["regions"][:5]],
+        "top_buyers": [{"name": item["label"], "tenders": item["count"],
+                        "recorded_value": _money(item["recorded_value"])} for item in data["top_buyers"][:6]],
+        "cpv_fields": [{"cpv": item["label"], "tenders": item["count"], "recorded_value": _money(item["recorded_value"])}
+                       for item in data["cpv_distribution"][:6]],
+        "regions": [{"nuts": item["label"], "tenders": item["count"], "recorded_value": _money(item["recorded_value"])}
+                    for item in data["regions"][:5]],
         "recent": [{key: item.get(key) for key in ("title", "buyer_name", "event_date", "value", "role")}
                    for item in data["recent_activity"][:5]],
         "tender_record": {key: record.get(key) for key in ("tenders_with_bidders", "won", "lost", "win_rate_pct",
@@ -275,8 +275,8 @@ async def _company_profile(context: Context, args: dict[str, Any]) -> ToolOutput
                  "τροποποίηση κάθε σύμβασης. tender_record μετρά μόνο διαγωνισμούς όπου η απόφαση κατακύρωσης "
                  "ονομάζει όλους τους συμμετέχοντες· είναι μερική κάλυψη.",
     }
-    rows = [{"name": row["buyer_name"], "tenders": row["tenders"], "recorded_value": _money(row["recorded_value"]),
-             "key": row["buyer_id"]} for row in won["rows"]]
+    rows = [{"name": item["label"], "tenders": item["count"], "recorded_value": _money(item["recorded_value"]),
+             "key": item["key"]} for item in data["top_buyers"]]
     return ToolOutput(
         data=result,
         table=_table(f"Κύριοι φορείς · {data['name']}",

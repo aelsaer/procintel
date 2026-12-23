@@ -26,7 +26,7 @@ import type { DecisionMakerListResponse, GeocodedLocationAnalyticsResponse, Regi
 type BuyerIntelligence = {
   identity: { contract_count: number; total_value: number | string; afm: string | null };
   top_suppliers: Array<{ id: string; canonical_name: string; value: number | string | null; contracts: number }>;
-  cpv_mix: Array<{ cpv_prefix: string; acts: number; value: number | string | null }>;
+  cpv_mix: Array<{ cpv_prefix: string; tenders: number; value: number | string | null }>;
   concentration: { top_supplier_share: number | string | null } | null;
   renewals: Array<{ contract_act_id: string; process_id: string; end_date: string | null; days_to_end: number | null; renewal_watch_active: boolean }>;
   spend_trends: Array<{ year: number; contract_count: number; total_spend: number | string; average_contract_value: number | string | null }>;
@@ -117,8 +117,8 @@ export default function BuyerPage({ params }: { params: Promise<{ id: string }> 
           icon={Landmark}
           tone="green"
         />
-        <MetricCard label="Συμβάσεις" value={buyer.contract_count} icon={FileText} />
-        <MetricCard label="Ανάδοχοι" value={suppliersQuery.result?.suppliers.length ?? "—"} icon={Users} tone="amber" />
+        <MetricCard label="Διαγωνισμοί" value={buyer.contract_count} icon={FileText} />
+        <MetricCard label="Ανάδοχοι" value={suppliersQuery.result ? (suppliersQuery.result.supplier_count ?? suppliersQuery.result.suppliers.length) : "—"} icon={Users} tone="amber" />
         <MetricCard label="Top supplier share" value={intelligence?.concentration?.top_supplier_share !== null && intelligence?.concentration?.top_supplier_share !== undefined ? `${Math.round(Number(intelligence.concentration.top_supplier_share) * 100)}%` : "—"} icon={BarChart3} />
       </div>
 
@@ -145,7 +145,7 @@ export default function BuyerPage({ params }: { params: Promise<{ id: string }> 
       <div className="two-column intelligence-sections">
         <Section title="CPV κατανομή" eyebrow="Recorded procurement mix">
           {intelligenceQuery.query.isLoading ? <LoadingState label="Υπολογισμός CPV mix" /> : null}
-          <div className="compact-list">{intelligence?.cpv_mix.map((row) => <div className="compact-row" key={row.cpv_prefix}><BarChart3 size={16} /><span>CPV {row.cpv_prefix}<small>{row.acts} πράξεις</small></span><strong>{formatAmount(row.value === null ? null : Number(row.value))}</strong></div>)}</div>
+          <div className="compact-list">{intelligence?.cpv_mix.map((row) => <div className="compact-row" key={row.cpv_prefix}><BarChart3 size={16} /><span>CPV {row.cpv_prefix}<small>{row.tenders} διαγωνισμοί</small></span><strong>{formatAmount(row.value === null ? null : Number(row.value))}</strong></div>)}</div>
           {intelligence && !intelligence.cpv_mix.length ? <EmptyState title="Δεν υπάρχει CPV ιστορικό" /> : null}
         </Section>
         <Section title="Λήξεις συμβάσεων" eyebrow="Ημερολόγιο φορέα">
@@ -156,7 +156,7 @@ export default function BuyerPage({ params }: { params: Promise<{ id: string }> 
 
       <div className="two-column intelligence-sections">
         <Section title="Spend trends" eyebrow="Contracts by year">
-          <div className="compact-list">{intelligence?.spend_trends.map((row) => <div className="compact-row" key={row.year}><BarChart3 size={16} /><span>{row.year}<small>{row.contract_count} συμβάσεις · μ.ο. {formatAmount(Number(row.average_contract_value ?? 0))}</small></span><strong>{formatAmount(Number(row.total_spend))}</strong></div>)}</div>
+          <div className="compact-list">{intelligence?.spend_trends.map((row) => <div className="compact-row" key={row.year}><BarChart3 size={16} /><span>{row.year}<small>{row.contract_count} διαγωνισμοί · μ.ο. {formatAmount(Number(row.average_contract_value ?? 0))}</small></span><strong>{formatAmount(Number(row.total_spend))}</strong></div>)}</div>
           {intelligence && !intelligence.spend_trends.length ? <EmptyState title="Δεν υπάρχει ιστορικό δαπανών" /> : null}
         </Section>
         <Section title="Χρόνοι διαδικασίας" eyebrow={`${intelligence?.process_duration.processes_observed ?? 0} observed processes`}>
@@ -204,7 +204,7 @@ export default function BuyerPage({ params }: { params: Promise<{ id: string }> 
               {suppliersQuery.result.suppliers.map((supplier) => (
                 <Link key={supplier.id} href={`/companies/${supplier.id}`} className="compact-row">
                   <Building2 size={16} aria-hidden="true" />
-                  <span>{supplier.name}</span>
+                  <span>{supplier.name}<small>{supplier.contract_count} διαγωνισμοί</small></span>
                   <strong>{formatAmount(supplier.value)}</strong>
                 </Link>
               ))}
