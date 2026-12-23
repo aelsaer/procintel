@@ -17,6 +17,219 @@ Switching the app to that candidate would lose workspaces, users, documents and
 ΓΕΜΗ data. The 1 December measurements ("3% of contracts name a supplier")
 describe `procintel`; the live database has 13–15%.
 
+## 23 December — state of the background jobs (afternoon)
+
+- `procintel-catchup-1221` (`run-once`, started 21 Dec 08:28) is still
+  running: it finished the marts and pre-tender signals and was crawling
+  company websites at 15:00. Two marts failed in it: `cycle_time_metrics`
+  ("could not resize shared memory segment … No space left on device", while
+  the scheduler's 22 Dec cycle ran at the same time) and `renewal_signals`
+  (skipped because it depends on the first). Both keep their previous
+  contents. `/dev/shm` in the Postgres container is 256 MB, 2% used when
+  checked.
+- The scheduler's cycle that started 22 Dec 02:30 has not logged its end
+  yet; it was evaluating alert rules.
+- So the approved `contract_modification_stats` DROP + CREATE is still
+  waiting for a quiet moment.
+
+## 23 December — competitor page ("Ανάλυση ανταγωνιστικού market") hung
+
+- Cause: `/v1/competitors/discover` read all two million supplier entries
+  before keeping the profile's market and period. On ITML's profile
+  (CPV 72+48) it ran past the API's 300 s statement timeout. The page then
+  retried once, so it showed the loading state for about ten minutes.
+- `apps/api/routers/competitors.py`, same answers:
+  - `eligible_award_facts` keeps only the processes in the CPV or keyword
+    scope (`taxonomy_processes`) and the dates, before any later step.
+  - `scoped_processes` checks `p.id IN (SELECT …)`, not `EXISTS`. Inside an
+    OR, Postgres ran the EXISTS once per process against the whole CTE: 33,671
+    processes × 20,000 rows, 80 s of a 114 s history query.
+  - The reference company's buyers, and the head-to-head count in a
+    competitor's profile, are two indexed lookups each (10–12 s → under 0.5 s).
+- Checked against the old code on live data; every result was identical:
+  - `cpv 7226`, whole history: new 13.8 s, old 654.6 s.
+  - Eight more scopes, compared with the old code plus only the IN change
+    (CPV 7226 for a year, over 50k and in Attica; 4846+7241; ITML's 72+48 for
+    a year and for the whole history; a keyword alone; CPV AND keyword). The
+    new code was 1.3–11.7× faster.
+- Live API after the deploy on 23 Dec, ITML's profile:
+  - current month: 29.7 s on the first call, 6.5 s after;
+  - a year: 44.0 s cold, 8.4 s warm;
+  - whole history: 19.4 s;
+  - one competitor's profile: 6.8 s.
+  - Before the fix, the current month timed out at 300 s.
+- `tests/integration/test_competitor_reference_db.py`: period and history
+  counts, shared buyers and the head-to-head count. It passes on the old and
+  the new code.
+- Still slow: "Συνολική βάση" (no filters) reads every award, 66 s on the
+  live API; it was built the same way before. Postgres runs with the default
+  128 MB `shared_buffers`, so cold runs read gigabytes from disk.
+
+## 23 December — the analytics chat is now a tool-using analyst
+
+Replaces the keyword router (and the 23 December "top suppliers" answer below)
+in `POST /v1/intelligence/assistant`. Asked by the owner: "make the assistant
+super duper". Not committed yet.
+
+- How it works (`services/assistant/agent.py`): the model (Responses API,
+  function calling, `llm.respond`) gets the workspace (company, ΑΦΜ, profile CPV
+  and words, today, the page's period and the region list), the last 8 chat
+  messages and 13 tools; it calls tools, reads their results, and writes the
+  answer. At most 5 rounds and 8 tool calls; after either it must answer with
+  what it has and say what it did not check (one question fanned out to 15
+  calls). Each tool runs in its own savepoint with a 120 s statement timeout; a
+  failed tool is told to the model, which says that part is unavailable. A model
+  turn may take 90 s (the API's shared HTTP client stops at 10 s); a failed turn
+  gives the "no model" reply rather than an error.
+- Follow-ups: each answer carries `memory`, the rows it showed with their ids
+  ("[Στοιχεία της απάντησης: «…»: 1) ΑΛΦΑ ΑΕ (id …); …]"). The web sends it back
+  with the answer's text, so "και ο δεύτερος;" names an exact company or
+  tender.
+- Names (`find_entities`, `_one` in `assistant_tools.py`): a near-exact name
+  wins; otherwise, among names equally close, the busiest wins when it has at
+  least 20 tenders and 5 times any other ("Uni Systems" has a 7-record
+  duplicate beside the real 2,151); else the user is asked which one.
+- Number check (`services/assistant/numbers.py`): every number in the answer
+  must be in a tool result or the conversation (rounding like "32,4 εκ. €" and
+  ratios as % allowed; ΑΦΜ/CPV exact; dates, years, list markers and counts up
+  to 10 pass). Otherwise one rewrite is asked for; what is still unsupported
+  is returned in `unverified_numbers` and shown under the answer.
+- Tools (`apps/api/assistant_tools.py`), all over the app's own calculations:
+  top_suppliers, top_buyers, market_summary (per year: tenders, value,
+  buyers, winners, 25%/median/75% tender value, share of the top 1 and 5),
+  regions (also moves the map), contract_changes, open_tenders (with the
+  workspace's verdicts, in the badge's Greek words, and the total),
+  tender_report (the bid report), buyer_profile (field per year, payment
+  record, usual suppliers), company_profile (own company when none named;
+  head-to-head and rivals), my_competitors, coming_up (yearly pattern, never
+  end dates), direct_award_watch, measured_accuracy. Sole traders and people
+  are hidden before the model sees anything; ambiguous names come back as a
+  question to the user.
+- Subjects (`services/assistant/context.py`, `topic_scope`): the model gives
+  the user's wording plus one or two CPV-catalogue wordings ("καθαριότητα
+  σχολείων | καθαρισμός σχολείων"). CPV descriptions are matched without their
+  "εκτός από …" part: 30000000 and 51000000 say "except software", and made
+  "λογισμικό" all office machines and installations. A matched code whose
+  sub-codes also match keeps its whole branch; a matched broad code whose
+  sub-codes do not (90911000 cleaning of buildings, under 909 cleaning and
+  sanitation) counts only as itself. The codes are then merged into the
+  broadest wholly matched prefixes (λογισμικό: 310 → 105), and the query first
+  keeps the matched divisions (19.4 s → 1.2 s). An extra wording needs at
+  least two words ("καθαρισμός" alone brought in water treatment). A subject
+  of only short words is sent back to the user. No subject = the profile's
+  field. Fixed on the way: `rstrip("0")` turned 90000000 into "9%", all of
+  divisions 90–99.
+- Shared counting (`services/analytics/market_scope.py`): contracts and awards,
+  one per tender, dates `COALESCE(decision, publication, submission)`. New: an
+  amendment is published as another contract carrying the new total (AMENDS
+  link), so market answers keep only the latest version: 25,575 of 463,147
+  live contracts were replaced by a later one, and one 32 M contract counted
+  as 222 M. The changes answer keeps the first version instead. Amounts over
+  2 bn € count the tender but not its value: 24 contracts and awards are over
+  1 bn, typing slips such as an ΑΔΑΜ typed as 702,410,103,004 € for toner,
+  and they put sole traders at the top of value rankings.
+- Market summary fix (`queries.market_summary`): it joined each tender to its
+  winners before adding up, so a tender's value and its place in the
+  25%/median/75% figures counted once per winner. The top-5 share counted a
+  tender shared by two of them twice (it could pass 100%); it is now the
+  share of tenders won by at least one of the five. ΠΕΡΙΦΕΡΕΙΑ ΑΤΤΙΚΗΣ showed
+  10.9 bn € instead of 1.12 bn € (a school-transport contract has 187
+  winners). Tender counts were right. Tenders without a date no longer stand
+  in for the overall row.
+- Company and buyer profiles no longer pass on the pages' sums. The company
+  page adds the company's amount on every record (payment orders included),
+  and the competitor profile adds every record of a tender. For Uni Systems
+  at ΚτΠ it said 43 tenders and 1.31 bn €; counted like the rankings it is 23
+  and 283 M €. The buyer page adds every contract's gross amount, each
+  amendment included: ΚτΠ 16.4 bn € there, 1.79 bn € counted once per
+  tender. The tools now use `queries.company_buyers` (a supplier filter on
+  the shared scope) and `market_summary` for the buyer; field and region
+  breakdowns keep their counts without values. The pages themselves are
+  unchanged.
+- Response: `answer`, `tables` (title, columns with kinds, rows, link template
+  such as `/companies/{entity_id}`), `suggestions`, `tools` (name, arguments,
+  ok, seconds), `unverified_numbers`; `data`/`visualization` still feed the
+  map. Request: `history` (role user/assistant, text).
+- Web (`apps/web/src/app/page.tsx`, `components/copilot-table.tsx`): sends
+  the conversation; shows each answer's tables with links to the company,
+  buyer and tender pages, CSV download (";" and decimal comma for Greek
+  spreadsheets), "all rows", follow-up buttons, and a warning line for
+  unverified numbers.
+- Measured live (nightly cycle running, cold cache): most answers 4–16 s;
+  buyer profile ~45 s; the whole-history field questions for regions and
+  competitors took 50–100 s (the region placement was rewritten per tender:
+  45 → 23 s warm).
+- Question set: `tests/assistant_eval/questions.json` (100 items, 113 turns,
+  with follow-ups, typos, Greeklish, privacy and out-of-scope questions);
+  `scripts/assistant_eval.py` scores routing, arguments, tool failures and the
+  number check. Run on the live data with the page set to December 2026:
+  - Run 1 (before the counting and subject fixes): 105/113 turns.
+  - Run 2 (23 Dec afternoon, with integration tests, image builds and the
+    catch-up job on the same database): 105/113 again. Every answer's
+    numbers were found in the tool results (113/113), arguments 113/113,
+    routing 111/113. Seven failures were 120 s timeouts: my_competitors ×4,
+    and one each for top_suppliers over the whole history, contract_changes
+    and direct_award_watch. The eighth was a vague name the model asked about
+    instead of looking it up; that is now an instruction.
+  - Re-run of those 8 turns on a quieter database: 6 passed; the two left
+    were my_competitors timeouts.
+- Timing varies with disk reads, not with the question: the same competitor
+  search (ITML's field, December 2026) took 25, 46, 61, 86 and 124 s and
+  sometimes over 150 s, on fresh or reused connections, with custom or
+  cached plans. Postgres has the default 128 MB `shared_buffers`; raising it
+  needs the owner's approval. The market summary now reads the scope once
+  (two statements before): 131 s → 12.7 s for one question on the live app.
+- Tests: `tests/unit/test_assistant.py` (number check, tool loop with a
+  scripted model, strict schemas), `tests/integration/test_top_suppliers_db.py`
+  (counting, amendments, buyers, market, entity matching, the endpoint end to
+  end with a scripted model and a follow-up), and
+  `tests/integration/test_assistant_tools_db.py` (open tenders, ΑΔΑΜ/title
+  search, regions and the map, region names, refused subjects).
+- Live data issues found: the NUTS table writes "Aττική" and "Aνατολική
+  Μακεδονία" with a Latin A (handled when loading regions); the competitor,
+  company and buyer pages' "αξία" sum every record of a tender, payment
+  orders and each amendment included (not changed); contract_changes reads the live
+  contract_modification_stats, still the old definition until the approved
+  DROP + CREATE runs after the cycle, so its increases are overstated until then.
+- No funding (ΕΣΠΑ) tool: the funding data holds 2,466 mostly finished
+  projects with people's names. The assistant says it cannot answer.
+
+## 23 December — analytics chat: "ποιοι ΑΦΜ πήραν τις περισσότερες συμβάσεις"
+
+Superseded the same day by the tool-using analyst above: `read_question`,
+`listing` and `_top_suppliers_answer` are gone; `top_suppliers` and
+`topic_scope` remain as its tools' calculations.
+
+- It answered "the sample is empty" every time a period was set (the page
+  always sets one). It filtered on `decision_date`, which is filled on 1 of
+  about 2 million supplier records. It also counted payment orders as
+  contracts, ranked by value whatever was asked, ignored the subject in the
+  question, and inflated sums through two joins.
+- `services/analytics/top_suppliers.py`, called from
+  `_top_suppliers_answer` in `apps/api/routers/intelligence.py`:
+  - The model (`read_question`, structured output) reads the subject and any
+    period stated in the question. Without a model, the profile's field and the
+    page's dates apply.
+  - Subject → CPV codes whose Greek description has its words in order and
+    close together (72261000 for "υποστήριξη λογισμικού", not 72000000), or
+    titles with all its words (one LIKE per word for the trigram index).
+  - Contracts and awards only, one per tender at its larger amount; dates are
+    `COALESCE(decision, publication, submission)`; ranked by count unless the
+    question asks about money.
+  - ΑΦΜ only when it has 9 digits (merged records carry two run together).
+    Sole traders are counted but shown as "Ατομική επιχείρηση" without name or
+    ΑΦΜ (spec §41.2).
+  - The exact list comes first; the model only adds remarks after it, in plain
+    text (the chat showed `**` as typed). The chat keeps line breaks
+    (`white-space: pre-line` in `globals.css`).
+- Live: 2.5 s warm; the first question of a period read cold took 136 s while
+  the nightly download was running.
+- Tests: `tests/unit/test_top_suppliers.py`,
+  `tests/integration/test_top_suppliers_db.py`.
+- Not changed: the chat's other answers (amendments, payments, renewals,
+  funding, concentration) ignore the profile and the dates, and "renewals"
+  presents contract end dates as the next tender, which the owner ruled out.
+
 ## 22 December — "βύσμα" relationship traces, measured
 
 - Question from the owner: do signs of a cosy buyer–supplier relationship
