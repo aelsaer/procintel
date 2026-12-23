@@ -36,6 +36,8 @@ async def test_open_tenders_regions_and_finding_a_tender():
     code = f"99{random.randrange(10000, 99999)}7"
     regions = (f"ELZ{random.randrange(1, 9)}", f"ELY{random.randrange(1, 9)}")
     adam = f"26PROC{random.randrange(10**11, 10**12)}"
+    # A word only the buyer's name holds, so a search with it must look at buyers.
+    place = f"ορεινης{uuid.uuid4().hex[:6]}"
     source_id, buyer, winner = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     open_process, done_process = uuid.uuid4(), uuid.uuid4()
     acts: list[uuid.UUID] = []
@@ -80,8 +82,8 @@ async def test_open_tenders_regions_and_finding_a_tender():
                     "(:code, 2, :name, 'TEST', ST_Multi(ST_Buffer(ST_SetSRID(ST_MakePoint(:lon, 38), 4326), 0.1)))"
                 ), {"code": nuts, "name": f"Περιφέρεια {token} {index}", "lon": 21 + index})
             await conn.execute(entities.insert(), [
-                {"id": buyer, "entity_type": "PUBLIC_ORGANIZATION", "canonical_name": f"{token} Περιφέρεια",
-                 "normalized_name": f"{token.upper()} ΠΕΡΙΦΕΡΕΙΑ"},
+                {"id": buyer, "entity_type": "PUBLIC_ORGANIZATION", "canonical_name": f"{token} Περιφέρεια {place}",
+                 "normalized_name": f"{token.upper()} ΠΕΡΙΦΕΡΕΙΑ {place.upper()}"},
                 {"id": winner, "entity_type": "COMPANY", "canonical_name": f"{token} ΓΕΩ ΑΕ",
                  "normalized_name": f"{token.upper()} ΓΕΩ ΑΕ"},
             ])
@@ -117,6 +119,10 @@ async def test_open_tenders_regions_and_finding_a_tender():
             by_words = await queries.find_tenders(conn, f"χαρτογράφησης {token}")
             assert by_words[0]["process_id"] == str(open_process) and by_words[0]["open"] is True
             assert {item["process_id"] for item in by_words} == {str(open_process), str(done_process)}
+            # Title words and a word of the buyer's name ("… της Περιφέρειας Χ"), which no title holds.
+            by_buyer = await queries.find_tenders(conn, f"χαρτογράφηση της {place}")
+            assert by_buyer and by_buyer[0]["process_id"] == str(open_process)
+            assert await queries.find_tenders(conn, f"καθαριότητα της {place}") == []
 
             # Through the tool: the total, Greek verdicts, links to the tender.
             output = await assistant_tools._open_tenders(

@@ -21,8 +21,12 @@ from packages.domain.tables import (
     procurement_processes,
     source_records,
 )
+from apps.api import assistant_tools
+from services.analytics import bid_signals
 from services.analytics.bid_signals import compute_bid_signals
 from services.analytics.cpv_market import compute_cpv_market
+from services.analytics.price_check import price_check
+from services.assistant.context import Context, PageFilters, Workspace
 
 DATABASE_URL = os.environ.get("DATABASE_URL")
 pytestmark = pytest.mark.skipif(not DATABASE_URL, reason="DATABASE_URL is not set")
@@ -31,7 +35,10 @@ NOTICE_DAY = date(2026, 5, 1)
 BUDGET = Decimal("100000")
 
 
-async def test_budget_copied_awards_are_left_out_of_the_price_check() -> None:
+async def test_budget_copied_awards_are_left_out_of_the_price_check(monkeypatch) -> None:
+    # Every loaded month counts, whatever calibration the database holds: the window is
+    # not what this test is about, and alone on a fresh database it would be 4 months.
+    monkeypatch.setattr(bid_signals, "usable_months", lambda *, procedures, history_months: history_months)
     engine = create_async_engine(DATABASE_URL.replace("postgresql://", "postgresql+asyncpg://", 1))
     buyer = uuid.uuid4()
     suppliers = [uuid.uuid4() for _ in range(3)]
@@ -106,6 +113,39 @@ async def test_budget_copied_awards_are_left_out_of_the_price_check() -> None:
             summary = market["summary"]
             assert (summary["discount_sample"], summary["discount_at_budget"]) == (7, 3)
             assert summary["discount"]["median"] == pytest.approx(12.0)
+
+            # The chat's price check: the same group and discounts, in euros for this budget.
+            checked = await price_check(conn, target)
+            assert checked["budget"] == BUDGET and checked["buyer_name"] == "Φορέας Τιμών"
+            assert checked["group"] == result.group
+            market = checked["market"]
+            assert (market["tenders"], market["priced"], market["at_budget"]) == (10, 7, 3)
+            assert market["discount_pct"]["median"] == pytest.approx(12.0)
+            prices = checked["market_prices"]
+            assert prices["median"] == 88_000
+            assert prices["low"] == round(100_000 * (1 - market["discount_pct"]["p75"] / 100))
+            assert prices["low"] < prices["median"] < prices["high"] < 100_000
+            # Every comparable tender is this buyer's: its own record says the same.
+            assert checked["buyer"]["priced"] == 7 and checked["buyer_prices"] == prices
+            examples = checked["examples"]
+            assert len(examples) == 7
+            assert [item["awarded_on"] for item in examples] == sorted(
+                (item["awarded_on"] for item in examples), reverse=True)
+            # The contract below a copied budget is the price: 70.000, 30% off.
+            assert {(item["winning_price"], item["discount_pct"]) for item in examples} >= {(70_000, 30.0),
+                                                                                           (92_000, 8.0)}
+            assert await price_check(conn, uuid.uuid4()) is None
+
+            context = Context(conn=conn, workspace=Workspace(tenant_id=uuid.uuid4()), page=PageFilters(),
+                              today=NOTICE_DAY)
+            told = await assistant_tools._price_check(context, {"tender": str(target)})
+            assert told.data["tender"]["budget"] == 100_000
+            assert told.data["this_budget_at_those_discounts"]["at_median_discount"] == 88_000
+            assert told.data["past_winners_discount"]["median_discount_pct"] == pytest.approx(12.0)
+            assert told.data["buyer_record"]["with_price"] == 7
+            assert told.data["comparison_group"]["with_price"] == 7
+            assert told.table["link"] == {"key": "title", "href": "/processes/{process_id}"}
+            assert {row["process_id"] for row in told.table["rows"]} <= {str(process) for process in processes}
     finally:
         async with engine.begin() as conn:
             for table in (act_parties, act_locations, act_cpv_codes):

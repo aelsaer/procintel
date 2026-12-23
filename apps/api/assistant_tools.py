@@ -17,11 +17,13 @@ from apps.api.routers import bid_reports, buyers, companies, competitors
 from services.analytics import figures
 from services.analytics.coming_up import coming_up_for_tenant
 from services.analytics.direct_award import direct_award_watch_for_tenant
-from services.analytics.market_scope import Scope
+from services.analytics.head_to_head import company_head_to_head
+from services.analytics.market_scope import AFM_SQL, Scope
+from services.analytics.price_check import price_check
 from services.analytics.top_suppliers import COUNT, VALUE, public_row, top_suppliers
 from services.assistant import queries
 from services.assistant.agent import Tool, ToolOutput
-from services.assistant.context import Context, Resolved, resolve_scope
+from services.assistant.context import Context, Resolved, period_label, resolve_scope
 from services.web_intel.names import looks_like_company
 
 HIDDEN_NAME = "Δεν εμφανίζεται (πιθανώς ατομική επιχείρηση)"
@@ -50,6 +52,7 @@ BUYER = _nullable("string", "One buyer's name, ΑΦΜ or id to look only at that
 RANK_BY = {"type": "string", "enum": [COUNT, VALUE],
            "description": "COUNT = most tenders; VALUE = most money (use when the user asks about money or value)."}
 LIMIT = _nullable("integer", "Rows to return, default 15, at most 30.")
+TENDER = {"type": "string", "description": "ΑΔΑΜ, id or words of the tender's title."}
 
 
 def _schema(**properties: Any) -> dict[str, Any]:
@@ -124,10 +127,12 @@ def _choose(kind: str, value: str, candidates: list[dict[str, Any]]) -> ToolOutp
     })
 
 
-async def _scope(context: Context, args: dict[str, Any], *, buyer_id: str | None = None) -> Resolved:
+async def _scope(context: Context, args: dict[str, Any], *, buyer_id: str | None = None,
+                 profile_default: bool = True) -> Resolved:
     return await resolve_scope(
         context, topic=args.get("topic"), date_from=args.get("date_from"), date_to=args.get("date_to"),
         region=args.get("region"), whole_history=bool(args.get("whole_history")), buyer_id=buyer_id,
+        profile_default=profile_default,
     )
 
 
@@ -285,6 +290,111 @@ async def _company_profile(context: Context, args: dict[str, Any]) -> ToolOutput
                      rows, {"key": "name", "href": "/buyers/{key}"}),
         suggestions=["Ποιους ανταγωνιστές έχουμε;" if own else "Πόσες φορές βρεθήκαμε αντιμέτωποι;",
                      "Σε ποια αντικείμενα κερδίζει;"],
+    )
+
+
+MAX_COMPARED = 4
+
+
+async def _cpv_names(context: Context, codes: list[str]) -> dict[str, str]:
+    codes = sorted({code[:8] for code in codes if code})
+    if not codes:
+        return {}
+    rows = (await context.conn.execute(sa.text("SELECT code, description_el FROM cpv_codes WHERE code = ANY(:codes)"),
+                                       {"codes": codes})).all()
+    return {row[0]: row[1] for row in rows}
+
+
+async def _compare_companies(context: Context, args: dict[str, Any]) -> ToolOutput:
+    names = [str(value).strip() for value in (args.get("companies") or []) if str(value).strip()]
+    if len(names) < 2:
+        return ToolOutput({"not_found": "Για σύγκριση χρειάζονται τουλάχιστον δύο εταιρείες· ζήτα από τον χρήστη "
+                                        "και τη δεύτερη."})
+    chosen: list[dict[str, Any]] = []
+    for value in names[:MAX_COMPARED]:
+        if value.lower() in {"εμείς", "εμεις", "η εταιρεία μου", "η εταιρεια μου", "us", "we"}:
+            if not context.workspace.company_id:
+                return ToolOutput({"not_found": "Το προφίλ δεν έχει ΑΦΜ εταιρείας· ζήτα από τον χρήστη να το "
+                                                "συμπληρώσει στις ρυθμίσεις."})
+            company: dict[str, Any] | None = {"id": context.workspace.company_id, "sole_trader": False}
+        else:
+            company, candidates = await _one(context, value, "COMPANY")
+            if company is None:
+                return _choose("COMPANY", value, candidates)
+        if company.get("sole_trader") or not company.get("id"):
+            return ToolOutput({"sole_trader": "Μία από αυτές είναι ατομική επιχείρηση· δεν δίνουμε στοιχεία για "
+                                              "φυσικά πρόσωπα."})
+        if all(item["id"] != company["id"] for item in chosen):
+            chosen.append(company)
+    if len(chosen) < 2:
+        return ToolOutput({"same_company": "Τα ονόματα δείχνουν την ίδια εταιρεία· ζήτα από τον χρήστη δύο "
+                                           "διαφορετικές."})
+    resolved = await _scope(context, args, profile_default=False)
+    found = (await context.conn.execute(sa.text(f"""
+        SELECT e.id::TEXT AS id, e.canonical_name AS name, {AFM_SQL.format(entity="e.id")} AS afm
+        FROM entities e WHERE e.id = ANY(CAST(:ids AS UUID[]))
+    """), {"ids": [item["id"] for item in chosen]})).mappings().all()
+    identity = {row["id"]: row for row in found}
+    records = {item["id"]: await queries.company_record(context.conn, item["id"], resolved.scope, limit=3,
+                                                         buyer_limit=1000)
+               for item in chosen}
+    fields = await _cpv_names(context, [field["key"] for record in records.values() for field in record["by_cpv"]])
+
+    rows = []
+    for item in chosen:
+        record = records[item["id"]]
+        value = _money(record["value"])
+        rows.append({
+            "name": identity[item["id"]]["name"], "afm": identity[item["id"]]["afm"], "entity_id": item["id"],
+            "is_our_company": item["id"] == context.workspace.company_id,
+            "tenders_won": record["tenders"], "recorded_value": value, "buyers": record["buyers"],
+            "value_per_tender": round(value / record["tenders"], 2) if value and record["tenders"] else None,
+            "top_fields": [f"{field['key']} {fields.get(field['key'][:8], '')}".strip() for field in record["by_cpv"]],
+        })
+
+    # Buyers where at least two of them won, by their combined money there.
+    seen: dict[str, dict[str, Any]] = {}
+    for item in chosen:
+        for buyer in records[item["id"]]["by_buyer"]:
+            entry = seen.setdefault(buyer["key"], {"buyer": buyer["label"], "key": buyer["key"], "per_company": {}})
+            entry["per_company"][identity[item["id"]]["name"]] = {"tenders": buyer["tenders"],
+                                                                  "recorded_value": _money(buyer["value"])}
+    shared = sorted((entry for entry in seen.values() if len(entry["per_company"]) >= 2),
+                    key=lambda entry: (-sum(part["recorded_value"] or 0 for part in entry["per_company"].values()),
+                                       entry["buyer"]))
+
+    # Tenders where they met, from the award decisions that list every bidder.
+    meetings = []
+    for index, item in enumerate(chosen[:-1]):
+        record = await company_head_to_head(context.conn, uuid.UUID(item["id"]), limit=1000, examples=0)
+        rivals = {str(rival["company_id"]): rival for rival in record["rivals"]}
+        for other in chosen[index + 1:]:
+            rival = rivals.get(other["id"])
+            meetings.append({
+                "company": identity[item["id"]]["name"], "against": identity[other["id"]]["name"],
+                "tenders_met": rival["met"] if rival else 0, "company_won": rival["won"] if rival else 0,
+                "company_lost": rival["lost"] if rival else 0,
+            })
+
+    return ToolOutput(
+        data={"scope": resolved.describe(),
+              "companies": [{key: value for key, value in row.items() if key != "entity_id"} for row in rows],
+              "shared_buyers": {"count": len(shared),
+                                "top": [{"buyer": entry["buyer"], "per_company": entry["per_company"]}
+                                        for entry in shared[:8]]},
+              "met_in_tenders": meetings,
+              "notes": "tenders_won/recorded_value: κάθε διαγωνισμός μία φορά, με τα ποσά της εταιρείας και την "
+                       "τελευταία τροποποίηση κάθε σύμβασης· value_per_tender = αξία / διαγωνισμοί. shared_buyers: "
+                       "φορείς όπου κέρδισαν τουλάχιστον δύο από αυτές στην ίδια περίοδο. met_in_tenders: όλα τα "
+                       "χρόνια, μόνο διαγωνισμοί όπου η απόφαση κατακύρωσης ονομάζει όλους τους συμμετέχοντες "
+                       "(μερική κάλυψη)· company_won/lost = πόσες φορές η πρώτη κέρδισε/έχασε από τη δεύτερη."},
+        table=_table(f"Σύγκριση · {resolved.subject} · {resolved.period}",
+                     [("name", "Εταιρεία", "text"), ("afm", "ΑΦΜ", "text"), ("tenders_won", "Διαγωνισμοί", "int"),
+                      ("recorded_value", "Αξία", "money"), ("buyers", "Φορείς", "int"),
+                      ("value_per_tender", "Αξία ανά διαγωνισμό", "money")],
+                     rows, {"key": "name", "href": "/companies/{entity_id}"}),
+        suggestions=[*_period_suggestions(resolved), *([] if args.get("topic") else ["Σε ποιο αντικείμενο;"]),
+                     "Πες μου περισσότερα για τη δεύτερη"],
     )
 
 
@@ -455,21 +565,29 @@ async def _open_tenders(context: Context, args: dict[str, Any]) -> ToolOutput:
     )
 
 
-async def _tender_report(context: Context, args: dict[str, Any]) -> ToolOutput:
+async def _find_tender(context: Context, args: dict[str, Any]) -> tuple[uuid.UUID | None, ToolOutput | None]:
+    """The tender meant, or the question to ask: an open one wins among title matches."""
     value = str(args.get("tender") or "").strip()
     found = await queries.find_tenders(context.conn, value)
     if not found:
-        return ToolOutput({"not_found": f"Δεν βρέθηκε διαγωνισμός για «{value}». Ζήτα ΑΔΑΜ ή λέξεις του τίτλου."})
+        return None, ToolOutput({"not_found": f"Δεν βρέθηκε διαγωνισμός για «{value}». Ζήτα ΑΔΑΜ ή λέξεις του "
+                                              "τίτλου."})
     exact = queries.ADAM_RE.match(value) or queries._is_uuid(value)
     if len(found) > 1 and not exact:
         open_ones = [item for item in found if item["open"]]
         if len(open_ones) != 1:
-            return ToolOutput({"ambiguous": "Περισσότεροι από ένας διαγωνισμοί ταιριάζουν· ρώτα τον χρήστη ποιον "
-                                            "εννοεί.", "candidates": [{k: item[k] for k in ("title", "buyer_name",
-                                                                                              "deadline", "open")}
-                                                                       for item in found]})
+            return None, ToolOutput({
+                "ambiguous": "Περισσότεροι από ένας διαγωνισμοί ταιριάζουν· ρώτα τον χρήστη ποιον εννοεί.",
+                "candidates": [{key: item[key] for key in ("title", "buyer_name", "deadline", "open")}
+                               for item in found]})
         found = open_ones
-    process_id = uuid.UUID(found[0]["process_id"])
+    return uuid.UUID(found[0]["process_id"]), None
+
+
+async def _tender_report(context: Context, args: dict[str, Any]) -> ToolOutput:
+    process_id, ask = await _find_tender(context, args)
+    if ask or process_id is None:
+        return ask or ToolOutput({"not_found": "Δεν βρέθηκε ο διαγωνισμός."})
     report = await bid_reports._build_report(context.conn, process_id=process_id,
                                              tenant_id=context.workspace.tenant_id)
     data = report.model_dump(mode="json")
@@ -498,7 +616,67 @@ async def _tender_report(context: Context, args: dict[str, Any]) -> ToolOutput:
                       ("budget", "Προϋπολογισμός", "money"), ("deadline", "Λήξη", "date"),
                       ("verdict", "Απόφαση", "verdict")],
                      [row], {"key": "title", "href": "/processes/{process_id}"}),
-        suggestions=["Ποιοι θα είναι οι ανταγωνιστές;", "Τι ζητά η διακήρυξη;", "Αξίζει ο φορέας;"],
+        suggestions=["Ποιοι θα είναι οι ανταγωνιστές;", "Τι τιμή να δώσω;", "Αξίζει ο φορέας;"],
+    )
+
+
+def _discounts(summary: dict[str, Any]) -> dict[str, Any] | None:
+    pct = summary["discount_pct"]
+    return {"small_discount_pct": pct["p25"], "median_discount_pct": pct["median"],
+            "large_discount_pct": pct["p75"]} if pct else None
+
+
+def _this_budget(prices: dict[str, Any] | None) -> dict[str, Any] | None:
+    return {"at_large_discount": prices["low"], "at_median_discount": prices["median"],
+            "at_small_discount": prices["high"]} if prices else None
+
+
+async def _price_check(context: Context, args: dict[str, Any]) -> ToolOutput:
+    process_id, ask = await _find_tender(context, args)
+    if ask or process_id is None:
+        return ask or ToolOutput({"not_found": "Δεν βρέθηκε ο διαγωνισμός."})
+    found = await price_check(context.conn, process_id)
+    if found is None:
+        return ToolOutput({"not_ready": "Ο διαγωνισμός δεν έχει περάσει ακόμη από τη νυχτερινή επεξεργασία· "
+                                        "η σύγκριση τιμών θα είναι διαθέσιμη αύριο."})
+    market, buyer = found["market"], found["buyer"]
+    sizes = market["award_value"]
+    result = {
+        "tender": {"title": found["title"], "buyer": found["buyer_name"], "budget": _money(found["budget"])},
+        "comparison_group": {"group": found["group"], "period": period_label(found["period_from"], found["as_of"]),
+                             "tenders": market["tenders"], "with_price": market["priced"],
+                             "typical_bidders": market["bids_median"]},
+        "past_winners_discount": _discounts(market)
+        or f"Λίγοι διαγωνισμοί με τιμή ({market['priced']})· δεν δίνουμε έκπτωση από τόσο λίγα.",
+        "this_budget_at_those_discounts": _this_budget(found["market_prices"])
+        or ("Ο διαγωνισμός δεν έχει προϋπολογισμό· η έκπτωση δεν γίνεται ποσό." if market["discount_pct"] else None),
+        "group_award_values": {"p25": sizes["p25"], "median": sizes["median"], "p75": sizes["p75"]} if sizes else None,
+        "buyer_record": {"tenders_same_cpv": buyer["tenders"], "with_price": buyer["priced"],
+                         "discount": _discounts(buyer), "this_budget_at_buyer_discounts": _this_budget(
+                             found["buyer_prices"])}
+        if buyer["discount_pct"] else
+        f"Ο φορέας έχει {buyer['priced']} τιμές σε {buyer['tenders']} διαγωνισμούς του ίδιου CPV: πολύ λίγες για "
+        "συμπέρασμα για τον φορέα.",
+        "meaning": "past_winners_discount = πόσο κάτω από τον προϋπολογισμό τους κατακυρώθηκαν οι παρόμοιοι "
+                   "διαγωνισμοί (μικρή = 25%, διάμεσος, μεγάλη = 75%). this_budget_at_those_discounts = ο "
+                   "προϋπολογισμός ΑΥΤΟΥ του διαγωνισμού μείον αυτές τις εκπτώσεις: τιμές που θα έδινες αν "
+                   "έκανες ό,τι οι προηγούμενοι νικητές, όχι τιμές που δόθηκαν. group_award_values = το μέγεθος "
+                   "των παρόμοιων συμβάσεων, για να φανεί αν αυτός είναι μεγάλος ή μικρός. Κατακυρώσεις ίσες "
+                   "ακριβώς με τον προϋπολογισμό δεν μετρώνται ως τιμή (συνήθως τον αντιγράφουν). Δεν λέει αν ο "
+                   "προϋπολογισμός καλύπτει το κόστος σου και δεν προβλέπει την τιμή του νικητή.",
+    }
+    rows = [{"title": item["title"], "process_id": item["process_id"], "buyer_name": item["buyer_name"],
+             "budget": _money(item["budget"]), "winning_price": _money(item["winning_price"]),
+             "discount_pct": item["discount_pct"], "awarded_on": item["awarded_on"].isoformat()}
+            for item in found["examples"]]
+    return ToolOutput(
+        data=result,
+        table=_table(f"Παρόμοιοι διαγωνισμοί, κοντά σε μέγεθος · {found['group']}",
+                     [("title", "Διαγωνισμός", "text"), ("buyer_name", "Φορέας", "text"),
+                      ("budget", "Προϋπολογισμός", "money"), ("winning_price", "Τιμή κατακύρωσης", "money"),
+                      ("discount_pct", "Έκπτωση %", "pct"), ("awarded_on", "Κατακύρωση", "date")],
+                     rows, {"key": "title", "href": "/processes/{process_id}"}),
+        suggestions=["Ποιοι θα είναι οι ανταγωνιστές;", "Αξίζει να συμμετάσχω;"],
     )
 
 
@@ -585,15 +763,26 @@ def build_tools() -> list[Tool]:
                                        enum=["GO", "GO_WITH_PARTNER", "CONSIDER", "SKIP", None]),
                      limit=LIMIT), _open_tenders),
         Tool("tender_report", "Everything about one tender: can we bid, can we win (verdict, chance for a newcomer), "
-             "price, buyer, risks, missing certificates, likely competitors. Find it by ΑΔΑΜ, id or title words.",
-             _schema(tender={"type": "string", "description": "ΑΔΑΜ, id or words of the tender's title."}),
-             _tender_report),
+             "buyer, risks, missing certificates, likely competitors. Find it by ΑΔΑΜ, id or title words.",
+             _schema(tender=TENDER), _tender_report),
+        Tool("price_check", "What price wins one tender: how far below their budget similar past tenders were "
+             "awarded (same CPV, region and kind of procedure), what that means in euros for this tender's budget, "
+             "the buyer's own record and the past tenders behind the figures: 'τι τιμή/έκπτωση να δώσω', "
+             "'είναι καλός ο προϋπολογισμός'.", _schema(tender=TENDER), _price_check),
         Tool("buyer_profile", "One public body: what it buys, how much in our field per year, its usual suppliers "
              "and how it pays and amends contracts: 'αξίζει ο φορέας…'.",
              _schema(buyer={"type": "string", "description": "The buyer's name, ΑΦΜ or id."}), _buyer_profile),
         Tool("company_profile", "One company: contracts, buyers, fields, regions, recent wins, its tender record and "
              "rivals, and how often it met our company. company=null means our own company.",
              _schema(company=_nullable("string", "Name, ΑΦΜ or id; null = our company.")), _company_profile),
+        Tool("compare_companies", "Two to four companies side by side: tenders won, money, buyers, money per tender, "
+             "main fields, buyers they share and how often they met in tenders: 'σύγκρινε…', '… ή …;', 'ποιος είναι "
+             "μεγαλύτερος'.",
+             _schema(companies={"type": "array", "items": {"type": "string"},
+                                "description": "Two to four names, ΑΦΜ or ids; «εμείς» for our company."},
+                     **{**period, "topic": {**TOPIC, "description": TOPIC["description"].replace(
+                         "null = the workspace's own field (its profile CPV codes).",
+                         "null = all their work, in every field.")}}), _compare_companies),
         Tool("my_competitors", "The companies competing with our company in our profile's field, with shared buyers "
              "and tenders where we met. For one named rival use company_profile instead (it has head_to_head_count). "
              "Slow over the whole history: use it with the page's period unless the user asks for all years.", _schema(date_from=DATE_FROM, date_to=DATE_TO,
@@ -654,6 +843,11 @@ def instructions(context: Context) -> str:
   σχέσεων· για ασυνήθιστα μοτίβα γράψε «ασυνήθιστο μοτίβο που αξίζει εξέταση».
 - Ποτέ μην παρουσιάζεις ημερομηνία λήξης σύμβασης ως ημερομηνία νέου διαγωνισμού· για «τι έρχεται» χρησιμοποίησε
   το coming_up.
+- «Τι τιμή να δώσω», «τι έκπτωση», «είναι καλός ο προϋπολογισμός» για συγκεκριμένο διαγωνισμό = price_check· για
+  την τυπική αξία ενός αντικειμένου χωρίς συγκεκριμένο διαγωνισμό = market_summary. Η τιμή είναι εύρος από
+  προηγούμενους νικητές, όχι πρόβλεψη.
+- «Σύγκρινε», «Χ ή Ψ», «ποιος είναι μεγαλύτερος» για εταιρείες = μόνο compare_companies (έχει ήδη κοινούς φορείς
+  και αναμετρήσεις).
 - Γράφεις ελληνικά, σύντομα (έως 6 προτάσεις ή λίγες γραμμές), απλό κείμενο χωρίς markdown (χωρίς **, #, `)."""
 
 

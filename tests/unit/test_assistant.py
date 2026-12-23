@@ -239,6 +239,17 @@ def test_every_tool_schema_is_strict_and_named_once():
         _check_strict(spec["parameters"], tool.name)
 
 
+def test_the_comparison_means_all_work_when_no_subject_is_given():
+    tools = {tool.name: tool for tool in assistant_tools.build_tools()}
+    compare = tools["compare_companies"].parameters["properties"]
+    assert compare["companies"] == {"type": "array", "items": {"type": "string"},
+                                    "description": compare["companies"]["description"]}
+    assert compare["topic"]["description"].endswith("null = all their work, in every field.")
+    assert tools["top_suppliers"].parameters["properties"]["topic"]["description"].endswith(
+        "null = the workspace's own field (its profile CPV codes).")
+    assert tools["price_check"].parameters["required"] == ["tender"]
+
+
 def test_instructions_carry_the_workspace_and_the_rules():
     context = Context(
         conn=FakeConn(),
@@ -249,7 +260,7 @@ def test_instructions_carry_the_workspace_and_the_rules():
     )
     text = assistant_tools.instructions(context)
     for expected in ("ΔΟΚΙΜΗ ΑΕ", "094000000", "72, 48", "2026-12-23", "2026-12-01 έως 2026-12-31", "EL43 Κρήτη",
-                     "coming_up", "markdown"):
+                     "coming_up", "markdown", "price_check", "compare_companies"):
         assert expected in text
 
 

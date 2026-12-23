@@ -174,8 +174,10 @@ async def resolve_scope(
     region: str | None = None,
     whole_history: bool = False,
     buyer_id: str | None = None,
+    profile_default: bool = True,
 ) -> Resolved:
-    """The question's subject, period and region, else the profile's field and the page's filters."""
+    """The question's subject, period and region, else the profile's field and the page's filters.
+    `profile_default=False`: no subject means every field (comparing two companies' whole work)."""
     notes: list[str] = []
     start, end = _date(date_from), _date(date_to)
     if whole_history:
@@ -207,6 +209,10 @@ async def resolve_scope(
             if codes
             else "Κανένας κωδικός CPV δεν περιγράφει το θέμα· μετρώνται συμβάσεις με τίτλο που περιέχει όλες τις λέξεις του."
         )
+    elif not profile_default:
+        scope = Scope()
+        subject = "όλα τα αντικείμενα"
+        method = "Όλοι οι διαγωνισμοί που κέρδισαν, σε κάθε αντικείμενο."
     else:
         prefixes = list(context.page.cpv_prefixes or context.workspace.cpv_prefixes)
         keywords = list(context.page.keywords or context.workspace.keywords)

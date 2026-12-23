@@ -1045,7 +1045,8 @@
   "expect": [
    {
     "tools": [
-     "company_profile"
+     "company_profile",
+     "compare_companies"
     ]
    }
   ]
@@ -1578,6 +1579,117 @@
   "expect": [
    {
     "tools": []
+   }
+  ]
+ },
+ {
+  "id": "price-01",
+  "kind": "answer",
+  "turns": [
+   "τι τιμή να δώσω στον διαγωνισμό για υποστήριξη λογισμικού στο νοσοκομείο Γιαννιτσών;"
+  ],
+  "expect": [
+   {
+    "tools": [
+     "price_check"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "price-02",
+  "kind": "answer",
+  "turns": [
+   "ποιοι διαγωνισμοί είναι ανοιχτοί για εμάς;",
+   "τι έκπτωση δίνουν συνήθως οι νικητές στον πρώτο;"
+  ],
+  "expect": [
+   {
+    "tools": [
+     "open_tenders"
+    ]
+   },
+   {
+    "tools": [
+     "price_check"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "price-03",
+  "kind": "answer",
+  "turns": [
+   "ειναι καλος ο προυπολογισμος για τη συντηρηση λογισμικου εφαρμογων του δημου περιστεριου 2027;"
+  ],
+  "expect": [
+   {
+    "tools": [
+     "price_check"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "comp-01",
+  "kind": "answer",
+  "turns": [
+   "σύγκρινε την Uni Systems με τη Netcompany"
+  ],
+  "expect": [
+   {
+    "tools": [
+     "compare_companies"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "comp-02",
+  "kind": "answer",
+  "turns": [
+   "ποιος είναι μεγαλύτερος στη συντήρηση λογισμικού, η Uni Systems ή η Space Hellas;"
+  ],
+  "expect": [
+   {
+    "tools": [
+     "compare_companies"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "comp-03",
+  "kind": "answer",
+  "turns": [
+   "πώς τα πάμε εμείς σε σχέση με την Uni Systems;"
+  ],
+  "expect": [
+   {
+    "tools": [
+     "compare_companies",
+     "company_profile"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "comp-conv-01",
+  "kind": "answer",
+  "turns": [
+   "Πες μου για την Uni Systems",
+   "σύγκρινέ την με τη Netcompany"
+  ],
+  "expect": [
+   {
+    "tools": [
+     "company_profile"
+    ]
+   },
+   {
+    "tools": [
+     "compare_companies"
+    ]
    }
   ]
  }

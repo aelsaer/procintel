@@ -31,9 +31,11 @@ from packages.domain.tables import (
     tenant_subscriptions,
     tenants,
 )
+from apps.api import assistant_tools
 from services.analytics import top_suppliers as ts
 from services.analytics.market_scope import Scope
 from services.assistant import agent, queries
+from services.assistant.context import Context, PageFilters, Workspace
 
 DATABASE_URL = os.environ.get("DATABASE_URL")
 pytestmark = pytest.mark.skipif(not DATABASE_URL, reason="DATABASE_URL is not set")
@@ -267,6 +269,39 @@ async def test_top_suppliers_by_topic_count_value_and_privacy(monkeypatch):
             people = await queries.find_entities(conn, f"γεωργιος {token}οπουλος", kind="COMPANY")
             assert people and people[0]["sole_trader"] and people[0]["id"] is None
             assert f"{token}ΟΠΟΥΛΟΣ" not in json.dumps(people, ensure_ascii=False).upper()
+
+            # Two companies side by side: by name and by ΑΦΜ (the same one twice counts once).
+            context = Context(conn=conn, workspace=Workspace(tenant_id=tenant_id), page=PageFilters(),
+                              today=date(2026, 12, 23))
+            everywhere = {"topic": None, "date_from": None, "date_to": None, "whole_history": True, "region": None}
+            compared = await assistant_tools._compare_companies(context, {
+                **everywhere, "companies": [f"{token} ΑΛΦΑ ΑΕ", afm_b, f"{token} beta solutions"]})
+            assert [(row["name"], row["afm"], row["tenders_won"], row["recorded_value"], row["buyers"],
+                     row["value_per_tender"]) for row in compared.data["companies"]] == [
+                (f"{token} ΑΛΦΑ ΑΕ", afm_a, 4, 34_500, 1, 8_625), (f"{token} Beta Solutions", afm_b, 4, 162_000, 1, 40_500)]
+            assert compared.data["scope"]["subject"] == "όλα τα αντικείμενα"
+            assert f"{topic_code} Υπηρεσίες υποστήριξης {token}" in compared.data["companies"][0]["top_fields"]
+            assert compared.data["shared_buyers"] == {"count": 1, "top": [{"buyer": f"{token} Δήμος", "per_company": {
+                f"{token} ΑΛΦΑ ΑΕ": {"tenders": 4, "recorded_value": 34_500},
+                f"{token} Beta Solutions": {"tenders": 4, "recorded_value": 162_000}}}]}
+            assert compared.data["met_in_tenders"] == [{"company": f"{token} ΑΛΦΑ ΑΕ",
+                                                        "against": f"{token} Beta Solutions", "tenders_met": 0,
+                                                        "company_won": 0, "company_lost": 0}]
+            assert [row["entity_id"] for row in compared.table["rows"]] == [str(alpha), str(beta)]
+            assert compared.table["link"] == {"key": "name", "href": "/companies/{entity_id}"}
+            # In a subject and a year: ΑΛΦΑ's title-only match counts, its 2024 tender does not.
+            in_topic = await assistant_tools._compare_companies(context, {
+                **everywhere, "whole_history": False, "topic": f"υποστήριξη {token}", "date_from": "2026-01-01",
+                "date_to": "2026-12-31", "companies": [f"{token} ΑΛΦΑ ΑΕ", f"{token} Beta Solutions"]})
+            assert [(row["tenders_won"], row["recorded_value"]) for row in in_topic.data["companies"]] == [
+                (2, 15_500), (1, 90_000)]
+            # A sole trader is not compared, and its name is not repeated.
+            refused = await assistant_tools._compare_companies(context, {
+                **everywhere, "companies": [f"γεωργιος {token}οπουλος", f"{token} ΑΛΦΑ ΑΕ"]})
+            assert "sole_trader" in refused.data
+            assert f"{token}ΟΠΟΥΛΟΣ" not in json.dumps(refused.data, ensure_ascii=False).upper()
+            alone = await assistant_tools._compare_companies(context, {**everywhere, "companies": [afm_b]})
+            assert "not_found" in alone.data
 
         # The chat endpoint end to end: the scripted model asks the real tools.
         turns = [

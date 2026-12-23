@@ -296,10 +296,60 @@ def _is_uuid(value: str) -> bool:
     return True
 
 
+# A word names a buyer when few buyer names hold it: «Περιστερίου» does, «Δήμου» does not.
+NAMING_WORD_BUYERS = 100
+
+
+async def _buyer_and_title_acts(conn: AsyncConnection, value: str) -> tuple[str, dict[str, Any]] | None:
+    """«συντήρηση λογισμικού του Δήμου Περιστερίου»: the buyers that the naming words
+    point to, and each word in the title of one of their tenders or in the buyer's name."""
+    tokens = [token for token in normalize_lexical_text(value).split() if len(token) > 3]
+    stems = list(dict.fromkeys(stem_lexical_token(token) for token in tokens))[:8]
+    if len(stems) < 2:
+        return None
+    rows = (await conn.execute(sa.text("""
+        WITH candidates AS MATERIALIZED (
+            SELECT e.id, procintel_normalize_lexical(e.canonical_name) AS name
+            FROM entities e
+            WHERE e.normalized_name ILIKE ANY(CAST(:likes AS TEXT[])) AND e.merged_into_id IS NULL
+              AND EXISTS (SELECT 1 FROM procurement_processes p WHERE p.buyer_entity_id = e.id)
+        )
+        SELECT stem, COUNT(*) AS buyers, (ARRAY_AGG(c.id))[1:CAST(:most AS INT)] AS ids
+        FROM unnest(CAST(:stems AS TEXT[])) stem
+        JOIN candidates c ON c.name LIKE '%' || stem || '%'
+        GROUP BY stem
+    """), {"stems": stems, "likes": [f"%{stem}%" for stem in stems], "most": NAMING_WORD_BUYERS})).all()
+    buyers = sorted({buyer for row in rows if row.buyers <= NAMING_WORD_BUYERS for buyer in row.ids}, key=str)
+    if not buyers:
+        return None
+    return """SELECT a.id, a.process_id FROM procurement_acts a
+              JOIN procurement_processes bought ON bought.id = a.process_id
+              JOIN entities buyer ON buyer.id = bought.buyer_entity_id
+              WHERE bought.buyer_entity_id = ANY(:buyers)
+                AND procintel_normalize_lexical(a.title) || ' ' || procintel_normalize_lexical(buyer.canonical_name)
+                    LIKE ALL(CAST(:likes AS TEXT[]))""", {"buyers": buyers, "likes": [f"%{stem}%" for stem in stems]}
+
+
 async def find_tenders(conn: AsyncConnection, text: str, *, limit: int = 5) -> list[dict[str, Any]]:
-    """Tenders by id, ΑΔΑΜ or title words: open ones first, then the most recent."""
+    """Tenders by id, ΑΔΑΜ, title words or title and buyer words: open ones first, then
+    the most recent."""
     value = text.strip()
     params: dict[str, Any] = {"limit": limit}
+    rows = await _tenders(conn, value, params)
+    if not rows and not _is_uuid(value) and not ADAM_RE.match(value):
+        found = await _buyer_and_title_acts(conn, value)
+        if found:
+            rows = await _matched_tenders(conn, found[0], {**found[1], "limit": limit})
+    return [
+        {"process_id": str(row["process_id"]), "title": row["title"], "buyer_name": row["buyer_name"],
+         "deadline": row["deadline"].date().isoformat() if row["deadline"] else None,
+         "latest_act": row["latest"].isoformat() if isinstance(row["latest"], dt.date) else None,
+         "open": bool(row["deadline"] and row["deadline"] >= dt.datetime.now(dt.timezone.utc))}
+        for row in rows
+    ]
+
+
+async def _tenders(conn: AsyncConnection, value: str, params: dict[str, Any]) -> list[Any]:
     if _is_uuid(value):
         acts = "SELECT a.id, a.process_id FROM procurement_acts a WHERE a.process_id = CAST(:value AS UUID)"
         params["value"] = value
@@ -321,7 +371,11 @@ async def find_tenders(conn: AsyncConnection, text: str, *, limit: int = 5) -> l
         acts = f"""SELECT a.id, a.process_id FROM procurement_acts a
                    WHERE a.process_id IS NOT NULL {likes}
                      AND procintel_normalize_lexical(a.title) ~* :pattern"""
-    rows = (await conn.execute(sa.text(f"""
+    return await _matched_tenders(conn, acts, params)
+
+
+async def _matched_tenders(conn: AsyncConnection, acts: str, params: dict[str, Any]) -> list[Any]:
+    return (await conn.execute(sa.text(f"""
         WITH matched AS MATERIALIZED ({acts} LIMIT 2000), processes AS (
             SELECT m.process_id,
                    MAX(a.submission_deadline) FILTER (WHERE a.act_type IN ('NOTICE', 'TED_NOTICE')) AS deadline,
@@ -337,10 +391,3 @@ async def find_tenders(conn: AsyncConnection, text: str, *, limit: int = 5) -> l
         ORDER BY (p.deadline >= now()) DESC NULLS LAST, p.latest DESC NULLS LAST
         LIMIT :limit
     """), params)).mappings().all()
-    return [
-        {"process_id": str(row["process_id"]), "title": row["title"], "buyer_name": row["buyer_name"],
-         "deadline": row["deadline"].date().isoformat() if row["deadline"] else None,
-         "latest_act": row["latest"].isoformat() if isinstance(row["latest"], dt.date) else None,
-         "open": bool(row["deadline"] and row["deadline"] >= dt.datetime.now(dt.timezone.utc))}
-        for row in rows
-    ]
