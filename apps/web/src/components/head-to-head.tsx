@@ -7,6 +7,7 @@ import { ExternalLink, Swords } from "lucide-react";
 import { Badge, EmptyState, ErrorState, LoadingState, Section } from "@/components/procurement-ui";
 import type { CompanyHeadToHead, HeadToHeadOutcome, MarketHeadToHead } from "@/lib/api";
 import { externalHref, formatDate } from "@/lib/format";
+import { ScrollTable } from "@/components/scroll-table";
 
 type Tone = "neutral" | "green" | "blue" | "amber" | "red";
 
@@ -125,7 +126,7 @@ export function MarketHeadToHeadSection({ cpv, nuts }: { cpv: string; nuts: stri
             συναντιούνται στην αγορά, όχι το σύνολο των αναθέσεων.
           </p>
           <div className="two-column">
-            <div className="table-shell">
+            <ScrollTable label="Ποιος κέρδισε ποιον">
               <table className="data-table">
                 <thead><tr><th>Κέρδισε</th><th>Έχασε</th><th>Φορές</th><th>Τελευταία</th></tr></thead>
                 <tbody>
@@ -139,8 +140,8 @@ export function MarketHeadToHeadSection({ cpv, nuts }: { cpv: string; nuts: stri
                   ))}
                 </tbody>
               </table>
-            </div>
-            <div className="table-shell">
+            </ScrollTable>
+            <ScrollTable label="Προσφέροντες και νίκες">
               <table className="data-table">
                 <thead><tr><th>Προσφέρων</th><th>Προσφορές</th><th>Νίκες</th></tr></thead>
                 <tbody>
@@ -153,7 +154,7 @@ export function MarketHeadToHeadSection({ cpv, nuts }: { cpv: string; nuts: stri
                   ))}
                 </tbody>
               </table>
-            </div>
+            </ScrollTable>
           </div>
         </>
       ) : null}

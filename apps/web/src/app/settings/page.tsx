@@ -115,9 +115,10 @@ export default function SettingsPage() {
         <div className="settings-table" role="table" aria-label="Μέλη">
           {members.map((member) => (
             <div className="settings-row" role="row" key={member.id}>
-              <span><strong>{member.display_name ?? member.email}</strong><small>{member.email} · από {formatDate(member.joined_at)}</small></span>
-              {member.mfa_enabled ? <Badge tone="green">Διπλή επαλήθευση</Badge> : <Badge tone="amber">χωρίς διπλή επαλήθευση</Badge>}
-              <select
+              {/* A table row holds cells only: the role picker sits in its own cell. */}
+              <span role="cell"><strong>{member.display_name ?? member.email}</strong><small>{member.email} · από {formatDate(member.joined_at)}</small></span>
+              <span role="cell">{member.mfa_enabled ? <Badge tone="green">Διπλή επαλήθευση</Badge> : <Badge tone="amber">χωρίς διπλή επαλήθευση</Badge>}</span>
+              <span role="cell" className="settings-role-cell"><select
                 aria-label={`Ρόλος ${member.email}`}
                 value={member.role}
                 disabled={busy}
@@ -127,7 +128,7 @@ export default function SettingsPage() {
                 })}
               >
                 {roles.map((role) => <option key={role} value={role}>{codeLabel(role)}</option>)}
-              </select>
+              </select></span>
             </div>
           ))}
         </div>

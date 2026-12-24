@@ -178,27 +178,27 @@ export function DataCoveragePanel({ compact = false, onOpen }: { compact?: boole
         <section className="connector-run-list" aria-labelledby="connector-run-title">
           <div className="coverage-section-heading"><h3 id="connector-run-title">Πρόσφατες συλλογές</h3><small>τελευταίες 12 εκτελέσεις</small></div>
           <div role="table">
-            <div role="row" className="connector-run-head"><span>Resource</span><span>Window</span><span>Διαβάστηκαν / νέα / ίδια</span><span>Κατάσταση</span><span>Τέλος</span></div>
+            <div role="row" className="connector-run-head"><span role="columnheader">Πηγή</span><span role="columnheader">Περίοδος</span><span role="columnheader">Διαβάστηκαν / νέα / ίδια</span><span role="columnheader">Κατάσταση</span><span role="columnheader">Τέλος</span></div>
             {data.recent_runs.slice(0, 12).map((run) => <div role="row" key={`${run.source_system}-${run.resource_type}-${run.partition_key}-${run.started_at}`}>
-              <span><strong>{label(run.source_system)}</strong><small>{run.resource_type}</small></span>
-              <span title={run.partition_key}>{run.partition_key.split(":").slice(-2).join(" → ")}</span>
-              <span>{number(run.records_fetched)} / {number(run.records_upserted)} / {number(run.records_unchanged)}</span>
-              <Badge tone={tone(run.status)}>{statusLabel(run.status)}</Badge>
-              <span>{dateTime(run.finished_at)}</span>
-              {run.error ? <small className="connector-run-error"><TriangleAlert size={13} />{String(run.error.message ?? "αποτυχίες")}</small> : null}
+              <span role="cell"><strong>{label(run.source_system)}</strong><small>{run.resource_type}</small></span>
+              <span role="cell" title={run.partition_key}>{run.partition_key.split(":").slice(-2).join(" → ")}</span>
+              <span role="cell">{number(run.records_fetched)} / {number(run.records_upserted)} / {number(run.records_unchanged)}</span>
+              <span role="cell"><Badge tone={tone(run.status)}>{statusLabel(run.status)}</Badge></span>
+              <span role="cell">{dateTime(run.finished_at)}</span>
+              {run.error ? <small role="cell" className="connector-run-error"><TriangleAlert size={13} />{String(run.error.message ?? "αποτυχίες")}</small> : null}
             </div>)}
           </div>
         </section>
         <section className="dataset-validation-list" aria-labelledby="dataset-validation-title">
-          <div className="coverage-section-heading"><h3 id="dataset-validation-title">Έλεγχοι συνόλων δεδομένων</h3><small>{data.dataset_validations.length} validations</small></div>
+          <div className="coverage-section-heading"><h3 id="dataset-validation-title">Έλεγχοι συνόλων δεδομένων</h3><small>{data.dataset_validations.length} έλεγχοι</small></div>
           <div role="table">
-            <div role="row"><strong>Dataset</strong><strong>Adapter</strong><strong>Schema</strong><strong>Status</strong><strong>Έλεγχος</strong></div>
+            <div role="row"><strong role="columnheader">Σύνολο δεδομένων</strong><strong role="columnheader">Πρόγραμμα ανάγνωσης</strong><strong role="columnheader">Μορφή και στήλες</strong><strong role="columnheader">Κατάσταση</strong><strong role="columnheader">Έλεγχος</strong></div>
             {data.dataset_validations.map((validation) => <div role="row" key={`${validation.dataset_name}-${validation.validated_at}`}>
-              <a href={validation.resource_url} target="_blank" rel="noreferrer">{validation.dataset_name}</a>
-              <span>{validation.adapter_name}</span>
-              <span>{validation.detected_format ?? "unknown"} · {validation.columns.slice(0, 5).join(", ")}</span>
-              <Badge tone={validation.status === "VALID" ? "green" : "red"}>{codeLabel(validation.status)}</Badge>
-              <time>{dateTime(validation.validated_at)}</time>
+              <span role="cell"><a href={validation.resource_url} target="_blank" rel="noreferrer">{validation.dataset_name}</a></span>
+              <span role="cell">{validation.adapter_name}</span>
+              <span role="cell">{validation.detected_format ?? "άγνωστη"} · {validation.columns.slice(0, 5).join(", ")}</span>
+              <span role="cell"><Badge tone={validation.status === "VALID" ? "green" : "red"}>{codeLabel(validation.status)}</Badge></span>
+              <span role="cell"><time>{dateTime(validation.validated_at)}</time></span>
             </div>)}
           </div>
         </section>

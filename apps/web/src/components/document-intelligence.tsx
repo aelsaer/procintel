@@ -5,6 +5,7 @@ import { ExternalLink, FileDiff, ListChecks, Loader2, MessageSquareText, Send, S
 import { apiFetch, type DocumentAnswer } from "@/lib/api";
 import { Badge } from "@/components/procurement-ui";
 import { codeLabel } from "@/lib/labels";
+import { ScrollTable } from "@/components/scroll-table";
 
 interface Exchange {
   question: string;
@@ -86,10 +87,10 @@ export function DocumentIntelligence({ processId }: { processId: string }) {
   return (
     <div className="document-intelligence-stack">
       {tables.length ? <details><summary>Πίνακες από τα τεύχη · {tables.length} · προς επαλήθευση</summary>
-        {tables.map((table, index) => <div className="table-shell" key={`${table.document_id}-${table.page}-${index}`}>
+        {tables.map((table, index) => <ScrollTable key={`${table.document_id}-${table.page}-${index}`} label={`Πίνακας τεύχους, σελίδα ${table.page}`}>
           <p>Έγγραφο {table.document_id} · σελ. {table.page} · {table.method}</p>
           <table className="data-table"><tbody>{table.rows.map((row, rowIndex) => <tr key={rowIndex}>{row.map((cell, column) => <td key={column}>{cell}</td>)}</tr>)}</tbody></table>
-        </div>)}
+        </ScrollTable>)}
       </details> : null}
       <section className="document-structured" aria-labelledby="document-structured-title">
         <div className="document-assistant-heading">

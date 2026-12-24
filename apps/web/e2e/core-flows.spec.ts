@@ -339,7 +339,7 @@ test("opportunity can be saved, staged, persisted, and restored", async ({ page,
     });
     await expect(savedOpportunityCard.getByRole("button", { name: "Αποθηκευμένη ευκαιρία" })).toBeDisabled();
 
-    await page.getByRole("button", { name: "Pipeline", exact: true }).click();
+    await page.getByRole("button", { name: "Παρακολούθηση", exact: true }).click();
     const pipelineRow = page.getByRole("row").filter({
       has: page.locator(`a[href="/processes/${processId}"]`),
     });
@@ -496,8 +496,8 @@ test("analytics controls produce evidence, filtered relationships, and refreshed
   await page.getByLabel("Σχέση").selectOption("AWARDED_TO");
   await page.getByLabel("Ελάχιστη αξία").fill("10000");
   await page.getByLabel("Πηγή").selectOption("act_parties");
-  await page.getByLabel("Confidence").selectOption("0.85");
-  await page.getByRole("button", { name: "Table" }).click();
+  await page.getByLabel("Βεβαιότητα").selectOption("0.85");
+  await page.getByRole("button", { name: "Πίνακας" }).click();
   await expect(page.getByRole("table")).toBeVisible();
 
   await page.getByRole("button", { name: "Πηγές" }).click();

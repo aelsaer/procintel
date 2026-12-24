@@ -18,6 +18,7 @@ import { MarketHeadToHeadSection } from "@/components/head-to-head";
 import type { CpvMarketResponse } from "@/lib/api";
 import { formatAmount, formatDate } from "@/lib/format";
 import { nutsName } from "@/lib/regions";
+import { ScrollTable } from "@/components/scroll-table";
 
 function amount(value: number | string | null | undefined) {
   return formatAmount(value === null || value === undefined ? null : Number(value));
@@ -105,7 +106,7 @@ export default function CpvMarketPage({
 
       <Section title="Ποιος κερδίζει" eyebrow="Ανάδοχοι κατά αξία που τους αποδόθηκε">
         {data.leaders.length ? (
-          <div className="table-shell">
+          <ScrollTable label="Ανάδοχοι της αγοράς">
             <table className="data-table">
               <thead>
                 <tr>
@@ -135,7 +136,7 @@ export default function CpvMarketPage({
                 })}
               </tbody>
             </table>
-          </div>
+          </ScrollTable>
         ) : <EmptyState title="Δεν υπάρχουν αναθέσεις σε αυτή την αγορά" />}
       </Section>
 
@@ -176,7 +177,7 @@ export default function CpvMarketPage({
 
       <Section title="Φορείς της αγοράς" eyebrow="Πού πηγαίνουν τα χρήματα">
         {data.buyers.length ? (
-          <div className="table-shell">
+          <ScrollTable label="Φορείς της αγοράς">
             <table className="data-table">
               <thead>
                 <tr><th>Φορέας</th><th>Αναθέσεις</th><th>Αξία</th><th>Κύριος ανάδοχος</th><th>Μερίδιο αξίας</th><th>Ίδιος ανάδοχος ξανά</th></tr>
@@ -194,12 +195,12 @@ export default function CpvMarketPage({
                 ))}
               </tbody>
             </table>
-          </div>
+          </ScrollTable>
         ) : <EmptyState title="Δεν υπάρχουν φορείς" />}
       </Section>
 
       <Section title="Περιφέρειες" eyebrow="Πού κινείται η αγορά">
-        <div className="table-shell">
+        <ScrollTable label="Περιφέρειες της αγοράς">
           <table className="data-table">
             <thead><tr><th>Περιφέρεια</th><th>Αναθέσεις</th><th>Αξία</th><th>Ανάδοχοι</th><th>Κύριος ανάδοχος</th><th>Μερίδιο αξίας</th></tr></thead>
             <tbody>
@@ -215,7 +216,7 @@ export default function CpvMarketPage({
               ))}
             </tbody>
           </table>
-        </div>
+        </ScrollTable>
       </Section>
 
       <p className="market-note">

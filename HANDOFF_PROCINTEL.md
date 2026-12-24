@@ -190,6 +190,34 @@ it is checked. The review script (read-only, Playwright + axe) is
      before, they stood empty and the map said there were no points.
    - Test: `test_top_suppliers_db.py` (CPV group names).
 
+9. **Keyboard and screen readers.**
+   - axe (WCAG 2.2 AA rules, `scratchpad/ux6/axe9.cjs`) on 12 pages found
+     one fault left after items 1–8: tables built from `div role="row"` held
+     links, selects and badges directly, so screen readers could not read
+     them as cells. The members table (settings), the tracked tenders, the
+     relationship table and the two source tables (Αναλύσεις → Πηγές) now
+     have `role="cell"` and `role="columnheader"`. Their English headings
+     (Evidence, Resource, Window, Dataset, Adapter, Schema, Status,
+     Confidence, Graph/Table) are Greek. The scrolling relationship table
+     can be reached with Tab.
+   - On a phone the wide tables (tender suppliers, market leaders, buyers
+     and regions, lot prices, head-to-head, tables read from documents)
+     scroll sideways, and the keyboard could not reach them.
+     `components/scroll-table.tsx` makes such a table a named region with
+     a Tab stop only while it is wider than its box.
+   - Focus rings were 14–22% opaque blue, hard to see on the light panels
+     (found by a Tab walk, `scratchpad/ux6/keys9.cjs`). They are now one
+     2 px ring `--focus-ring: #1f5c99` (6:1 or more on every light surface),
+     plus a rule for anything focusable without its own. Date fields also
+     show it on their calendar button.
+   - Checked: the first Tab is "Μετάβαση στο περιεχόμενο" and Enter moves
+     into the page; every Tab stop on home, tender, company, buyer and
+     settings shows a ring; axe finds no violations on desktop or phone
+     width.
+   - `core-flows.spec.ts` uses the Greek names now (Παρακολούθηση,
+     Βεβαιότητα, Πίνακας). The e2e suite was not run: it changes the live
+     workspace.
+
 ## 23 December (evening) — pages count like the chat; price check and company comparison
 
 What changed (committed and pushed as d6dd9e1 and a0b07a9):

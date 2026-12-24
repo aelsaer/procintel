@@ -5,6 +5,7 @@ import { useCustom } from "@refinedev/core";
 import Link from "next/link";
 import { Section, EmptyState, ErrorState, LoadingState } from "@/components/procurement-ui";
 import { formatAmount } from "@/lib/format";
+import { ScrollTable } from "@/components/scroll-table";
 
 type Lot = { id: string; source_lot_id: string; title: string | null; cpv_codes: string[]; currency: string | null;
   estimated_value: number | null; awarded_value: number | null; suppliers: { name?: string; vatNumber?: string }[] };
@@ -32,13 +33,13 @@ export function LotPrices({ processId }: { processId: string }) {
       <p>CPV: {lot.cpv_codes.join(", ") || "—"} · Εκτίμηση: {lot.currency ? formatAmount(lot.estimated_value, lot.currency) : "—"} · Ανάθεση: {lot.currency ? formatAmount(lot.awarded_value, lot.currency) : "—"}</p>
       <p>Ανάδοχοι: {lot.suppliers.map((supplier) => supplier.name || supplier.vatNumber || "—").join(", ") || "Δεν αναφέρονται ανά τμήμα"}</p>
     </article>)}
-    {data?.items.length ? <div className="table-shell"><table className="data-table">
+    {data?.items.length ? <ScrollTable label="Τιμές ανά είδος"><table className="data-table">
       <thead><tr><th>Είδος / CPV</th><th>Ποσότητα</th><th>Καθαρή τιμή μονάδας</th><th>Σύγκριση</th></tr></thead>
       <tbody>{data.items.map((item) => <tr key={item.id}>
         <td>{item.description}<small>{item.cpv_code}</small></td><td>{item.quantity ?? "—"} {item.unit}</td>
         <td>{item.unit_price !== null && item.currency ? unitPrice(item.unit_price, item.currency) : "Μη διαθέσιμη"}</td>
         <td><button className="button button-secondary" disabled={item.unit_price === null || !item.cpv_code} onClick={() => setLineId(item.id)}>Συγκρίσιμες συμβάσεις</button></td>
-      </tr>)}</tbody></table></div> : null}
+      </tr>)}</tbody></table></ScrollTable> : null}
     {data && !data.lots.length && !data.items.length ? <EmptyState title="Δεν υπάρχουν αναλυτικά στοιχεία ειδών ή τμημάτων στην πηγή" /> : null}
     {lineId && prices.query.isLoading ? <LoadingState label="Σύγκριση τιμών" /> : null}
     {lineId && prices.query.isError ? <ErrorState error={prices.query.error} /> : null}

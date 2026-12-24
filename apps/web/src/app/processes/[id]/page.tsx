@@ -33,6 +33,7 @@ import { TenderVerdictSection } from "@/components/tender-verdict";
 import { LotPrices } from "@/components/lot-prices";
 import { WhatChangedSection } from "@/components/what-changed";
 import { codeLabel } from "@/lib/labels";
+import { ScrollTable } from "@/components/scroll-table";
 
 function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
@@ -316,7 +317,7 @@ export default function ProcessPage({ params }: { params: Promise<{ id: string }
 
       <Section title="Ανάδοχοι">
         {process.suppliers.length > 0 ? (
-          <div className="table-shell">
+          <ScrollTable label="Ανάδοχοι του διαγωνισμού">
             <table className="data-table">
               <thead>
                 <tr>
@@ -342,7 +343,7 @@ export default function ProcessPage({ params }: { params: Promise<{ id: string }
                 ))}
               </tbody>
             </table>
-          </div>
+          </ScrollTable>
         ) : (
           <EmptyState title="Δεν υπάρχουν ανάδοχοι" />
         )}
