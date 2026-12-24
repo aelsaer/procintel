@@ -289,6 +289,7 @@ async def load_tender(conn: AsyncConnection, *, process_id: uuid.UUID, tenant_id
                     SELECT
                         act.id,
                         COALESCE(act.amount_gross, act.amount_net) AS amount,
+                        act.amount_net,
                         act.submission_deadline AS deadline
                     FROM procurement_acts act
                     WHERE act.process_id = CAST(:process_id AS UUID)
@@ -325,6 +326,8 @@ async def load_tender(conn: AsyncConnection, *, process_id: uuid.UUID, tenant_id
                         process.current_contract_value,
                         representative.amount
                     ) AS budget,
+                    -- Before VAT, as the tender page shows it.
+                    representative.amount_net AS budget_net,
                     representative.deadline,
                     COALESCE(score.total_score, 50) AS opportunity_score,
                     COALESCE(score.data_confidence_score, 35) AS data_confidence,

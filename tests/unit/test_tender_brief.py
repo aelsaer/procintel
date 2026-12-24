@@ -59,3 +59,24 @@ def test_money_is_shown_with_the_euro_sign():
     assert _format_money(35712, None) == "35.712,00 €"
     assert _format_money(1000, "USD") == "1.000,00 USD"
     assert _format_money(None, "EUR") is None
+
+
+def test_place_of_performance_shows_a_region_name_instead_of_a_nuts_code():
+    from services.geospatial.nuts_names import nuts_name
+    from services.intelligence.tender_brief import _build_summary
+
+    assert nuts_name("EL3") == "Αττική"
+    assert nuts_name("el522") == "Θεσσαλονίκη"
+    assert nuts_name("GR43") == "Κρήτη"
+    assert nuts_name("DE1") is None and nuts_name(None) is None
+
+    primary = {
+        "id": "act", "title": "Υπηρεσίες", "act_type": "NOTICE", "source_details": {}, "amount_net": None,
+        "amount_gross": None, "currency": "EUR", "submission_deadline": None, "procedure_type": None,
+    }
+    summary = _build_summary(
+        primary=primary, buyer_name=None, fallback_title=None, cpv_codes=[],
+        locations=[{"nuts_code": "EL3"}, {"nuts_code": "EL522"}, {"nuts_code": "XX9"}], document_items=[],
+    )
+    place = next(point for point in summary["key_points"] if point["label"] == "Τόπος εκτέλεσης")
+    assert place["value"] == "Αττική, Θεσσαλονίκη, XX9"

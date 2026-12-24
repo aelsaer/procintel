@@ -7,6 +7,7 @@ import { Award, Building, ExternalLink, FileText, Globe, Landmark, MapPin, Newsp
 import { Badge, EmptyState, ErrorState, LoadingState, Section } from "@/components/procurement-ui";
 import type { CompanyWebIntel, FilingKind, MediaCategory, WebFactType, WebsiteStatus, WebsiteVerification } from "@/lib/api";
 import { externalHref, formatDate } from "@/lib/format";
+import { nutsName } from "@/lib/regions";
 
 type Tone = "neutral" | "green" | "blue" | "amber" | "red";
 
@@ -170,7 +171,7 @@ function WebIntelBody({ intel }: { intel: CompanyWebIntel }) {
                           ) : (
                             <span>{type === "OFFICE" ? `ΤΚ ${fact.value}` : fact.value}</span>
                           )}
-                          {type === "OFFICE" && fact.nuts_code ? <small>{fact.nuts_code}</small> : null}
+                          {type === "OFFICE" && fact.nuts_code ? <small>{nutsName(fact.nuts_code) ?? fact.nuts_code}</small> : null}
                           {fact.evidence_quote && type !== "SERVICE" && type !== "SOCIAL_PROFILE" ? (
                             <small className="web-intel-quote">«{fact.evidence_quote}»</small>
                           ) : null}

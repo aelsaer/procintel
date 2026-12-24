@@ -105,6 +105,39 @@ it is checked. The review script (read-only, Playwright + axe) is
      row. The first tender row now starts at 603 px (Pixel 7 and iPhone 13;
      was 970 px, below the first screen).
 
+6. **Readable text: one type scale, enough contrast, short answers.**
+   - `globals.css` had 81 font sizes, 188 of them under 12 px (down to
+     8 px). Every size is now one of six variables at the top of `:root`:
+     `--fs-label` 12 px (badges, eyebrows, table heads, meta lines),
+     `--fs-small` 14 px (secondary text, tables, notes), then 16, 18, 22 and
+     28 px. The mapping script is `scratchpad/ux6/typescale.py` (labels by
+     element and class name; everything else read as text).
+   - 84 grey text colours on light panels were darkened to at least 4.6:1
+     on the darkest light panel (`scratchpad/ux6/contrast.py`); grey text
+     on the dark sidebar and login panel was left as it was.
+   - Measured on 13 pages (`scratchpad/ux6/check6.cjs`): no text under
+     12 px, no paragraph or cell under 14 px, no text under 4.5:1 apart
+     from a disabled button (exempt).
+   - The page title takes the row; the buttons wrap under it. Titles over
+     70 characters (tender titles in capitals) are 22 px: the Παλλήνη title
+     is 3 lines at 794 px instead of 9 lines in a narrow column.
+   - The verdict card shows each answer's first sentence with
+     "περισσότερα"; the decision report shows them whole. The direct-award
+     cost answer now starts with the money ("Αν την πάρετε, σας μένουν
+     περίπου …").
+   - Region names instead of NUTS codes: `services/geospatial/nuts_names.py`
+     and `nutsName()` in `apps/web/src/lib/regions.ts` (tender summary
+     "Τόπος εκτέλεσης", locations, market subtitle, buyer map, company
+     office).
+   - The decision report's heading showed the budget with VAT (35,712 €)
+     under a page that says 28,800 € before VAT; the report now returns
+     `budget_net` and shows it.
+   - Also fixed: the top bar's logout button sat on its own row, and the
+     scope bar's Apply button covered "Προφίλ" once the sidebar narrowed
+     the page.
+   - Tests: `test_tender_brief.py` (region names), `test_verdict.py`
+     (money first), `test_verdict_db.py` (report `budget_net`).
+
 ## 23 December (evening) — pages count like the chat; price check and company comparison
 
 What changed (committed and pushed as d6dd9e1 and a0b07a9):

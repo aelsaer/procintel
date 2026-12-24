@@ -22,6 +22,7 @@ from packages.domain.tables import (
     procurement_acts,
     source_records,
 )
+from services.geospatial.nuts_names import nuts_name
 
 KHMDHS_PUBLIC_URL = "https://cerpp.eprocurement.gov.gr/upgkimdis/unprotected/home.xhtml"
 KHMDHS_OPEN_DATA_URL = "https://cerpp.eprocurement.gov.gr/khmdhs-opendata"
@@ -422,6 +423,7 @@ def _build_summary(
             or location.get("place_text")
             or location.get("regional_unit_name")
             or location.get("region_name")
+            or nuts_name(location.get("nuts_code"))
             or location.get("nuts_code")
         )
         if value and value not in location_names:

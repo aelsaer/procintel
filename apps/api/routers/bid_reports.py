@@ -59,6 +59,7 @@ class BidReportResponse(BaseModel):
     data_confidence: float
     buyer_name: str | None = None
     budget: Decimal | None = None
+    budget_net: Decimal | None = None
     currency: str = "EUR"
     deadline: datetime | None = None
     geography: list[str] = Field(default_factory=list)
@@ -308,6 +309,7 @@ async def _build_report(
         data_confidence=float(core["data_confidence"]),
         buyer_name=core["buyer_name"],
         budget=core["budget"],
+        budget_net=core["budget_net"],
         currency=core["currency"] or "EUR",
         deadline=deadline,
         geography=[label for label in location_rows if label],

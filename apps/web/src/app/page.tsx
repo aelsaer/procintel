@@ -96,7 +96,7 @@ import {
 } from "@/lib/business-scope";
 import { codeLabel } from "@/lib/labels";
 import { viewHref } from "@/components/app-sidebar";
-import { GREEK_REGIONS } from "@/lib/regions";
+import { GREEK_REGIONS, nutsName } from "@/lib/regions";
 
 const InteractiveGreeceMap = dynamic(
   () => import("@/components/greece-nuts-map").then((module) => module.GreeceNutsMap),
@@ -979,7 +979,7 @@ function GreeceMap({
               className={focusCode === region.nuts_code ? "is-active" : ""}
               onClick={() => onFocus(region.nuts_code)}
             >
-              <span><strong>{region.region_name}</strong><small>{region.nuts_code}</small></span>
+              <span><strong>{region.region_name ?? nutsName(region.nuts_code) ?? region.nuts_code}</strong></span>
               <span className="region-count"><strong>{formatNumber(region.act_count)}</strong><i style={{ width: `${Math.max(((region.act_count ?? 0) / maximum) * 100, 3)}%` }} /></span>
             </button>
           ))}

@@ -327,9 +327,10 @@ def _is_it_worth_the_cost(facts: TenderFacts, signals: BidSignals | None) -> Ans
     question = "Αξίζει το κόστος;"
     economics = bid_economics(facts, signals)
     if is_direct_award(facts):
+        # The money first: on the tender page an answer shows its first sentence.
         text = "Σε απευθείας ανάθεση αρκεί συνήθως μια οικονομική προσφορά, οπότε το κόστος της είναι μικρό."
         if economics is not None:
-            text += f" Αν την πάρετε, σας μένουν περίπου {euros(economics.profit)}."
+            text = f"Αν την πάρετε, σας μένουν περίπου {euros(economics.profit)}. {text}"
             if economics.margin_estimate is not None:
                 text += f" Εκτίμηση: {economics.margin_estimate.describe()}. Διορθώστε το στο προφίλ σας."
         return Answer("worth", question, text, INFO)

@@ -291,6 +291,8 @@ def test_direct_awards_are_not_judged_by_the_cost_of_a_tender() -> None:
     )
     assert result.decided_by == "GOOD_ODDS"
     assert worth(result).tone == "INFO" and "οικονομική προσφορά" in worth(result).answer
+    # The money comes first: the tender page shows only the first sentence until "περισσότερα".
+    assert worth(result).answer.startswith("Αν την πάρετε, σας μένουν περίπου 1.000 €.")
 
 
 # --- requests that will most likely become direct awards --------------------

@@ -44,14 +44,14 @@ async def test_verdict_endpoint_reads_profile_deadlines_and_awards(monkeypatch) 
         return {
             "id": uuid.uuid4(), "process_id": processes[process], "act_type": kind, "title": f"{token} {process}",
             "publication_date": today, "submission_deadline": None, "decision_date": None,
-            "source_record_id": source, **values,
+            "source_record_id": source, "amount_net": None, "amount_gross": None, **values,
         }
 
     far, past = now + timedelta(days=25), now - timedelta(days=5)
     acts = {
         "ours": act("ours", submission_deadline=far),
         "other field": act("other field", submission_deadline=far),
-        "awarded notice": act("awarded", submission_deadline=far),
+        "awarded notice": act("awarded", submission_deadline=far, amount_net=10000, amount_gross=12400),
         "award": act("awarded", "AWARD", decision_date=today),
         # Same day, same tender: the later ΑΔΑΜ corrects a deadline typo.
         "typo": act("corrected", submission_deadline=past),
@@ -115,6 +115,8 @@ async def test_verdict_endpoint_reads_profile_deadlines_and_awards(monkeypatch) 
             assert report.status_code == 200, report.text
             assert report.json()["verdict"]["verdict"] == "SKIP"
             assert report.json()["recommendation"] == "NO_BID"
+            # The report's heading shows the budget before VAT, as the tender page does.
+            assert float(report.json()["budget_net"]) == 10000 and float(report.json()["budget"]) == 12400
             pdf = await client.get(f"/v1/bid-reports/{processes['ours']}/pdf")
             assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF-")
             assert (await client.get(f"/v1/bid-reports/{uuid.uuid4()}/verdict")).status_code == 404

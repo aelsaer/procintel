@@ -18,6 +18,7 @@ import {
 } from "@/components/procurement-ui";
 import type { BuyerPaymentRecord, BuyerSuppliersResponse, BuyerSummaryResponse } from "@/lib/api";
 import { formatAmount } from "@/lib/format";
+import { nutsName } from "@/lib/regions";
 import { EvidenceDrawer } from "@/components/evidence-drawer";
 import { GreeceNutsMap } from "@/components/greece-nuts-map";
 import { BuyerStakeholders } from "@/components/buyer-stakeholders";
@@ -76,7 +77,7 @@ export default function BuyerPage({ params }: { params: Promise<{ id: string }> 
   const mapLocations: GeocodedLocationAnalyticsResponse[] = (intelligence?.map ?? [])
     .filter((row) => row.latitude !== null && row.longitude !== null)
     .map((row) => ({
-      label: row.place ?? row.nuts_code ?? "Τοποθεσία",
+      label: row.place ?? nutsName(row.nuts_code) ?? row.nuts_code ?? "Τοποθεσία",
       nuts_code: row.nuts_code,
       municipality_name: row.place,
       regional_unit_name: null,
@@ -185,7 +186,7 @@ export default function BuyerPage({ params }: { params: Promise<{ id: string }> 
 
       <Section title="Χάρτης δραστηριότητας φορέα" eyebrow="Πού γίνονται οι συμβάσεις">
         {mapLocations.length ? <div className="buyer-map"><GreeceNutsMap focusCode={mapFocus} locations={mapLocations} regions={mapRegions} onFocus={setMapFocus} /></div> : <EmptyState title="Δεν υπάρχουν ακριβή γεωγραφικά σημεία" />}
-        <div className="badge-row">{(intelligence?.map ?? []).slice(0, 12).map((row, index) => <Badge key={`${row.place}-${index}`} tone="blue"><MapPinned size={12} /> {row.place ?? row.nuts_code ?? "Τοποθεσία"} · {row.act_count}</Badge>)}</div>
+        <div className="badge-row">{(intelligence?.map ?? []).slice(0, 12).map((row, index) => <Badge key={`${row.place}-${index}`} tone="blue"><MapPinned size={12} /> {row.place ?? nutsName(row.nuts_code) ?? row.nuts_code ?? "Τοποθεσία"} · {row.act_count}</Badge>)}</div>
       </Section>
 
       <div className="two-column">

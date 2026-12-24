@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useCustom } from "@refinedev/core";
 import Link from "next/link";
 import { Badge } from "@/components/procurement-ui";
@@ -33,8 +33,36 @@ export function VerdictLabel({ verdict }: { verdict: VerdictValue | null }) {
   return <span className={`verdict-label verdict-${verdict.toLowerCase()}`}>{VERDICT[verdict].label}</span>;
 }
 
-/** Bid or skip, the sentence that explains it, and the owner's questions answered one by one. */
-export function VerdictCard({ data }: { data: TenderVerdict }) {
+// A sentence ends at . ! or ; (the Greek question mark) after a lower-case letter, digit, % or a closing mark,
+// and the next one starts with a capital. "σελ. 2" and "Ε.Ε. (2 νίκες)" stay whole.
+const SENTENCE_END = /(?<=[a-zα-ωάέήίόύώϊϋΐΰς0-9%»)\]])[.!;]\s+(?=[A-ZΑ-ΩΆΈΉΊΌΎΏ«])/u;
+
+/** The first sentence of an answer and the rest, so the card reads in one line per question. */
+export function splitFirstSentence(text: string): [string, string] {
+  const match = SENTENCE_END.exec(text);
+  if (!match) return [text, ""];
+  const end = match.index + 1;
+  return [text.slice(0, end), text.slice(end).trim()];
+}
+
+function AnswerText({ text, full }: { text: string; full: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [first, rest] = splitFirstSentence(text);
+  if (full || !rest) return <>{text}</>;
+  return (
+    <>
+      {first}
+      {open ? ` ${rest}` : null}{" "}
+      <button className="verdict-more" type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {open ? "λιγότερα" : "περισσότερα"}
+      </button>
+    </>
+  );
+}
+
+/** Bid or skip, the sentence that explains it, and the owner's questions answered one by one.
+ * On the tender page each answer shows its first sentence; `full` (the decision report) shows all of it. */
+export function VerdictCard({ data, full = false }: { data: TenderVerdict; full?: boolean }) {
   const verdict = VERDICT[data.verdict];
   return (
     <section className={`tender-verdict verdict-${data.verdict.toLowerCase()}`} aria-label="Να συμμετάσχω;">
@@ -51,7 +79,7 @@ export function VerdictCard({ data }: { data: TenderVerdict }) {
               {answer.question}
               <span className="sr-only"> ({TONE_TEXT[answer.tone]})</span>
             </dt>
-            <dd>{answer.answer}</dd>
+            <dd><AnswerText text={answer.answer} full={full} /></dd>
           </div>
         ))}
       </dl>

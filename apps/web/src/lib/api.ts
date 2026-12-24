@@ -319,6 +319,8 @@ export interface BidReportResponse {
   data_confidence: number;
   buyer_name: string | null;
   budget: number | string | null;
+  /** Before VAT, from the same notice; null when the notice gives only the amount with VAT. */
+  budget_net?: number | string | null;
   currency: string;
   deadline: string | null;
   geography: string[];

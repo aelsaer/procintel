@@ -20,6 +20,7 @@ import {
 } from "@/components/procurement-ui";
 import type { OpportunityIntelligenceResponse, ProcessCompetitionResponse, ProcessDetailResponse, ProcessParticipant, ProcessTimelineResponse, SimilarContractResponse } from "@/lib/api";
 import { formatAmount, formatDate } from "@/lib/format";
+import { nutsName } from "@/lib/regions";
 import { EvidenceDrawer } from "@/components/evidence-drawer";
 import { ObjectWorkspace } from "@/components/object-workspace";
 import { BidWorkspacePanel } from "@/components/bid-workspace";
@@ -110,7 +111,7 @@ function LocationList({ locations }: { locations: Record<string, unknown>[] }) {
         const latitude = typeof location.latitude === "number" ? location.latitude : null;
         const longitude = typeof location.longitude === "number" ? location.longitude : null;
         const confidence = typeof location.confidence === "number" ? `${Math.round(location.confidence * 100)}%` : null;
-        const meta = [regionalUnit, region, postal !== "—" ? `ΤΚ ${postal}` : "—", nuts !== "—" && regionalUnit === "—" && region === "—" ? `περιοχή ${nuts}` : "—"]
+        const meta = [regionalUnit, region, postal !== "—" ? `ΤΚ ${postal}` : "—", nuts !== "—" && regionalUnit === "—" && region === "—" ? (nutsName(nuts) ?? `περιοχή ${nuts}`) : "—"]
           .filter((value) => value !== "—")
           .join(" · ");
 

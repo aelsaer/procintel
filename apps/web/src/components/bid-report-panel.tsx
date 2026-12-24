@@ -149,9 +149,11 @@ export function BidReportPanel({
             <>
               <div className="bid-report-tender">
                 <h3>{data.title}</h3>
-                <p>{data.buyer_name ?? "Μη ταυτοποιημένος φορέας"} · {formatAmount(data.budget === null ? null : Number(data.budget), data.currency)} · {formatDate(data.deadline)}</p>
+                <p>{data.buyer_name ?? "Μη ταυτοποιημένος φορέας"} · {data.budget_net != null
+                  ? `${formatAmount(Number(data.budget_net), data.currency)} χωρίς ΦΠΑ`
+                  : `${formatAmount(data.budget === null ? null : Number(data.budget), data.currency)}${data.budget === null ? "" : " με ΦΠΑ"}`} · {formatDate(data.deadline)}</p>
               </div>
-              <VerdictCard data={data.verdict} />
+              <VerdictCard data={data.verdict} full />
 
               {data.bid_signals && (
                 <section className="bid-report-signals" aria-labelledby="bid-report-signals-title">

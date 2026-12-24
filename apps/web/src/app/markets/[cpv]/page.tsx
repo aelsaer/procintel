@@ -17,6 +17,7 @@ import {
 import { MarketHeadToHeadSection } from "@/components/head-to-head";
 import type { CpvMarketResponse } from "@/lib/api";
 import { formatAmount, formatDate } from "@/lib/format";
+import { nutsName } from "@/lib/regions";
 
 function amount(value: number | string | null | undefined) {
   return formatAmount(value === null || value === undefined ? null : Number(value));
@@ -68,7 +69,7 @@ export default function CpvMarketPage({
       <PageHeader
         eyebrow="Αγορά CPV · ποιος κερδίζει"
         title={`CPV ${data.cpv_prefix}${data.cpv_label ? ` · ${data.cpv_label}` : ""}`}
-        subtitle={`${data.nuts ? `Περιφέρεια ${data.nuts}` : "Όλη η Ελλάδα"} · αναθέσεις από ${formatDate(data.period_from)} έως ${formatDate(data.as_of)}`}
+        subtitle={`${data.nuts ? (nutsName(data.nuts) ?? `Περιφέρεια ${data.nuts}`) : "Όλη η Ελλάδα"} · αναθέσεις από ${formatDate(data.period_from)} έως ${formatDate(data.as_of)}`}
         actions={<BackLink href="/markets" />}
       >
         <div className="badge-row">

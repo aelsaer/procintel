@@ -46,7 +46,7 @@ export function PageHeader({
 }) {
   return (
     <header className="page-header">
-      <div className="page-heading">
+      <div className={typeof title === "string" && title.length > 70 ? "page-heading is-long" : "page-heading"}>
         {eyebrow && <div className="eyebrow">{eyebrow}</div>}
         <h1>{title}</h1>
         {subtitle && <p>{subtitle}</p>}
