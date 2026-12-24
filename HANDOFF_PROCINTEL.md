@@ -218,6 +218,31 @@ it is checked. The review script (read-only, Playwright + axe) is
      Βεβαιότητα, Πίνακας). The e2e suite was not run: it changes the live
      workspace.
 
+**Tests after all nine (24 Dec):**
+- Unit and contract: 1061 passed.
+- Integration on a new empty `procintel_full_test_1224a`: 146 passed, 5 skipped.
+  - It was built by migrations, then `db/marts`, then `db/seeds`. Without the
+    seed, `test_what_changed_db` shows the code IN_LIQUIDATION instead of the
+    Greek name.
+  - The reused `_1223h` gave 12 failures, all from rows earlier runs left
+    behind (duplicate keys, extra alert events, documents already stored).
+    Integration tests need a new database each full run.
+
+**Found during the review, not touched (needs the owner's approval):**
+- The live DB has 18 "Test Tenant" tenants from July 2026, each with an active
+  alert rule "test rule"; 12 of them have no filter.
+  - They hold 721k of the 769k `alert_events` (472 MB).
+  - Each nightly cycle adds about 63k more, row by row.
+  - Turning the rules off (`is_active = false`) is reversible.
+- ITML's settings list about 45 "E2E key …" API keys and e2e-…@example.test
+  invitations from e2e runs. The workspace is called "Procintel Local
+  Workspace".
+- Still open from the review:
+  - A 0-award accounting firm ranks first among ITML's competitors.
+  - The tender page asks for /v1/bids/{id} and gets 404.
+  - Quantities show as "480.000000".
+  - The company summary for very large suppliers is slow.
+
 ## 23 December (evening) — pages count like the chat; price check and company comparison
 
 What changed (committed and pushed as d6dd9e1 and a0b07a9):
