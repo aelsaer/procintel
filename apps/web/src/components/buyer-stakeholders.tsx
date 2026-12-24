@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useCustom } from "@refinedev/core";
 import {
   BellOff,
   BellPlus,
@@ -11,7 +12,7 @@ import {
   UserRoundSearch,
 } from "lucide-react";
 
-import { Badge, EmptyState, ErrorState, LoadingState, Section } from "@/components/procurement-ui";
+import { Badge, EmptyState, ErrorState, LoadingState, Pager, Section } from "@/components/procurement-ui";
 import { api, type DecisionMakerListResponse } from "@/lib/api";
 import { codeLabel } from "@/lib/labels";
 
@@ -24,16 +25,23 @@ const roleLabels: Record<string, string> = {
   STAKEHOLDER: "Εμπλεκόμενος",
 };
 
-type Props = {
-  response: DecisionMakerListResponse | null;
-  loading: boolean;
-  error: unknown;
-  onRefresh: () => Promise<unknown>;
-};
+const PAGE_SIZE = 12;
 
-export function BuyerStakeholders({ response, loading, error, onRefresh }: Props) {
+/** The buyer's staff named in official records, a page at a time (large buyers have thousands). */
+export function BuyerStakeholders({ buyerId }: { buyerId: string }) {
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [offset, setOffset] = useState(0);
+  const query = useCustom<DecisionMakerListResponse>({
+    url: `/v1/buyers/${buyerId}/decision-makers`,
+    method: "get",
+    config: { query: { offset, limit: PAGE_SIZE } },
+    queryOptions: { retry: 1, placeholderData: (previous) => previous },
+  });
+  const response = query.query.isSuccess ? query.result.data : null;
+  const loading = query.query.isLoading;
+  const error = query.query.error;
+  const onRefresh = () => query.query.refetch();
 
   async function toggleWatch(id: string, watched: boolean) {
     setPendingId(id);
@@ -127,6 +135,16 @@ export function BuyerStakeholders({ response, loading, error, onRefresh }: Props
       ) : null}
       {!loading && response && !response.stakeholders.length ? (
         <EmptyState title="Δεν έχουν συνδεθεί δημοσιευμένα στελέχη με αυτόν τον φορέα" />
+      ) : null}
+      {response ? (
+        <Pager
+          label="Σελίδες στελεχών"
+          offset={response.offset}
+          limit={response.limit}
+          total={response.total}
+          busy={query.query.isFetching}
+          onChange={setOffset}
+        />
       ) : null}
       {response ? <p className="section-methodology">{response.methodology}</p> : null}
     </Section>

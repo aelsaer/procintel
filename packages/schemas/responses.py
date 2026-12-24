@@ -82,6 +82,8 @@ class ContractResponse(BaseModel):
     title: str | None = None
     status: str | None = None
     procedure_type: str | None = None
+    # The decision, signature or publication date, whichever the record has first.
+    event_date: date | None = None
     identifiers: dict[str, list[str]] = {}
     buyer: PartyResponse | None = None
     suppliers: list[PartyResponse] = []
@@ -229,3 +231,7 @@ class CompanySummaryResponse(BaseModel):
 class CompanyContractsResponse(BaseModel):
     company_id: str
     contracts: list[ContractResponse]
+    # Awards and contracts in all; `contracts` is one page of them, newest first.
+    total: int = 0
+    limit: int = 25
+    offset: int = 0

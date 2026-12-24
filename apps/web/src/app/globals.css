@@ -11145,3 +11145,19 @@ a.competition-person:hover {
     min-height: 2.75rem;
   }
 }
+
+/* Previous / next under a list served a page at a time */
+.pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  margin-top: 0.75rem;
+  color: var(--muted);
+  font-size: var(--fs-small);
+}
+
+.pager .button {
+  min-height: 2.25rem;
+}

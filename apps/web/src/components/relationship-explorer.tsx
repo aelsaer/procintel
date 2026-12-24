@@ -13,6 +13,7 @@ import {
   type BusinessScope,
 } from "@/lib/business-scope";
 import { codeLabel } from "@/lib/labels";
+import { periodLabel } from "@/lib/format";
 
 type RelationshipResponse = {
   nodes: Array<{ id: string; node_type: string; label: string; value: number | string | null }>;
@@ -65,7 +66,7 @@ export function RelationshipExplorer({ profile }: { profile: BusinessScope }) {
       <div className="panel-heading"><div><span className="eyebrow">Σχέσεις φορέων και αναδόχων</span><h2 id="relationship-title">Σχέσεις</h2></div><div className="segmented-control"><button type="button" className={mode === "graph" ? "is-active" : ""} onClick={() => setMode("graph")}><Network size={14} />Graph</button><button type="button" className={mode === "table" ? "is-active" : ""} onClick={() => setMode("table")}><Table2 size={14} />Table</button></div></div>
       <div className="competition-scope">
         <Network size={15} aria-hidden="true" />
-        <span>{activeCpvPrefixes(profile).length || "Όλα"} CPV · {activeKeywords(profile).join(", ") || "όλα τα αντικείμενα"} · {profile.dateFrom} - {profile.dateTo}</span>
+        <span>{activeCpvPrefixes(profile).length || "Όλα"} CPV · {activeKeywords(profile).join(", ") || "όλα τα αντικείμενα"} · {periodLabel(profile.dateFrom, profile.dateTo)}</span>
         <Badge tone="blue">Ενεργό προφίλ</Badge>
       </div>
       <details className="relationship-filters">

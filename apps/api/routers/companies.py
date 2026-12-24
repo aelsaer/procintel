@@ -11,7 +11,7 @@ import os
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from packages.auth.jwt_verifier import AuthenticatedUser
@@ -201,24 +201,46 @@ async def get_company(company_id: str, conn: AsyncConnection = Depends(get_conn)
 
 @router.get("/{company_id}/contracts", response_model=CompanyContractsResponse)
 async def get_company_contracts(
-    company_id: str, conn: AsyncConnection = Depends(get_conn)
+    company_id: str,
+    limit: int = Query(default=25, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    conn: AsyncConnection = Depends(get_conn),
 ) -> CompanyContractsResponse:
+    """The company's awards and contracts, newest first, one page at a time.
+    Payments are left out: they repeat the contracts they pay."""
     cid = parse_uuid_or_422(company_id, label="company id")
 
+    own_acts = (
+        select(act_parties.c.act_id)
+        .join(procurement_acts, procurement_acts.c.id == act_parties.c.act_id)
+        .where(
+            act_parties.c.entity_id == cid,
+            act_parties.c.party_role.in_(("SUPPLIER", "CONTRACTOR")),
+            procurement_acts.c.act_type != "PAYMENT",
+        )
+        .distinct()
+        .subquery()
+    )
+    total = (await conn.execute(select(func.count()).select_from(own_acts))).scalar_one()
+    newest = func.coalesce(
+        procurement_acts.c.decision_date,
+        procurement_acts.c.start_date,
+        procurement_acts.c.publication_date,
+        procurement_acts.c.submission_date,
+    )
     act_rows = (
         await conn.execute(
             select(procurement_acts)
-            .select_from(act_parties.join(procurement_acts, procurement_acts.c.id == act_parties.c.act_id))
-            .where(
-                act_parties.c.entity_id == cid,
-                act_parties.c.party_role.in_(("SUPPLIER", "CONTRACTOR")),
-            )
-            .distinct()
+            .join(own_acts, own_acts.c.act_id == procurement_acts.c.id)
+            .order_by(newest.desc().nulls_last(), procurement_acts.c.id)
+            .limit(limit)
+            .offset(offset)
         )
     ).all()
 
-    contracts = [await build_contract_response(conn, act_row) for act_row in act_rows]
-    return CompanyContractsResponse(company_id=str(cid), contracts=contracts)
+    # A list: no summary or documents per row (25 of them took 40 s with them).
+    contracts = [await build_contract_response(conn, act_row, with_publication=False) for act_row in act_rows]
+    return CompanyContractsResponse(company_id=str(cid), contracts=contracts, total=total, limit=limit, offset=offset)
 
 
 @router.get("/{company_id}/web-intel")

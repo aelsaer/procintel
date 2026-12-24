@@ -18,3 +18,18 @@ export function externalHref(value: string | null | undefined): string | null {
     return null;
   }
 }
+
+/** "2026-12-01", "2026-12-31" → "01/12/2026 – 31/12/2026"; "όλες οι ημερομηνίες" when both are empty. */
+export function periodLabel(from: string | null | undefined, to: string | null | undefined): string {
+  const day = (value: string | null | undefined) => {
+    if (!value) return null;
+    const [year, month, date] = value.slice(0, 10).split("-");
+    return date && month && year ? `${date}/${month}/${year}` : value;
+  };
+  const start = day(from);
+  const end = day(to);
+  if (start && end) return `${start} – ${end}`;
+  if (start) return `από ${start}`;
+  if (end) return `έως ${end}`;
+  return "όλες οι ημερομηνίες";
+}

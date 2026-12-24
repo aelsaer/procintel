@@ -11,6 +11,7 @@ import {
   type BusinessScope,
 } from "@/lib/business-scope";
 import { codeLabel } from "@/lib/labels";
+import { periodLabel } from "@/lib/format";
 
 export function ExportsPanel({ profile }: { profile: BusinessScope }) {
   const [jobs, setJobs] = useState<ExportJobResponse[]>([]);
@@ -39,7 +40,7 @@ export function ExportsPanel({ profile }: { profile: BusinessScope }) {
       <div className="panel-heading"><div><span className="eyebrow">Εξαγωγές</span><h2 id="exports-title">CSV / XLSX</h2></div><div className="row-actions"><button className="button button-secondary" type="button" disabled={busy} onClick={() => void create("CSV")}><Download size={15} />CSV</button><button className="button button-secondary" type="button" disabled={busy} onClick={() => void create("XLSX")}><FileSpreadsheet size={15} />XLSX</button><button className="icon-button" type="button" onClick={() => void refresh()} aria-label="Ανανέωση εξαγωγών"><RefreshCw size={15} /></button></div></div>
       <div className="competition-scope">
         <FileSpreadsheet size={15} aria-hidden="true" />
-        <span>{activeCpvPrefixes(profile).length || "Όλα"} CPV · {activeKeywords(profile).join(", ") || "όλα τα αντικείμενα"} · {profile.dateFrom} - {profile.dateTo}</span>
+        <span>{activeCpvPrefixes(profile).length || "Όλα"} CPV · {activeKeywords(profile).join(", ") || "όλα τα αντικείμενα"} · {periodLabel(profile.dateFrom, profile.dateTo)}</span>
         <Badge tone="blue">Ενεργό προφίλ</Badge>
       </div>
       <div className="export-job-list">

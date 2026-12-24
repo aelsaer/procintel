@@ -195,3 +195,36 @@ export function BackLink({ href = "/" }: { href?: string }) {
     </Link>
   );
 }
+
+/** Previous / next for a list served a page at a time; nothing when one page holds it all. */
+export function Pager({
+  offset,
+  limit,
+  total,
+  onChange,
+  label,
+  busy = false,
+}: {
+  offset: number;
+  limit: number;
+  total: number;
+  onChange: (offset: number) => void;
+  label: string;
+  busy?: boolean;
+}) {
+  if (total <= limit) return null;
+  const last = Math.min(offset + limit, total);
+  return (
+    <nav className="pager" aria-label={label}>
+      <button className="button button-secondary" type="button" disabled={offset === 0 || busy} onClick={() => onChange(Math.max(0, offset - limit))}>
+        Προηγούμενες
+      </button>
+      <span aria-live="polite">
+        {new Intl.NumberFormat("el-GR").format(offset + 1)}–{new Intl.NumberFormat("el-GR").format(last)} από {new Intl.NumberFormat("el-GR").format(total)}
+      </span>
+      <button className="button button-secondary" type="button" disabled={last >= total || busy} onClick={() => onChange(offset + limit)}>
+        Επόμενες
+      </button>
+    </nav>
+  );
+}

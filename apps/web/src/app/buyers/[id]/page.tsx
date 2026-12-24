@@ -17,12 +17,13 @@ import {
   Section,
 } from "@/components/procurement-ui";
 import type { BuyerPaymentRecord, BuyerSuppliersResponse, BuyerSummaryResponse } from "@/lib/api";
-import { formatAmount } from "@/lib/format";
+import { formatAmount, formatDate } from "@/lib/format";
 import { nutsName } from "@/lib/regions";
 import { EvidenceDrawer } from "@/components/evidence-drawer";
 import { GreeceNutsMap } from "@/components/greece-nuts-map";
 import { BuyerStakeholders } from "@/components/buyer-stakeholders";
-import type { DecisionMakerListResponse, GeocodedLocationAnalyticsResponse, RegionAnalyticsResponse } from "@/lib/api";
+import { PagedList } from "@/components/paged-list";
+import type { GeocodedLocationAnalyticsResponse, RegionAnalyticsResponse } from "@/lib/api";
 import { codeLabel } from "@/lib/labels";
 
 type BuyerIntelligence = {
@@ -59,11 +60,6 @@ export default function BuyerPage({ params }: { params: Promise<{ id: string }> 
   });
   const paymentQuery = useCustom<BuyerPaymentRecord>({
     url: `/v1/buyers/${id}/payment-record`,
-    method: "get",
-    queryOptions: { retry: 1 },
-  });
-  const stakeholderQuery = useCustom<DecisionMakerListResponse>({
-    url: `/v1/buyers/${id}/decision-makers`,
     method: "get",
     queryOptions: { retry: 1 },
   });
@@ -124,12 +120,7 @@ export default function BuyerPage({ params }: { params: Promise<{ id: string }> 
         <MetricCard label="Μερίδιο μεγαλύτερου αναδόχου" value={intelligence?.concentration?.top_supplier_share !== null && intelligence?.concentration?.top_supplier_share !== undefined ? `${Math.round(Number(intelligence.concentration.top_supplier_share) * 100)}%` : "—"} icon={BarChart3} />
       </div>
 
-      <BuyerStakeholders
-        response={stakeholderQuery.query.isSuccess ? stakeholderQuery.result.data : null}
-        loading={stakeholderQuery.query.isLoading}
-        error={stakeholderQuery.query.error}
-        onRefresh={() => stakeholderQuery.query.refetch()}
-      />
+      <BuyerStakeholders buyerId={id} />
 
       <Section title="Πληρωμές και ολοκλήρωση συμβάσεων" eyebrow="Από τις εγγραφές ΚΗΜΔΗΣ" className="buyer-payment-record">
         {paymentQuery.query.isLoading ? <LoadingState label="Μέτρηση πληρωμών" /> : null}
@@ -151,7 +142,7 @@ export default function BuyerPage({ params }: { params: Promise<{ id: string }> 
           {intelligence && !intelligence.cpv_mix.length ? <EmptyState title="Δεν υπάρχει ιστορικό ανά CPV" /> : null}
         </Section>
         <Section title="Λήξεις συμβάσεων" eyebrow="Ημερολόγιο φορέα">
-          <div className="compact-list">{intelligence?.renewals.map((renewal) => <Link className="compact-row" href={`/processes/${renewal.process_id}`} key={renewal.contract_act_id}><CalendarClock size={16} /><span>{renewal.end_date ? new Intl.DateTimeFormat("el-GR", { dateStyle: "medium" }).format(new Date(renewal.end_date)) : "Χωρίς λήξη"}<small>{renewal.days_to_end ?? "—"} ημέρες έως λήξη</small></span></Link>)}</div>
+          <PagedList items={intelligence?.renewals ?? []} label="Σελίδες λήξεων">{(renewal) => <Link className="compact-row" href={`/processes/${renewal.process_id}`} key={renewal.contract_act_id}><CalendarClock size={16} /><span>{renewal.end_date ? new Intl.DateTimeFormat("el-GR", { dateStyle: "medium" }).format(new Date(renewal.end_date)) : "Χωρίς λήξη"}<small>{renewal.days_to_end ?? "—"} ημέρες έως λήξη</small></span></Link>}</PagedList>
           {intelligence && !intelligence.renewals.length ? <EmptyState title="Δεν υπάρχουν επερχόμενες λήξεις" /> : null}
         </Section>
       </div>
@@ -179,7 +170,7 @@ export default function BuyerPage({ params }: { params: Promise<{ id: string }> 
           {intelligence && !intelligence.funding_projects.length ? <EmptyState title="Δεν υπάρχουν συνδεδεμένα έργα" /> : null}
         </Section>
         <Section title="Πρόσφατες δημοσιεύσεις" eyebrow="Επίσημες εγγραφές">
-          <div className="compact-list">{intelligence?.recent_notices.map((notice) => <div className="compact-row" key={notice.id}><FileText size={16} /><span>{notice.title ?? notice.official_identifier ?? notice.id}<small>{codeLabel(notice.act_type)} · {notice.event_date ?? "χωρίς ημερομηνία"}</small></span>{notice.official_url || notice.document_url ? <a href={notice.official_url ?? notice.document_url ?? "#"} target="_blank" rel="noreferrer" className="icon-button" title="Επίσημη εγγραφή"><ExternalLink size={15} /></a> : null}</div>)}</div>
+          <PagedList items={intelligence?.recent_notices ?? []} label="Σελίδες δημοσιεύσεων">{(notice) => <div className="compact-row" key={notice.id}><FileText size={16} /><span>{notice.title ?? notice.official_identifier ?? notice.id}<small>{codeLabel(notice.act_type)} · {notice.event_date ? formatDate(notice.event_date) : "χωρίς ημερομηνία"}</small></span>{notice.official_url || notice.document_url ? <a href={notice.official_url ?? notice.document_url ?? "#"} target="_blank" rel="noreferrer" className="icon-button" title="Επίσημη εγγραφή"><ExternalLink size={15} /></a> : null}</div>}</PagedList>
           {intelligence && !intelligence.recent_notices.length ? <EmptyState title="Δεν υπάρχουν πρόσφατες δημοσιεύσεις" /> : null}
         </Section>
       </div>
@@ -202,15 +193,15 @@ export default function BuyerPage({ params }: { params: Promise<{ id: string }> 
           {suppliersQuery.query.isLoading && <LoadingState label="Φόρτωση αναδόχων" />}
           {suppliersQuery.query.isError && <ErrorState error={suppliersQuery.query.error} />}
           {suppliersQuery.result && suppliersQuery.result.suppliers.length > 0 && (
-            <div className="compact-list">
-              {suppliersQuery.result.suppliers.map((supplier) => (
+            <PagedList items={suppliersQuery.result.suppliers} label="Σελίδες αναδόχων">
+              {(supplier) => (
                 <Link key={supplier.id} href={`/companies/${supplier.id}`} className="compact-row">
                   <Building2 size={16} aria-hidden="true" />
                   <span>{supplier.name}<small>{supplier.contract_count} διαγωνισμοί</small></span>
                   <strong>{formatAmount(supplier.value)}</strong>
                 </Link>
-              ))}
-            </div>
+              )}
+            </PagedList>
           )}
           {suppliersQuery.result?.suppliers.length === 0 && <EmptyState title="Δεν βρέθηκαν ανάδοχοι" />}
         </Section>

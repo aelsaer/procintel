@@ -131,10 +131,11 @@ test("date and geography scope propagates across workspaces", async ({ page }) =
   const radarRequest = page.waitForRequest((request) => {
     if (!request.url().includes("/api/v1/intelligence/opportunities")) return false;
     const params = new URL(request.url()).searchParams;
+    // Open tenders whenever published: the period applies to analytics, not to the open list.
     return params.get("nuts_code") === "EL43"
       && params.get("municipality") === "Ηράκλειο"
-      && params.get("date_from") === "2026-07-28"
-      && params.get("date_to") === "2026-07-29";
+      && !params.has("date_from")
+      && !params.has("date_to");
   });
   await page.getByRole("button", { name: "Εφαρμογή" }).click();
   await radarRequest;

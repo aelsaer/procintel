@@ -217,6 +217,7 @@ async def test_api_endpoints_against_a_seeded_contract(tmp_path, monkeypatch):
         company_contracts_resp = await api_client.get(f"/v1/companies/{supplier_id}/contracts")
         assert company_contracts_resp.status_code == 200
         assert any(c["id"] == str(act_id) for c in company_contracts_resp.json()["contracts"])
+        assert company_contracts_resp.json()["total"] >= 1 and company_contracts_resp.json()["limit"] == 25
 
         competitors_resp = await api_client.get(
             "/v1/competitors/discover",

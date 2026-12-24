@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any
 
 import sqlalchemy as sa
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -59,8 +59,12 @@ class DecisionMakerResponse(BaseModel):
 
 class DecisionMakerListResponse(BaseModel):
     buyer_id: str
+    # One page; `total` counts them all (the largest buyer has thousands).
     stakeholders: list[DecisionMakerResponse]
     methodology: str
+    total: int = 0
+    limit: int = 12
+    offset: int = 0
 
 
 class WatchRequest(BaseModel):
@@ -149,6 +153,8 @@ def _stakeholder_query(tenant_id: uuid.UUID) -> sa.Select:
 )
 async def list_buyer_decision_makers(
     buyer_id: str,
+    limit: int = Query(default=12, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
     user: AuthenticatedUser = Depends(get_current_user),
     conn: AsyncConnection = Depends(get_tenant_scoped_conn),
 ) -> DecisionMakerListResponse:
@@ -158,24 +164,38 @@ async def list_buyer_decision_makers(
     ).scalar_one_or_none()
     if exists is None:
         raise HTTPException(status_code=404, detail="Buyer not found")
+    total = (
+        await conn.execute(
+            sa.select(sa.func.count()).select_from(decision_makers)
+            .where(decision_makers.c.buyer_entity_id == buyer_uuid)
+        )
+    ).scalar_one()
     rows = (
         await conn.execute(
             _stakeholder_query(tenant_uuid(user))
             .where(decision_makers.c.buyer_entity_id == buyer_uuid)
             .order_by(
+                # The ones this workspace follows first, so paging never hides them.
+                decision_maker_watches.c.id.is_(None),
                 decision_makers.c.is_current.desc(),
                 decision_makers.c.confidence.desc(),
                 decision_makers.c.full_name,
+                decision_makers.c.id,
             )
+            .limit(limit)
+            .offset(offset)
         )
     ).all()
     return DecisionMakerListResponse(
         buyer_id=buyer_id,
+        total=total,
+        limit=limit,
+        offset=offset,
         stakeholders=[await _serialize(conn, row) for row in rows],
         methodology=(
-            "Only people explicitly published by official Διαύγεια or ΑΝΑΠΤΥΞΗ "
-            "records are shown. Role labels reflect published titles; they are not "
-            "predictions of purchasing authority."
+            "Εμφανίζονται μόνο πρόσωπα που δημοσιεύονται ρητά σε επίσημες εγγραφές της Διαύγειας "
+            "ή του ΑΝΑΠΤΥΞΗ. Οι ρόλοι είναι οι δημοσιευμένοι τίτλοι· δεν δείχνουν ποιος αποφασίζει "
+            "τις αγορές."
         ),
     )
 

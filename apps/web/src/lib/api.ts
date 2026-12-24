@@ -147,6 +147,8 @@ export interface ContractResponse {
   title: string | null;
   status: string | null;
   procedure_type: string | null;
+  /** Decision, start or publication date, whichever the record has first. */
+  event_date?: string | null;
   identifiers: Record<string, string[]>;
   buyer: PartyResponse | null;
   suppliers: PartyResponse[];
@@ -870,8 +872,12 @@ export interface DecisionMakerResponse {
 
 export interface DecisionMakerListResponse {
   buyer_id: string;
+  /** One page, the ones the workspace follows first; `total` counts them all. */
   stakeholders: DecisionMakerResponse[];
   methodology: string;
+  total: number;
+  limit: number;
+  offset: number;
 }
 
 export interface FrameworkSupplierResponse {
@@ -981,7 +987,11 @@ export interface CompanySummaryResponse {
 
 export interface CompanyContractsResponse {
   company_id: string;
+  /** One page of the company's awards and contracts, newest first (no payments). */
   contracts: ContractResponse[];
+  total: number;
+  limit: number;
+  offset: number;
 }
 
 export interface TopSupplierResponse {

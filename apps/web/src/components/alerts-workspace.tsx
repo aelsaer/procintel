@@ -7,6 +7,7 @@ import { activeCpvPrefixes, activeKeywords, type BusinessScope } from "@/lib/bus
 import { Badge, EmptyState, ErrorState, LoadingState } from "@/components/procurement-ui";
 import { PhraseMonitors } from "@/components/phrase-monitors";
 import { codeLabel } from "@/lib/labels";
+import { periodLabel } from "@/lib/format";
 
 export function AlertsWorkspace({ profile }: { profile: BusinessScope }) {
   const [rules, setRules] = useState<AlertRuleResponse[]>([]);
@@ -169,7 +170,7 @@ export function AlertsWorkspace({ profile }: { profile: BusinessScope }) {
             <div className="active-filter-strip">
               <span>{activeCpvPrefixes(profile).length ? `${activeCpvPrefixes(profile).length} CPV` : "Όλα τα CPV"}</span>
               <span>{profile.municipality || profile.nutsCode || "Όλη η Ελλάδα"}</span>
-              <span>{profile.dateFrom} - {profile.dateTo}</span>
+              <span>{periodLabel(profile.dateFrom, profile.dateTo)}</span>
               <span>{activeKeywords(profile).join(", ") || "όλα τα αντικείμενα"}</span>
             </div>
             <button className="button button-primary" type="submit" disabled={saving || loading}>{editingId ? <Save size={16} /> : <Plus size={16} />}{saving ? "Αποθήκευση" : editingId ? "Ενημέρωση κανόνα" : "Δημιουργία κανόνα"}</button>

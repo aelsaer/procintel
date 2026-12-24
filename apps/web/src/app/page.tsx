@@ -153,17 +153,34 @@ type MapRegion = {
 const SCOPE_PREFERENCES_KEY = "procintel_workspace_scope_preferences";
 const SCOPE_PREFERENCES_VERSION_KEY = "procintel_workspace_scope_version";
 
-function currentMonthRange(reference = new Date()): { dateFrom: string; dateTo: string } {
-  const year = reference.getFullYear();
-  const month = reference.getMonth();
+function isoDay(day: Date): string {
   const pad = (value: number) => String(value).padStart(2, "0");
-  return {
-    dateFrom: `${year}-${pad(month + 1)}-01`,
-    dateTo: `${year}-${pad(month + 1)}-${pad(new Date(year, month + 1, 0).getDate())}`,
-  };
+  return `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`;
 }
 
-const CURRENT_MONTH = currentMonthRange();
+/** The last 30 days up to today. The calendar month was empty on the 1st; twelve months would be
+ * better for "who wins" but competitor and region analytics time out on it (measured 24 Dec). */
+function lastThirtyDays(reference = new Date()): { dateFrom: string; dateTo: string } {
+  const start = new Date(reference.getFullYear(), reference.getMonth(), reference.getDate() - 29);
+  return { dateFrom: isoDay(start), dateTo: isoDay(reference) };
+}
+
+/** The workspace filters without the period: the open-tender list is about deadlines, not dates. */
+function openTenderFilterQuery(profile: BusinessProfile): Record<string, string | number> {
+  const query = workspaceFilterQuery(profile);
+  delete query.date_from;
+  delete query.date_to;
+  return query;
+}
+
+/** A whole calendar month, as the old default saved it. */
+function isWholeMonth(dateFrom: unknown, dateTo: unknown): boolean {
+  if (typeof dateFrom !== "string" || typeof dateTo !== "string" || !/^\d{4}-\d{2}-01$/.test(dateFrom)) return false;
+  const [year, month] = dateFrom.split("-").map(Number);
+  return dateTo === isoDay(new Date(year, month, 0));
+}
+
+const DEFAULT_PERIOD = lastThirtyDays();
 
 const DEFAULT_PROFILE: BusinessProfile = {
   keyword: "",
@@ -175,7 +192,7 @@ const DEFAULT_PROFILE: BusinessProfile = {
   nutsCode: "",
   municipality: "",
   amountMin: "0",
-  ...CURRENT_MONTH,
+  ...DEFAULT_PERIOD,
   companyAfm: "",
   bidCost: "",
   marginPct: "",
@@ -308,15 +325,14 @@ function loadScopePreferences(): Partial<BusinessProfile> {
   try {
     const preferences = JSON.parse(
       window.localStorage.getItem(SCOPE_PREFERENCES_KEY) ?? "{}",
-    ) as Partial<BusinessProfile>;
+    ) as Partial<BusinessProfile> & { rollingPeriod?: boolean };
     const version = window.localStorage.getItem(SCOPE_PREFERENCES_VERSION_KEY);
-    const inheritedFrozenDefault = version !== "2"
-      && preferences.dateTo === "2026-06-30"
-      && (preferences.dateFrom === "2026-06-01" || preferences.dateFrom === "2026-05-01");
-    window.localStorage.setItem(SCOPE_PREFERENCES_VERSION_KEY, "2");
-    return inheritedFrozenDefault
-      ? { ...preferences, ...currentMonthRange() }
-      : preferences;
+    // Version 3: the default became the last 30 days. A saved calendar month was the old
+    // default (saved whenever the scope was applied), so it moves to the new one once.
+    const oldDefault = version !== "3" && isWholeMonth(preferences.dateFrom, preferences.dateTo);
+    window.localStorage.setItem(SCOPE_PREFERENCES_VERSION_KEY, "3");
+    const { rollingPeriod, ...saved } = preferences;
+    return oldDefault || rollingPeriod ? { ...saved, ...lastThirtyDays() } : saved;
   } catch {
     return {};
   }
@@ -324,14 +340,17 @@ function loadScopePreferences(): Partial<BusinessProfile> {
 
 function saveScopePreferences(profile: BusinessProfile) {
   if (typeof window === "undefined") return;
+  const rolling = lastThirtyDays();
   window.localStorage.setItem(SCOPE_PREFERENCES_KEY, JSON.stringify({
     nutsCode: profile.nutsCode,
     municipality: profile.municipality,
     dateFrom: profile.dateFrom,
     dateTo: profile.dateTo,
+    // The default window moves with the days; a period the owner picked stays put.
+    rollingPeriod: profile.dateFrom === rolling.dateFrom && profile.dateTo === rolling.dateTo,
     companyAfm: profile.companyAfm,
   }));
-  window.localStorage.setItem(SCOPE_PREFERENCES_VERSION_KEY, "2");
+  window.localStorage.setItem(SCOPE_PREFERENCES_VERSION_KEY, "3");
 }
 
 function marketQuery(profile: BusinessProfile, limit?: number): Record<string, string | number> {
@@ -1649,7 +1668,9 @@ export default function IntelligencePage() {
     config: {
       query: {
         profile_version: appliedProfileVersion,
-        ...workspaceFilterQuery(appliedProfile),
+        // Every open tender, whenever it was published: the period kept only those published in
+        // it, so with the current month ITML's list lacked 27 worth-bidding tenders from November.
+        ...openTenderFilterQuery(appliedProfile),
         ...(opportunitySearch ? { q: opportunitySearch } : {}),
       },
     },

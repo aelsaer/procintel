@@ -138,6 +138,45 @@ it is checked. The review script (read-only, Playwright + axe) is
    - Tests: `test_tender_brief.py` (region names), `test_verdict.py`
      (money first), `test_verdict_db.py` (report `budget_net`).
 
+7. **Long pages come in pages; the open list shows every open tender.**
+   - Company contracts: `GET /v1/companies/{id}/contracts?limit=&offset=`
+     returns 25 awards and contracts a page, newest first, with `total`;
+     payments are left out (they repeat the contracts). Rows carry
+     `event_date` and skip the per-row summary and documents
+     (`build_contract_response(..., with_publication=False)`): 25 rows took
+     40 s with them, 1.25 s without. Uni Systems: 1,118 records, page
+     5,872 px tall (was 226,898).
+   - Buyer staff: `GET /v1/buyers/{id}/decision-makers?limit=&offset=`, 12
+     a page, followed people first, with `total`. The largest buyer has
+     4,861 people; the call took over 2 minutes (one query per person) and
+     now 0.26 s. Its note is Greek now.
+   - In the browser, `components/paged-list.tsx` pages lists the API
+     already sends whole (buyer suppliers, notices, renewals; company
+     active contracts, partners, funded projects), 10 a page with `Pager`.
+   - The open-tender list no longer sends the period: it kept only tenders
+     published inside it, so with the current month ITML's list lacked 27
+     worth-bidding tenders published in November (119 GO shown, 146 open).
+   - The default period is the last 30 days, not the calendar month (empty
+     on the 1st). Saved calendar months move to it once (scope version 3);
+     a saved default keeps rolling (`rollingPeriod`); a chosen period stays.
+   - Twelve months was the plan but was measured first (24 Dec, during the
+     nightly run): regions, region activity and competitor discovery hit
+     the 300 s limit for 12 months (1 month: 269 s, 44 s, 166 s); locations
+     3 s → 107 s, top suppliers 9 s → 44 s. None of these filters has a date
+     index and each computes the date in its own column order. A rewrite
+     starting from the CPV index was tried: regions 379 s → 87 s, but the
+     market overview got slower (133 s → 300 s+) with 128 MB shared_buffers
+     and full swap, so it was reverted. Needed before 12 months: the
+     approved shared_buffers restart, one event-date expression and its
+     index, then measure again.
+   - Still slow: the company summary for very large suppliers (Uni
+     Systems 68 s under load; ITML 0.08 s), so their page waits.
+   - Alerts, exports and the relationship explorer show the period as
+     "25/11/2026 – 24/12/2026" (`periodLabel` in `lib/format.ts`).
+   - Tests: `test_company_contracts_page_db.py`,
+     `test_buyer_staff_page_db.py`; `core-flows.spec.ts` now expects the
+     open list without a period.
+
 ## 23 December (evening) — pages count like the chat; price check and company comparison
 
 What changed (committed and pushed as d6dd9e1 and a0b07a9):

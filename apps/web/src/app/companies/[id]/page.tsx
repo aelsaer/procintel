@@ -1,6 +1,6 @@
 "use client";
 
-import { use } from "react";
+import { use, useState } from "react";
 import { useCustom, useOne } from "@refinedev/core";
 import Link from "next/link";
 import { BarChart3, Building2, ExternalLink, FileBadge, FileText, History, Landmark, MapPinned, Network, TrendingUp, UsersRound } from "lucide-react";
@@ -15,13 +15,15 @@ import {
   LoadingState,
   MetricCard,
   PageHeader,
+  Pager,
   Section,
 } from "@/components/procurement-ui";
 import type { CompanyContractsResponse, CompanySummaryResponse } from "@/lib/api";
-import { formatAmount } from "@/lib/format";
+import { formatAmount, formatDate } from "@/lib/format";
 import { EvidenceDrawer } from "@/components/evidence-drawer";
 import { CompanyWebIntelSection } from "@/components/company-web-intel";
 import { CompanyHeadToHeadSection } from "@/components/head-to-head";
+import { PagedList } from "@/components/paged-list";
 import { codeLabel } from "@/lib/labels";
 
 type SupplierIntelligence = {
@@ -51,11 +53,14 @@ export default function CompanyPage({ params }: { params: Promise<{ id: string }
     id,
     queryOptions: { retry: 1 },
   });
-  const contractsQuery = useOne<CompanyContractsResponse>({
-    resource: "company-contracts",
-    id,
-    queryOptions: { retry: 1 },
+  const [contractsOffset, setContractsOffset] = useState(0);
+  const contractsQuery = useCustom<CompanyContractsResponse>({
+    url: `/v1/companies/${id}/contracts`,
+    method: "get",
+    config: { query: { offset: contractsOffset, limit: 25 } },
+    queryOptions: { retry: 1, placeholderData: (previous) => previous },
   });
+  const contractPage = contractsQuery.query.isSuccess ? contractsQuery.result.data : null;
   const intelligenceQuery = useCustom<SupplierIntelligence>({
     url: `/v1/intelligence/suppliers/${id}`,
     method: "get",
@@ -88,7 +93,7 @@ export default function CompanyPage({ params }: { params: Promise<{ id: string }
           tone="green"
         />
         <MetricCard label="Διαγωνισμοί" value={company.contract_count} icon={FileText} />
-        <MetricCard label="Ενεργές εγγραφές" value={contractsQuery.result?.contracts.length ?? "—"} icon={Network} tone="amber" />
+        <MetricCard label="Αναθέσεις και συμβάσεις" value={contractPage ? new Intl.NumberFormat("el-GR").format(contractPage.total) : "—"} detail="εγγραφές, χωρίς πληρωμές" icon={Network} tone="amber" />
         <MetricCard label="Κύρια εξάρτηση από φορέα" value={topDependency ? `${Math.round(Number(topDependency.dependency_ratio) * 100)}%` : "—"} detail={topDependency?.buyer_name ?? "καταγεγραμμένη αξία"} icon={BarChart3} />
       </div>
 
@@ -123,18 +128,18 @@ export default function CompanyPage({ params }: { params: Promise<{ id: string }
           </KeyValueList> : <EmptyState title="Δεν υπάρχουν στοιχεία ΓΕΜΗ" />}
         </Section>
         <Section title="Συνεργασίες και κοινοπραξίες" eyebrow="Κοινές αναθέσεις">
-          <div className="compact-list">{intelligence?.consortia.map((partner) => <Link className="compact-row" href={`/companies/${partner.id}`} key={partner.id}><UsersRound size={16} /><span>{partner.canonical_name}<small>{partner.shared_contracts} κοινές συμβάσεις</small></span><strong>{formatAmount(Number(partner.observed_value ?? 0))}</strong></Link>)}</div>
+          <PagedList items={intelligence?.consortia ?? []} label="Σελίδες συνεργασιών">{(partner) => <Link className="compact-row" href={`/companies/${partner.id}`} key={partner.id}><UsersRound size={16} /><span>{partner.canonical_name}<small>{partner.shared_contracts} κοινές συμβάσεις</small></span><strong>{formatAmount(Number(partner.observed_value ?? 0))}</strong></Link>}</PagedList>
           {intelligence && !intelligence.consortia.length ? <EmptyState title="Δεν εντοπίστηκαν συνεργασίες" /> : null}
         </Section>
       </div>
 
       <div className="two-column intelligence-sections">
         <Section title="Ενεργές συμβάσεις" eyebrow="Τρέχουσες συμβάσεις">
-          <div className="compact-list">{intelligence?.active_contracts.map((contract) => <div className="compact-row" key={contract.id}><FileBadge size={16} /><span>{contract.title ?? contract.official_identifier ?? contract.id}<small>{contract.buyer_name ?? "Άγνωστος φορέας"} · λήξη {contract.end_date ?? "μη διαθέσιμη"}</small></span><strong>{formatAmount(Number(contract.amount_net ?? 0))}</strong>{contract.official_url || contract.document_url ? <a className="icon-button" href={contract.official_url ?? contract.document_url ?? "#"} target="_blank" rel="noreferrer" title="Επίσημη εγγραφή"><ExternalLink size={14} /></a> : null}</div>)}</div>
+          <PagedList items={intelligence?.active_contracts ?? []} label="Σελίδες ενεργών συμβάσεων">{(contract) => <div className="compact-row" key={contract.id}><FileBadge size={16} /><span>{contract.title ?? contract.official_identifier ?? "(χωρίς τίτλο)"}<small>{contract.buyer_name ?? "Άγνωστος φορέας"} · λήξη {contract.end_date ? formatDate(contract.end_date) : "μη διαθέσιμη"}</small></span><strong>{formatAmount(contract.amount_net === null ? null : Number(contract.amount_net))}</strong>{contract.official_url || contract.document_url ? <a className="icon-button" href={contract.official_url ?? contract.document_url ?? "#"} target="_blank" rel="noreferrer" title="Επίσημη εγγραφή"><ExternalLink size={14} /></a> : null}</div>}</PagedList>
           {intelligence && !intelligence.active_contracts.length ? <EmptyState title="Δεν υπάρχουν ενεργές συμβάσεις" /> : null}
         </Section>
         <Section title="Συμμετοχή σε χρηματοδότηση" eyebrow="Από το ΑΝΑΠΤΥΞΗ">
-          <div className="compact-list">{intelligence?.funding_participation.map((project) => <div className="compact-row" key={project.id}><Landmark size={16} /><span>{project.title}<small>{project.mis_ops_code ?? "Χωρίς κωδικό ΟΠΣ"} · {project.linked_contracts > 0 ? `${project.linked_contracts} συνδεδεμένες συμβάσεις` : project.participation_methods.includes("ANAPTYXI_AFM_QUERY") ? "Επιβεβαιωμένη συμμετοχή ΑΝΑΠΤΥΞΗ" : "Σύνδεση χρηματοδότησης"}</small></span><strong>{formatAmount(project.budget === null ? null : Number(project.budget))}</strong></div>)}</div>
+          <PagedList items={intelligence?.funding_participation ?? []} label="Σελίδες χρηματοδοτούμενων έργων">{(project) => <div className="compact-row" key={project.id}><Landmark size={16} /><span>{project.title}<small>{project.mis_ops_code ?? "Χωρίς κωδικό ΟΠΣ"} · {project.linked_contracts > 0 ? `${project.linked_contracts} συνδεδεμένες συμβάσεις` : project.participation_methods.includes("ANAPTYXI_AFM_QUERY") ? "Επιβεβαιωμένη συμμετοχή ΑΝΑΠΤΥΞΗ" : "Σύνδεση χρηματοδότησης"}</small></span><strong>{formatAmount(project.budget === null ? null : Number(project.budget))}</strong></div>}</PagedList>
           {intelligence && !intelligence.funding_participation.length ? <EmptyState title="Δεν υπάρχουν συνδεδεμένα έργα" /> : null}
         </Section>
       </div>
@@ -164,9 +169,9 @@ export default function CompanyPage({ params }: { params: Promise<{ id: string }
         <Section title="Συμβάσεις">
           {contractsQuery.query.isLoading && <LoadingState label="Φόρτωση συμβάσεων" />}
           {contractsQuery.query.isError && <ErrorState error={contractsQuery.query.error} />}
-          {contractsQuery.result && contractsQuery.result.contracts.length > 0 && (
-            <div className="compact-list">
-              {contractsQuery.result.contracts.map((contract) => {
+          {contractPage && contractPage.contracts.length > 0 && (
+            <div className="compact-list" aria-busy={contractsQuery.query.isFetching}>
+              {contractPage.contracts.map((contract) => {
                 const identifier = contract.identifiers.ADAM?.[0] ?? contract.identifiers.ADA?.[0];
                 const href = contract.process_id
                   ? `/processes/${contract.process_id}`
@@ -176,7 +181,10 @@ export default function CompanyPage({ params }: { params: Promise<{ id: string }
                 const row = (
                   <>
                     <Building2 size={16} aria-hidden="true" />
-                    <span>{contract.title ?? "(χωρίς τίτλο)"}</span>
+                    <span>
+                      {contract.title ?? "(χωρίς τίτλο)"}
+                      <small>{[codeLabel(contract.act_type), contract.event_date ? formatDate(contract.event_date) : null, contract.buyer?.name].filter(Boolean).join(" · ")}</small>
+                    </span>
                     <strong>{formatAmount(contract.amounts.net ?? contract.amounts.gross, contract.amounts.currency)}</strong>
                   </>
                 );
@@ -193,7 +201,17 @@ export default function CompanyPage({ params }: { params: Promise<{ id: string }
               })}
             </div>
           )}
-          {contractsQuery.result?.contracts.length === 0 && <EmptyState title="Δεν βρέθηκαν συμβάσεις" />}
+          {contractPage && (
+            <Pager
+              label="Σελίδες συμβάσεων"
+              offset={contractPage.offset}
+              limit={contractPage.limit}
+              total={contractPage.total}
+              busy={contractsQuery.query.isFetching}
+              onChange={setContractsOffset}
+            />
+          )}
+          {contractPage?.contracts.length === 0 && <EmptyState title="Δεν βρέθηκαν συμβάσεις" />}
         </Section>
       </div>
     </div>

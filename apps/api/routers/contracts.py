@@ -48,7 +48,11 @@ async def _load_act_by_identifier(conn: AsyncConnection, identifier_normalized: 
     ).first()
 
 
-async def build_contract_response(conn: AsyncConnection, act_row: Row) -> ContractResponse:
+async def build_contract_response(
+    conn: AsyncConnection, act_row: Row, *, with_publication: bool = True,
+) -> ContractResponse:
+    """The record with its parties and source; `with_publication` adds the summary, official
+    records and documents (about a second each under load, so lists leave them out)."""
     identifiers = await load_identifiers(conn, act_row.id)
     buyer_dict, supplier_dicts = await load_parties(conn, act_row.id)
 
@@ -65,11 +69,15 @@ async def build_contract_response(conn: AsyncConnection, act_row: Row) -> Contra
             )
         )
 
-    publication = await load_tender_publication_bundle(
-        conn,
-        act_id=act_row.id,
-        buyer_name=buyer_dict["name"] if buyer_dict else None,
-        fallback_title=act_row.title,
+    publication = (
+        await load_tender_publication_bundle(
+            conn,
+            act_id=act_row.id,
+            buyer_name=buyer_dict["name"] if buyer_dict else None,
+            fallback_title=act_row.title,
+        )
+        if with_publication
+        else {"summary": {"text": act_row.title or ""}, "official_records": [], "documents": []}
     )
     return ContractResponse(
         id=str(act_row.id),
@@ -78,6 +86,7 @@ async def build_contract_response(conn: AsyncConnection, act_row: Row) -> Contra
         title=act_row.title,
         status=act_row.status,
         procedure_type=act_row.procedure_type,
+        event_date=act_row.decision_date or act_row.start_date or act_row.publication_date or act_row.submission_date,
         identifiers=identifiers,
         buyer=PartyResponse(**buyer_dict) if buyer_dict else None,
         suppliers=[PartyResponse(**s) for s in supplier_dicts],
