@@ -86,6 +86,25 @@ it is checked. The review script (read-only, Playwright + axe) is
      VAT.
    - Help articles, framework notes and status names are Greek in the API.
 
+5. **One navigation everywhere; views are URLs; phones see the list.**
+   - `components/app-frame.tsx` puts the sidebar (`app-sidebar.tsx`) and
+     the one `<main>` around every signed-in page; login, callback,
+     pricing, status and help stand alone. Detail pages mark their section
+     (tender → Ευκαιρίες, company → Ανταγωνισμός, buyer → Αναλύσεις,
+     contract → Αρχείο). The layout no longer has its own `<main>`, so the
+     nested-main finding of the review is gone.
+   - Views live at `/?view=…`. On the home page they switch with
+     `window.history.pushState` (Next keeps `useSearchParams` in step, no
+     server round trip); Back walks through views and pages. Ctrl+K opens
+     the archive and focuses its search.
+   - Markets: a picker searches the Greek CPV names (new
+     `GET /v1/markets/cpv-search?q=`, accents ignored, broader codes first)
+     and regions come from a list; test `test_cpv_search_db.py`.
+   - Phones (≤760 px): the menu folds behind "Μενού" with the current
+     section shown, the filters fold behind "Φίλτρα", the top bar is one
+     row. The first tender row now starts at 603 px (Pixel 7 and iPhone 13;
+     was 970 px, below the first screen).
+
 ## 23 December (evening) — pages count like the chat; price check and company comparison
 
 What changed (committed and pushed as d6dd9e1 and a0b07a9):

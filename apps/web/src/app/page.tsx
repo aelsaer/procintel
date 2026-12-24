@@ -6,13 +6,12 @@ import Link from "next/link";
 import dynamic from "next/dynamic";
 import { CopilotTable } from "@/components/copilot-table";
 import { OpportunityTable } from "@/components/opportunity-table";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import {
   Activity,
   AlertTriangle,
   ArrowUpRight,
   BarChart3,
-  Bell,
   BellRing,
   CalendarClock,
   Bot,
@@ -37,14 +36,12 @@ import {
   Plus,
   RefreshCw,
   ReceiptText,
-  Route,
   Search,
   Send,
   Sparkles,
   Target,
   UsersRound,
   X,
-  Trophy,
 } from "lucide-react";
 import { CompetitorsWorkspace } from "@/components/competitors-workspace";
 import { AlertsWorkspace } from "@/components/alerts-workspace";
@@ -98,6 +95,8 @@ import {
   type BusinessScope,
 } from "@/lib/business-scope";
 import { codeLabel } from "@/lib/labels";
+import { viewHref } from "@/components/app-sidebar";
+import { GREEK_REGIONS } from "@/lib/regions";
 
 const InteractiveGreeceMap = dynamic(
   () => import("@/components/greece-nuts-map").then((module) => module.GreeceNutsMap),
@@ -115,6 +114,7 @@ const InteractiveGreeceMap = dynamic(
 type HealthResponse = { status: string };
 type QueryKind = "ADA" | "ADAM" | "AFM" | "TEXT" | "EMPTY";
 type WorkspaceView = "home" | "opportunities" | "alerts" | "competitors" | "frameworks" | "analytics" | "archive";
+const WORKSPACE_VIEWS: WorkspaceView[] = ["home", "opportunities", "alerts", "competitors", "frameworks", "analytics", "archive"];
 type OpportunityMode = "radar" | "direct" | "coming" | "signals" | "pipeline";
 type ProfileUpdatePhase = "idle" | "saving" | "scoring" | "ready" | "error";
 
@@ -199,21 +199,7 @@ function savedNumber(value: number | string | null): string {
   return value === null ? "" : String(Number(value));
 }
 
-const NUTS_REGIONS: MapRegion[] = [
-  { code: "EL30", name: "Αττική", shortName: "Αττική" },
-  { code: "EL41", name: "Βόρειο Αιγαίο", shortName: "Β. Αιγαίο" },
-  { code: "EL42", name: "Νότιο Αιγαίο", shortName: "Ν. Αιγαίο" },
-  { code: "EL43", name: "Κρήτη", shortName: "Κρήτη" },
-  { code: "EL51", name: "Ανατολική Μακεδονία και Θράκη", shortName: "Αν. Μακεδονία" },
-  { code: "EL52", name: "Κεντρική Μακεδονία", shortName: "Κ. Μακεδονία" },
-  { code: "EL53", name: "Δυτική Μακεδονία", shortName: "Δ. Μακεδονία" },
-  { code: "EL54", name: "Ήπειρος", shortName: "Ήπειρος" },
-  { code: "EL61", name: "Θεσσαλία", shortName: "Θεσσαλία" },
-  { code: "EL62", name: "Ιόνια Νησιά", shortName: "Ιόνια" },
-  { code: "EL63", name: "Δυτική Ελλάδα", shortName: "Δ. Ελλάδα" },
-  { code: "EL64", name: "Στερεά Ελλάδα", shortName: "Στερεά" },
-  { code: "EL65", name: "Πελοπόννησος", shortName: "Πελοπόννησος" },
-];
+const NUTS_REGIONS: MapRegion[] = GREEK_REGIONS;
 
 function toNumber(value: number | string | null | undefined): number | null {
   if (value === null || value === undefined || value === "") return null;
@@ -398,6 +384,8 @@ function WorkspaceScopeBar({
     dateFrom: profile.dateFrom,
     dateTo: profile.dateTo,
   });
+  // On a phone the filters fold behind one button, so the list is on the first screen.
+  const [open, setOpen] = useState(false);
   const invalidRange = Boolean(draft.dateFrom && draft.dateTo && draft.dateFrom > draft.dateTo);
   const changed = (
     draft.nutsCode !== profile.nutsCode
@@ -412,10 +400,13 @@ function WorkspaceScopeBar({
   }
 
   return (
-    <section className="workspace-scope-bar" aria-label="Ενεργά φίλτρα">
+    <section className="workspace-scope-bar" aria-label="Ενεργά φίλτρα" data-open={open ? "true" : "false"}>
       <div className="workspace-scope-title">
         <Target size={15} aria-hidden="true" />
         <span><strong>Ενεργό προφίλ</strong><small>ισχύει σε όλες τις σελίδες</small></span>
+        <button type="button" className="scope-toggle" aria-expanded={open} aria-controls="workspace-scope-controls" onClick={() => setOpen(!open)}>
+          {open ? "Κλείσιμο" : "Φίλτρα"}
+        </button>
       </div>
       <div className="workspace-scope-chips">
         {cpvPrefixes.slice(0, 4).map((prefix) => <span key={prefix}>CPV {prefix}</span>)}
@@ -423,7 +414,7 @@ function WorkspaceScopeBar({
         {keywords.slice(0, 3).map((keyword) => <span key={keyword}>{keyword}</span>)}
         {!cpvPrefixes.length && !keywords.length && <span>Όλες οι κατηγορίες</span>}
       </div>
-      <form className="workspace-scope-controls" onSubmit={submit}>
+      <form id="workspace-scope-controls" className="workspace-scope-controls" onSubmit={submit}>
         <label>
           <span>Περιοχή</span>
           <select
@@ -583,60 +574,6 @@ const OPPORTUNITY_MODES: Array<{ mode: OpportunityMode; label: string; icon: typ
   { mode: "pipeline", label: "Παρακολούθηση", icon: ListTodo },
 ];
 
-function Sidebar({
-  active,
-  onChange,
-  healthStatus,
-  onRefreshHealth,
-}: {
-  active: WorkspaceView;
-  onChange: (view: WorkspaceView) => void;
-  healthStatus: string;
-  onRefreshHealth: () => void;
-}) {
-  const items: Array<{ id: WorkspaceView; label: string; icon: typeof Home }> = [
-    { id: "opportunities", label: "Ευκαιρίες", icon: BellRing },
-    { id: "competitors", label: "Ανταγωνισμός", icon: UsersRound },
-    { id: "analytics", label: "Αναλύσεις", icon: BarChart3 },
-    { id: "archive", label: "Αρχείο", icon: FileSearch },
-    { id: "alerts", label: "Ειδοποιήσεις", icon: Bell },
-    { id: "frameworks", label: "Συμφωνίες-πλαίσιο", icon: Route },
-    { id: "home", label: "Εταιρικό προφίλ", icon: Building2 },
-  ];
-
-  return (
-    <aside className="app-sidebar" aria-label="Κύρια πλοήγηση">
-      <div className="sidebar-brand">
-        <span className="brand-mark">
-          <Landmark size={18} aria-hidden="true" />
-        </span>
-        <span>
-          Procintel
-          <small>Δημόσιες συμβάσεις</small>
-        </span>
-      </div>
-      <nav className="sidebar-nav">
-        {items.map(({ id, label, icon: Icon }) => (
-          <button key={id} type="button" className={active === id ? "is-active" : ""} onClick={() => onChange(id)} aria-current={active === id ? "page" : undefined}>
-            <Icon size={18} aria-hidden="true" />
-            <span>{label}</span>
-          </button>
-        ))}
-        <Link href="/markets" className="sidebar-link">
-          <Trophy size={18} aria-hidden="true" />
-          <span>Αγορές ανά αντικείμενο</span>
-        </Link>
-      </nav>
-      <div className="sidebar-status">
-        <Activity size={16} aria-hidden="true" />
-        <span>{healthStatus === "online" ? "Σύνδεση ενεργή" : healthStatus === "checking" ? "Έλεγχος σύνδεσης…" : "Χωρίς σύνδεση"}</span>
-        <button type="button" onClick={onRefreshHealth} aria-label="Έλεγχος σύνδεσης">
-          <RefreshCw size={14} aria-hidden="true" />
-        </button>
-      </div>
-    </aside>
-  );
-}
 
 function ProfileHome({
   profile,
@@ -1483,14 +1420,21 @@ function AnalyticsCopilot({
 }
 
 export default function IntelligencePage() {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const archiveInputRef = useRef<HTMLInputElement>(null);
+  const focusArchiveRef = useRef(false);
+  const openArchiveRef = useRef<() => void>(() => undefined);
   const initialArchiveQuery = searchParams.get("q") ?? "";
   const requestedView = searchParams.get("view") as WorkspaceView | null;
   const [profileDraft, setProfileDraft] = useState<BusinessProfile>(DEFAULT_PROFILE);
   const [appliedProfile, setAppliedProfile] = useState<BusinessProfile>(DEFAULT_PROFILE);
-  const [activeView, setActiveView] = useState<WorkspaceView>(initialArchiveQuery ? "archive" : requestedView ?? "opportunities");
+  // The view lives in the URL (/?view=…), so the sidebar on every page links to it and Back works.
+  const activeView: WorkspaceView = searchParams.get("q") ? "archive" : requestedView && WORKSPACE_VIEWS.includes(requestedView) ? requestedView : "opportunities";
+  function setActiveView(view: WorkspaceView) {
+    if (view === activeView) return;
+    // Native history: Next syncs useSearchParams without a server round trip.
+    window.history.pushState(null, "", viewHref(view));
+  }
   const [archiveInput, setArchiveInput] = useState(initialArchiveQuery);
   const [archiveQuery, setArchiveQuery] = useState(initialArchiveQuery);
   const [hiddenSavedSearchIds, setHiddenSavedSearchIds] = useState<string[]>([]);
@@ -1783,7 +1727,6 @@ export default function IntelligencePage() {
   const archiveItems = archiveResults.query.isSuccess ? archiveResults.result.data.data : [];
   const savedSearches = (Array.isArray(savedSearchResults.result.data) ? savedSearchResults.result.data : [])
     .filter((item) => !hiddenSavedSearchIds.includes(item.id));
-  const healthStatus = health.query.isSuccess ? "online" : health.query.isLoading ? "checking" : "offline";
   const latestProcurementDate = dataFreshness.query.isSuccess
     ? dataFreshness.result.data.latest_procurement_date
     : null;
@@ -1989,7 +1932,7 @@ export default function IntelligencePage() {
     setArchiveInput(nextQuery);
     setArchiveQuery(nextQuery);
     setActiveView("archive");
-    router.replace(nextQuery ? `/?q=${encodeURIComponent(nextQuery)}` : "/", { scroll: false });
+    window.history.replaceState(null, "", nextQuery ? `/?view=archive&q=${encodeURIComponent(nextQuery)}` : "/?view=archive");
   }
 
   function onArchiveSubmit(event: FormEvent<HTMLFormElement>) {
@@ -2103,15 +2046,27 @@ export default function IntelligencePage() {
   }
 
   function openArchiveLookup() {
-    setActiveView("archive");
-    window.setTimeout(() => archiveInputRef.current?.focus(), 0);
+    focusArchiveRef.current = true;
+    if (activeView === "archive") archiveInputRef.current?.focus();
+    else setActiveView("archive");
   }
+
+  // The archive renders after the URL changes; focus its search box once it is there.
+  useEffect(() => {
+    if (activeView !== "archive" || !focusArchiveRef.current) return;
+    focusArchiveRef.current = false;
+    window.setTimeout(() => archiveInputRef.current?.focus(), 0);
+  }, [activeView]);
+
+  useEffect(() => {
+    openArchiveRef.current = openArchiveLookup;
+  });
 
   useEffect(() => {
     function onGlobalShortcut(event: KeyboardEvent) {
       if ((event.metaKey || event.ctrlKey) && event.key.toLocaleLowerCase() === "k") {
         event.preventDefault();
-        openArchiveLookup();
+        openArchiveRef.current();
       }
     }
     window.addEventListener("keydown", onGlobalShortcut);
@@ -2119,14 +2074,9 @@ export default function IntelligencePage() {
   }, []);
 
   return (
-    <div className="procintel-shell">
-      <a href="#workspace-content" className="skip-link">
-        Μετάβαση στο περιεχόμενο
-      </a>
+    <>
       <OnboardingExperience onFinished={() => window.location.reload()} />
-      <Sidebar active={activeView} onChange={setActiveView} healthStatus={healthStatus} onRefreshHealth={() => health.query.refetch()} />
-
-      <main id="workspace-content" className="workspace-content">
+      <div id="workspace-content" className="workspace-content">
         <header className="workspace-topbar">
           <Link className="workspace-account" href="/settings" title="Ρυθμίσεις χώρου εργασίας">
             <span className="account-mark" aria-hidden="true">DI</span>
@@ -2144,7 +2094,7 @@ export default function IntelligencePage() {
           {meQuery.query.isError ? (
             <a className="button button-secondary" href="/login">Σύνδεση</a>
           ) : (
-            <button className="button button-secondary" type="button" onClick={() => logout()}>
+            <button className="button button-secondary topbar-logout" type="button" onClick={() => logout()} aria-label="Αποσύνδεση">
               <LogOut size={15} aria-hidden="true" />
               <span>Αποσύνδεση</span>
             </button>
@@ -2441,7 +2391,7 @@ export default function IntelligencePage() {
             {archiveMode === "review" && <EntityReviewWorkspace />}
           </div>
         )}
-      </main>
-    </div>
+      </div>
+    </>
   );
 }

@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import { AuthGate } from "@/components/auth-gate";
+import { AppFrame } from "@/components/app-frame";
 import { Providers } from "@/lib/providers";
 import "leaflet/dist/leaflet.css";
 import "./globals.css";
@@ -24,7 +25,9 @@ export default function RootLayout({
       <body>
         <Providers>
           <AuthGate>
-            <main className="site-main">{children}</main>
+            <div className="site-main">
+              <AppFrame>{children}</AppFrame>
+            </div>
           </AuthGate>
         </Providers>
       </body>

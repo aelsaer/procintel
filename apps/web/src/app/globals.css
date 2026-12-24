@@ -4323,7 +4323,8 @@ a.compact-row:hover {
   background: var(--surface-soft);
 }
 
-.sidebar-nav button.is-active {
+.sidebar-nav button.is-active,
+.sidebar-nav .sidebar-link.is-active {
   background: var(--blue);
   color: #ffffff;
 }
@@ -5463,7 +5464,8 @@ body {
   color: #17202b;
 }
 
-.sidebar-nav button.is-active {
+.sidebar-nav button.is-active,
+.sidebar-nav .sidebar-link.is-active {
   border-color: #d9e2ee;
   background: #17202b;
   color: #ffffff;
@@ -6011,7 +6013,8 @@ body {
   color: #ffffff;
 }
 
-.sidebar-nav button.is-active {
+.sidebar-nav button.is-active,
+.sidebar-nav .sidebar-link.is-active {
   border-color: #d9eee5;
   background: #e9f4ef;
   color: #114f3d;
@@ -10872,3 +10875,222 @@ a.competition-person:hover {
 .data-details-body { padding: 0.8rem 1rem 1rem; display: grid; gap: 0.8rem; }
 .data-details-body h3 { margin: 0.4rem 0 0; font-size: 0.95rem; }
 .tender-key-points dd small { display: block; margin-top: 0.15rem; }
+
+/* One frame for every signed-in page: sidebar + content (item 5) */
+.app-frame-content {
+  min-width: 0;
+}
+.app-frame-content > .detail-layout,
+.app-frame-content > .dashboard-layout {
+  width: min(1180px, calc(100% - 2.5rem));
+}
+.scope-toggle {
+  display: none;
+}
+@media (max-width: 1040px) {
+  .app-frame-content > .detail-layout,
+  .app-frame-content > .dashboard-layout {
+    width: calc(100% - 2rem);
+  }
+  /* Every menu entry visible: two rows instead of a sideways scroll. */
+  .sidebar-nav {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    overflow-x: visible;
+    gap: 0.3rem;
+  }
+  .sidebar-nav .sidebar-link {
+    min-width: 0;
+    flex-direction: column;
+    gap: 0.15rem;
+    padding: 0.4rem 0.2rem;
+    font-size: 0.75rem;
+    line-height: 1.15;
+    text-align: center;
+    white-space: normal;
+  }
+}
+@media (max-width: 760px) {
+  .workspace-scope-title {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .workspace-scope-title > span {
+    flex: 1;
+  }
+  .scope-toggle {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.5rem;
+    padding: 0.4rem 0.9rem;
+    border: 1px solid #b9c6c0;
+    border-radius: 8px;
+    background: #ffffff;
+    color: #172a23;
+    font-weight: 600;
+  }
+  .workspace-scope-bar[data-open="false"] .workspace-scope-chips,
+  .workspace-scope-bar[data-open="false"] .workspace-scope-controls {
+    display: none;
+  }
+}
+
+/* Markets page: CPV picker */
+.cpv-options {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  max-width: 44rem;
+  border: 1px solid #d2dbd6;
+  border-radius: 8px;
+  background: #ffffff;
+  max-height: 22rem;
+  overflow-y: auto;
+}
+.cpv-options li + li {
+  border-top: 1px solid #e6ebe8;
+}
+.cpv-options button {
+  width: 100%;
+  display: grid;
+  gap: 0.15rem;
+  padding: 0.65rem 0.9rem;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font-size: 0.95rem;
+  cursor: pointer;
+}
+.cpv-options button:hover,
+.cpv-options button:focus-visible {
+  background: #eef4f1;
+}
+.cpv-options small {
+  color: #4a5a53;
+  font-size: 0.8rem;
+}
+.cpv-options-empty {
+  padding: 0.65rem 0.9rem;
+  color: #4a5a53;
+}
+.market-search select {
+  min-height: 2.6rem;
+}
+
+/* Phones: the tender list on the first screen (item 5) */
+@media (max-width: 760px) {
+  .sidebar-brand {
+    min-height: 0;
+    padding: 0 0.25rem 0.35rem;
+  }
+  .sidebar-brand small {
+    display: none;
+  }
+  .sidebar-brand .brand-mark {
+    width: 1.8rem;
+    height: 1.8rem;
+  }
+  .sidebar-nav .sidebar-link {
+    padding: 0.3rem 0.15rem;
+  }
+  .workspace-topbar {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 0.5rem;
+    min-height: 0;
+    padding: 0.5rem 0;
+  }
+  .workspace-account > div,
+  .topbar-status,
+  .topbar-logout span,
+  .global-lookup kbd {
+    display: none;
+  }
+  .topbar-logout {
+    width: auto;
+    min-width: 2.75rem;
+    padding: 0.5rem;
+  }
+  .view-heading .segmented-control {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+  .view-heading .segmented-control button {
+    flex: 0 0 auto;
+  }
+  .view-heading h1 {
+    font-size: 1.35rem;
+  }
+}
+@media (max-width: 760px) {
+  .workspace-topbar .global-lookup {
+    grid-column: auto;
+    grid-row: auto;
+    margin-bottom: 0;
+    min-width: 0;
+  }
+  .workspace-topbar {
+    border-bottom: 0;
+  }
+  .workspace-scope-bar {
+    margin-top: 0.25rem;
+    padding: 0.5rem 0.75rem;
+  }
+}
+
+/* Phones: the menu folds behind one button */
+.sidebar-current,
+.sidebar-menu-toggle {
+  display: none;
+}
+@media (max-width: 760px) {
+  .sidebar-brand {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .sidebar-current {
+    display: block;
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: #cfe3da;
+    font-size: 0.9rem;
+    font-weight: 600;
+  }
+  .sidebar-menu-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    min-height: 2.75rem;
+    padding: 0.4rem 0.8rem;
+    border: 1px solid #3d574d;
+    border-radius: 8px;
+    background: transparent;
+    color: #f5faf7;
+    font-weight: 600;
+  }
+  .sidebar-nav[data-open="false"] {
+    display: none;
+  }
+  .app-sidebar {
+    padding-bottom: 0.45rem;
+  }
+}
+@media (max-width: 760px) {
+  .view-heading > div > .eyebrow {
+    display: none;
+  }
+  .opportunity-search {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.4rem;
+    padding: 0.35rem;
+  }
+  .opportunity-search .button {
+    width: auto;
+    min-height: 2.75rem;
+  }
+}

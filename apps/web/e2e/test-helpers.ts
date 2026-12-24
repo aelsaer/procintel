@@ -19,6 +19,9 @@ export async function expectNoHorizontalOverflow(page: Page): Promise<void> {
 }
 
 export async function openSidebarView(page: Page, name: string): Promise<void> {
-  await page.getByRole("navigation").getByRole("button", { name }).click();
+  // On a phone the menu is folded behind the "Μενού" button.
+  const menu = page.getByRole("button", { name: "Μενού" });
+  if (await menu.isVisible()) await menu.click();
+  await page.getByRole("navigation", { name: "Κύρια πλοήγηση" }).getByRole("link", { name, exact: true }).click();
 }
 

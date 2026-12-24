@@ -11,8 +11,8 @@ test("the tender list is the first screen; the company profile keeps the radar s
   await page.goto("/?view=home");
 
   await expect(page.getByRole("heading", { name: "Δραστηριότητα και μόνιμη στόχευση" })).toBeVisible();
-  await expect(page.getByRole("navigation").getByRole("button")).toHaveCount(7);
-  await expect(page.getByText("Radar ενεργό")).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Κύρια πλοήγηση" }).getByRole("link")).toHaveCount(8);
+  await expect(page.getByText("Αναζήτηση ενεργή")).toBeVisible();
   await expect(page.getByLabel("Προτεινόμενες κατηγορίες CPV").getByRole("button").first()).toBeVisible();
   await expectNoHorizontalOverflow(page);
 
