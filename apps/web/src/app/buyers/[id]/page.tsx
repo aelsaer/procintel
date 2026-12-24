@@ -7,6 +7,7 @@ import { BarChart3, Building2, CalendarClock, Clock3, ExternalLink, FileText, La
 import {
   BackLink,
   Badge,
+  DataDetails,
   EmptyState,
   ErrorState,
   KeyValue,
@@ -29,7 +30,7 @@ import { codeLabel } from "@/lib/labels";
 type BuyerIntelligence = {
   identity: { contract_count: number; total_value: number | string; afm: string | null };
   top_suppliers: Array<{ id: string; canonical_name: string; value: number | string | null; contracts: number }>;
-  cpv_mix: Array<{ cpv_prefix: string; tenders: number; value: number | string | null }>;
+  cpv_mix: Array<{ cpv_prefix: string; label?: string | null; tenders: number; value: number | string | null }>;
   concentration: { top_supplier_share: number | string | null } | null;
   renewals: Array<{ contract_act_id: string; process_id: string; end_date: string | null; days_to_end: number | null; renewal_watch_active: boolean }>;
   spend_trends: Array<{ year: number; contract_count: number; total_spend: number | string; average_contract_value: number | string | null }>;
@@ -70,6 +71,8 @@ export default function BuyerPage({ params }: { params: Promise<{ id: string }> 
   const buyer = buyerQuery.result;
   if (!buyer) return <EmptyState title="Δεν βρέθηκε φορέας" />;
   const intelligence = intelligenceQuery.query.isSuccess ? intelligenceQuery.result.data : null;
+  // Sections fed by the buyer analysis say so while it loads, instead of standing empty.
+  const analysisLoading = intelligenceQuery.query.isLoading ? <LoadingState label="Υπολογισμός" /> : null;
   const mapLocations: GeocodedLocationAnalyticsResponse[] = (intelligence?.map ?? [])
     .filter((row) => row.latitude !== null && row.longitude !== null)
     .map((row) => ({
@@ -120,9 +123,8 @@ export default function BuyerPage({ params }: { params: Promise<{ id: string }> 
         <MetricCard label="Μερίδιο μεγαλύτερου αναδόχου" value={intelligence?.concentration?.top_supplier_share !== null && intelligence?.concentration?.top_supplier_share !== undefined ? `${Math.round(Number(intelligence.concentration.top_supplier_share) * 100)}%` : "—"} icon={BarChart3} />
       </div>
 
-      <BuyerStakeholders buyerId={id} />
-
-      <Section title="Πληρωμές και ολοκλήρωση συμβάσεων" eyebrow="Από τις εγγραφές ΚΗΜΔΗΣ" className="buyer-payment-record">
+      {/* First the owner's question: does this buyer pay, who wins here, what does it buy. */}
+      <Section title="Αξίζει ο φορέας;" eyebrow="Πληρωμές και ολοκλήρωση συμβάσεων, από το ΚΗΜΔΗΣ" className="buyer-payment-record">
         {paymentQuery.query.isLoading ? <LoadingState label="Μέτρηση πληρωμών" /> : null}
         {paymentQuery.query.isError ? <ErrorState title="Δεν είναι διαθέσιμο" error={paymentQuery.query.error} /> : null}
         {paymentQuery.query.isSuccess && paymentQuery.result.data.notes.length > 0 ? (
@@ -136,19 +138,32 @@ export default function BuyerPage({ params }: { params: Promise<{ id: string }> 
       </Section>
 
       <div className="two-column intelligence-sections">
-        <Section title="Κατανομή ανά CPV" eyebrow="Τι αγοράζει">
-          {intelligenceQuery.query.isLoading ? <LoadingState label="Υπολογισμός κατανομής" /> : null}
-          <div className="compact-list">{intelligence?.cpv_mix.map((row) => <div className="compact-row" key={row.cpv_prefix}><BarChart3 size={16} /><span>CPV {row.cpv_prefix}<small>{row.tenders} διαγωνισμοί</small></span><strong>{formatAmount(row.value === null ? null : Number(row.value))}</strong></div>)}</div>
-          {intelligence && !intelligence.cpv_mix.length ? <EmptyState title="Δεν υπάρχει ιστορικό ανά CPV" /> : null}
+        <Section title="Ποιος κερδίζει" eyebrow="Οι ανάδοχοι με τη μεγαλύτερη αξία">
+          {suppliersQuery.query.isLoading && <LoadingState label="Φόρτωση αναδόχων" />}
+          {suppliersQuery.query.isError && <ErrorState error={suppliersQuery.query.error} />}
+          {suppliersQuery.result && suppliersQuery.result.suppliers.length > 0 && (
+            <PagedList items={suppliersQuery.result.suppliers} label="Σελίδες αναδόχων">
+              {(supplier) => (
+                <Link key={supplier.id} href={`/companies/${supplier.id}`} className="compact-row">
+                  <Building2 size={16} aria-hidden="true" />
+                  <span>{supplier.name}<small>{supplier.contract_count} διαγωνισμοί</small></span>
+                  <strong>{formatAmount(supplier.value)}</strong>
+                </Link>
+              )}
+            </PagedList>
+          )}
+          {suppliersQuery.result?.suppliers.length === 0 && <EmptyState title="Δεν βρέθηκαν ανάδοχοι" />}
         </Section>
-        <Section title="Λήξεις συμβάσεων" eyebrow="Ημερολόγιο φορέα">
-          <PagedList items={intelligence?.renewals ?? []} label="Σελίδες λήξεων">{(renewal) => <Link className="compact-row" href={`/processes/${renewal.process_id}`} key={renewal.contract_act_id}><CalendarClock size={16} /><span>{renewal.end_date ? new Intl.DateTimeFormat("el-GR", { dateStyle: "medium" }).format(new Date(renewal.end_date)) : "Χωρίς λήξη"}<small>{renewal.days_to_end ?? "—"} ημέρες έως λήξη</small></span></Link>}</PagedList>
-          {intelligence && !intelligence.renewals.length ? <EmptyState title="Δεν υπάρχουν επερχόμενες λήξεις" /> : null}
+        <Section title="Τι αγοράζει" eyebrow="Κατανομή ανά CPV">
+          {intelligenceQuery.query.isLoading ? <LoadingState label="Υπολογισμός κατανομής" /> : null}
+          <div className="compact-list">{intelligence?.cpv_mix.map((row) => <div className="compact-row" key={row.cpv_prefix}><BarChart3 size={16} /><span>{row.label ?? `CPV ${row.cpv_prefix}`}<small>CPV {row.cpv_prefix} · {row.tenders} διαγωνισμοί</small></span><strong>{formatAmount(row.value === null ? null : Number(row.value))}</strong></div>)}</div>
+          {intelligence && !intelligence.cpv_mix.length ? <EmptyState title="Δεν υπάρχει ιστορικό ανά CPV" /> : null}
         </Section>
       </div>
 
       <div className="two-column intelligence-sections">
         <Section title="Δαπάνες ανά έτος" eyebrow="Συμβάσεις ανά έτος">
+          {analysisLoading}
           <div className="compact-list">{intelligence?.spend_trends.map((row) => <div className="compact-row" key={row.year}><BarChart3 size={16} /><span>{row.year}<small>{row.contract_count} διαγωνισμοί · μ.ο. {formatAmount(Number(row.average_contract_value ?? 0))}</small></span><strong>{formatAmount(Number(row.total_spend))}</strong></div>)}</div>
           {intelligence && !intelligence.spend_trends.length ? <EmptyState title="Δεν υπάρχει ιστορικό δαπανών" /> : null}
         </Section>
@@ -165,47 +180,55 @@ export default function BuyerPage({ params }: { params: Promise<{ id: string }> 
       </div>
 
       <div className="two-column intelligence-sections">
-        <Section title="Χρηματοδοτούμενα έργα" eyebrow="Από το ΑΝΑΠΤΥΞΗ">
-          <div className="compact-list">{intelligence?.funding_projects.map((project) => <div className="compact-row" key={project.id}><Landmark size={16} /><span>{project.title}<small>{project.mis_ops_code ?? project.program_title ?? "Χωρίς κωδικό ΟΠΣ"} · {project.linked_acts} συνδέσεις</small></span><strong>{formatAmount(project.budget === null ? null : Number(project.budget))}</strong></div>)}</div>
-          {intelligence && !intelligence.funding_projects.length ? <EmptyState title="Δεν υπάρχουν συνδεδεμένα έργα" /> : null}
+        <Section title="Λήξεις συμβάσεων" eyebrow="Ημερολόγιο φορέα">
+          {analysisLoading}
+          <PagedList items={intelligence?.renewals ?? []} label="Σελίδες λήξεων">{(renewal) => <Link className="compact-row" href={`/processes/${renewal.process_id}`} key={renewal.contract_act_id}><CalendarClock size={16} /><span>{renewal.end_date ? new Intl.DateTimeFormat("el-GR", { dateStyle: "medium" }).format(new Date(renewal.end_date)) : "Χωρίς λήξη"}<small>{renewal.days_to_end ?? "—"} ημέρες έως λήξη</small></span></Link>}</PagedList>
+          {intelligence && !intelligence.renewals.length ? <EmptyState title="Δεν υπάρχουν επερχόμενες λήξεις" /> : null}
         </Section>
         <Section title="Πρόσφατες δημοσιεύσεις" eyebrow="Επίσημες εγγραφές">
+          {analysisLoading}
           <PagedList items={intelligence?.recent_notices ?? []} label="Σελίδες δημοσιεύσεων">{(notice) => <div className="compact-row" key={notice.id}><FileText size={16} /><span>{notice.title ?? notice.official_identifier ?? notice.id}<small>{codeLabel(notice.act_type)} · {notice.event_date ? formatDate(notice.event_date) : "χωρίς ημερομηνία"}</small></span>{notice.official_url || notice.document_url ? <a href={notice.official_url ?? notice.document_url ?? "#"} target="_blank" rel="noreferrer" className="icon-button" title="Επίσημη εγγραφή"><ExternalLink size={15} /></a> : null}</div>}</PagedList>
           {intelligence && !intelligence.recent_notices.length ? <EmptyState title="Δεν υπάρχουν πρόσφατες δημοσιεύσεις" /> : null}
         </Section>
       </div>
 
       <Section title="Χάρτης δραστηριότητας φορέα" eyebrow="Πού γίνονται οι συμβάσεις">
-        {mapLocations.length ? <div className="buyer-map"><GreeceNutsMap focusCode={mapFocus} locations={mapLocations} regions={mapRegions} onFocus={setMapFocus} /></div> : <EmptyState title="Δεν υπάρχουν ακριβή γεωγραφικά σημεία" />}
+        {analysisLoading}
+        {mapLocations.length ? <div className="buyer-map"><GreeceNutsMap focusCode={mapFocus} locations={mapLocations} regions={mapRegions} onFocus={setMapFocus} /></div> : intelligence ? <EmptyState title="Δεν υπάρχουν ακριβή γεωγραφικά σημεία" /> : null}
         <div className="badge-row">{(intelligence?.map ?? []).slice(0, 12).map((row, index) => <Badge key={`${row.place}-${index}`} tone="blue"><MapPinned size={12} /> {row.place ?? nutsName(row.nuts_code) ?? row.nuts_code ?? "Τοποθεσία"} · {row.act_count}</Badge>)}</div>
       </Section>
 
-      <div className="two-column">
+      <div className="two-column intelligence-sections">
         <Section title="Στοιχεία">
           <KeyValueList>
             <KeyValue label="Όνομα" value={buyer.name} />
             <KeyValue label="ΑΦΜ" value={buyer.vat} />
-            <KeyValue label="ID" value={buyer.id} />
           </KeyValueList>
         </Section>
-
-        <Section title="Ανάδοχοι">
-          {suppliersQuery.query.isLoading && <LoadingState label="Φόρτωση αναδόχων" />}
-          {suppliersQuery.query.isError && <ErrorState error={suppliersQuery.query.error} />}
-          {suppliersQuery.result && suppliersQuery.result.suppliers.length > 0 && (
-            <PagedList items={suppliersQuery.result.suppliers} label="Σελίδες αναδόχων">
-              {(supplier) => (
-                <Link key={supplier.id} href={`/companies/${supplier.id}`} className="compact-row">
-                  <Building2 size={16} aria-hidden="true" />
-                  <span>{supplier.name}<small>{supplier.contract_count} διαγωνισμοί</small></span>
-                  <strong>{formatAmount(supplier.value)}</strong>
-                </Link>
-              )}
-            </PagedList>
-          )}
-          {suppliersQuery.result?.suppliers.length === 0 && <EmptyState title="Δεν βρέθηκαν ανάδοχοι" />}
+        <Section title="Χρηματοδοτούμενα έργα" eyebrow="Από το ΑΝΑΠΤΥΞΗ">
+          {analysisLoading}
+          <div className="compact-list">{intelligence?.funding_projects.map((project) => <div className="compact-row" key={project.id}><Landmark size={16} /><span>{project.title}<small>{project.mis_ops_code ?? project.program_title ?? "Χωρίς κωδικό ΟΠΣ"} · {project.linked_acts} συνδέσεις</small></span><strong>{formatAmount(project.budget === null ? null : Number(project.budget))}</strong></div>)}</div>
+          {intelligence && !intelligence.funding_projects.length ? <EmptyState title="Δεν υπάρχουν συνδεδεμένα έργα" /> : null}
         </Section>
       </div>
+
+      <DataDetails>
+        <KeyValueList><KeyValue label="Κωδικός εγγραφής" value={buyer.id} /></KeyValueList>
+      </DataDetails>
+
+      <BuyerStaffDetails buyerId={id} />
     </div>
+  );
+}
+
+/** The buyer's staff named in official records: last, closed, and loaded only when opened. They
+ * are context for a bid, not the answer to whether the buyer is worth it. */
+function BuyerStaffDetails({ buyerId }: { buyerId: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details className="buyer-staff-details" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>Στελέχη του φορέα, από επίσημα δημόσια αρχεία</summary>
+      {open ? <BuyerStakeholders buyerId={buyerId} /> : null}
+    </details>
   );
 }

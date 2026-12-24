@@ -116,13 +116,17 @@ async def cpv_mix(conn: AsyncConnection, scope: Scope, *, limit: int = 10) -> li
             FROM awards w JOIN act_cpv_codes code ON code.act_id = w.id
             WHERE code.is_primary
         )
-        SELECT g.cpv_prefix, COUNT(*) AS tenders, SUM(t.amount) AS value
+        SELECT g.cpv_prefix, COUNT(*) AS tenders, SUM(t.amount) AS value,
+               -- The group's Greek name, from its 8-digit code (7220 → 72200000).
+               (SELECT name.description_el FROM cpv_codes name
+                 WHERE name.code = RPAD(g.cpv_prefix, 8, '0') LIMIT 1) AS label
         FROM groups g JOIN tenders t ON t.award_key = g.award_key
         GROUP BY g.cpv_prefix
         ORDER BY value DESC NULLS LAST, tenders DESC, g.cpv_prefix
         LIMIT :limit
     """), {**params, "limit": limit})).mappings().all()
-    return [{"cpv_prefix": row["cpv_prefix"], "tenders": int(row["tenders"]), "value": row["value"]} for row in rows]
+    return [{"cpv_prefix": row["cpv_prefix"], "label": row["label"], "tenders": int(row["tenders"]), "value": row["value"]}
+            for row in rows]
 
 
 async def company_record(conn: AsyncConnection, company_id: str, scope: Scope | None = None, *,

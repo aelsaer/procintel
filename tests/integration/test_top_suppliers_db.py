@@ -415,6 +415,7 @@ async def test_top_suppliers_by_topic_count_value_and_privacy(monkeypatch):
         assert [(row["year"], row["contract_count"], float(row["total_spend"])) for row in intel["spend_trends"]] == [
             (2022, 1, 30_000), (2023, 1, 0), (2024, 1, 1_000), (2025, 1, 60_000), (2026, 5, 157_500)]
         assert sum(row["tenders"] for row in intel["cpv_mix"]) == 9
+        assert all("label" in row for row in intel["cpv_mix"])  # the group's Greek name, when the CPV list has it
         assert sum(float(row["value"] or 0) for row in intel["cpv_mix"]) == 248_500
         assert intel["top_suppliers"][0]["id"] == str(beta) and float(intel["top_suppliers"][0]["value"]) == 162_000
         assert (pages["company"]["contract_count"], float(pages["company"]["total_public_sector_value"])) == (

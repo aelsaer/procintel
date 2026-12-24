@@ -177,6 +177,19 @@ it is checked. The review script (read-only, Playwright + axe) is
      `test_buyer_staff_page_db.py`; `core-flows.spec.ts` now expects the
      open list without a period.
 
+8. **The buyer page answers "is this buyer worth it?" first.**
+   - Order: Αξίζει ο φορέας; (payment record) → Ποιος κερδίζει (largest
+     suppliers) beside Τι αγοράζει (CPV groups, now with their Greek names
+     from `cpv_codes`) → spend per year and process times → contract ends
+     and recent notices → map → registry facts and funded projects.
+   - The named staff ("Στελέχη του φορέα", Διαύγεια officials with follow
+     bells) sit in a closed section at the bottom and load only when it is
+     opened. Nothing was removed.
+   - The record id moved into "Λεπτομέρειες δεδομένων".
+   - Sections fed by the buyer analysis show "Υπολογισμός" while it loads;
+     before, they stood empty and the map said there were no points.
+   - Test: `test_top_suppliers_db.py` (CPV group names).
+
 ## 23 December (evening) — pages count like the chat; price check and company comparison
 
 What changed (committed and pushed as d6dd9e1 and a0b07a9):
