@@ -30,13 +30,13 @@ export function LotPrices({ processId }: { processId: string }) {
     {query.query.isError ? <ErrorState error={query.query.error} /> : null}
     {data?.lots.map((lot) => <article key={lot.id}>
       <strong>{lot.source_lot_id} · {lot.title}</strong>
-      <p>CPV: {lot.cpv_codes.join(", ") || "—"} · Εκτίμηση: {lot.currency ? formatAmount(lot.estimated_value, lot.currency) : "—"} · Ανάθεση: {lot.currency ? formatAmount(lot.awarded_value, lot.currency) : "—"}</p>
+      <p>CPV: {lot.cpv_codes.join(", ") || "—"} · Εκτίμηση: {lot.currency ? formatAmount(lot.estimated_value, lot.currency) : "—"}{lot.estimated_value!=null && " (άγνωστη βάση ΦΠΑ)"} · Ανάθεση: {lot.currency ? formatAmount(lot.awarded_value, lot.currency) : "—"}</p>
       <p>Ανάδοχοι: {lot.suppliers.map((supplier) => supplier.name || supplier.vatNumber || "—").join(", ") || "Δεν αναφέρονται ανά τμήμα"}</p>
     </article>)}
     {data?.items.length ? <ScrollTable label="Τιμές ανά είδος"><table className="data-table">
       <thead><tr><th>Είδος / CPV</th><th>Ποσότητα</th><th>Καθαρή τιμή μονάδας</th><th>Σύγκριση</th></tr></thead>
       <tbody>{data.items.map((item) => <tr key={item.id}>
-        <td>{item.description}<small>{item.cpv_code}</small></td><td>{item.quantity ?? "—"} {item.unit}</td>
+        <td>{item.description}<small className="lot-cpv">{item.cpv_code && "CPV " + item.cpv_code}</small></td><td>{item.quantity == null ? "—" : Number(item.quantity).toLocaleString("el-GR", {maximumFractionDigits: 12})} {item.unit}</td>
         <td>{item.unit_price !== null && item.currency ? unitPrice(item.unit_price, item.currency) : "Μη διαθέσιμη"}</td>
         <td><button className="button button-secondary" disabled={item.unit_price === null || !item.cpv_code} onClick={() => setLineId(item.id)}>Συγκρίσιμες συμβάσεις</button></td>
       </tr>)}</tbody></table></ScrollTable> : null}

@@ -122,7 +122,7 @@ test("bid workspace persists decision, tasks, and requirements", async ({ page, 
     await expect(page.getByLabel("Απαιτήσεις", { exact: true }).getByText(requirementTitle)).toBeVisible();
     await page.getByLabel(`Κατάσταση ${requirementTitle}`).selectOption("MET");
 
-    await page.getByRole("button", { name: "BID", exact: true }).click();
+    await page.getByRole("button", { name: "Συμμετοχή", exact: true }).click();
     await expect.poll(async () => (await apiGet<BidWorkspace>(request, `/v1/bids/${PROCESS_ID}`)).decision).toBe("BID");
   } finally {
     if (taskId) await apiDelete(request, `/v1/bids/${PROCESS_ID}/tasks/${taskId}`);

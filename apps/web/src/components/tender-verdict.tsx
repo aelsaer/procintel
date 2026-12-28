@@ -7,6 +7,8 @@ import { Badge } from "@/components/procurement-ui";
 import type { TenderVerdict, VerdictCertainty, VerdictTone, VerdictValue } from "@/lib/api";
 
 const VERDICT: Record<VerdictValue, { label: string; tone: "green" | "amber" | "red" }> = {
+  WATCH: { label: "Παρακολούθηση", tone: "amber" },
+  CHECK_INVITATION: { label: "Έλεγχος πρόσκλησης", tone: "amber" },
   GO: { label: "Ναι, προχωρήστε", tone: "green" },
   GO_WITH_PARTNER: { label: "Ναι, με συνεργάτη", tone: "green" },
   CONSIDER: { label: "Θέλει σκέψη", tone: "amber" },

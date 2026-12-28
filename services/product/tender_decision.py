@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Iterable
@@ -30,6 +31,8 @@ from services.intelligence.requirement_reader import checklist_items
 
 from .bid_cost import CostEstimate, MarginEstimate, estimate_cost, margin_from_accounts
 from .what_changed import tender_changes
+from .qualification import qualify
+from .notices import scope_info, notice_order, access_checks
 from .verdict import STANDARD_VAT, TenderFacts, Verdict, decide, profile_fit
 
 DIRECT_AWARD = "Απευθείας ανάθεση"
@@ -284,7 +287,7 @@ async def load_tender(conn: AsyncConnection, *, process_id: uuid.UUID, tenant_id
     return (
         await conn.execute(
             sa.text(
-                """
+                f"""
                 WITH representative AS (
                     SELECT
                         act.id,
@@ -293,21 +296,8 @@ async def load_tender(conn: AsyncConnection, *, process_id: uuid.UUID, tenant_id
                         act.submission_deadline AS deadline
                     FROM procurement_acts act
                     WHERE act.process_id = CAST(:process_id AS UUID)
-                      AND act.is_current = TRUE
-                    ORDER BY
-                        (act.act_type = 'NOTICE') DESC,
-                        COALESCE(
-                            act.publication_date,
-                            act.submission_date,
-                            act.decision_date
-                        ) DESC NULLS LAST,
-                        -- A correction published the same day has the later ΑΔΑΜ.
-                        (
-                            SELECT MAX(identifier.value_normalized)
-                            FROM act_identifiers identifier
-                            WHERE identifier.act_id = act.id AND identifier.scheme = 'ADAM'
-                        ) DESC NULLS LAST,
-                        act.id
+                      AND {eligible_act_sql("act")}
+                    ORDER BY {notice_order("act")}
                     LIMIT 1
                 ),
                 profile AS (
@@ -328,7 +318,7 @@ async def load_tender(conn: AsyncConnection, *, process_id: uuid.UUID, tenant_id
                     ) AS budget,
                     -- Before VAT, as the tender page shows it.
                     representative.amount_net AS budget_net,
-                    representative.deadline,
+                    representative.deadline, representative.id AS notice_id,
                     COALESCE(score.total_score, 50) AS opportunity_score,
                     COALESCE(score.data_confidence_score, 35) AS data_confidence,
                     COALESCE(score.cpv_company_fit_score, 0) AS cpv_fit,
@@ -352,7 +342,7 @@ async def load_tender(conn: AsyncConnection, *, process_id: uuid.UUID, tenant_id
     ).mappings().first()
 
 
-async def load_requirements(
+async def _base_requirements(
     conn: AsyncConnection, *, process_id: uuid.UUID, tenant_id: uuid.UUID,
 ) -> list[dict[str, Any]]:
     """The workspace's checklist; else the terms the AI model read in the
@@ -362,7 +352,7 @@ async def load_requirements(
             sa.text(
                 """
                 SELECT
-                    requirement.id,
+                    requirement.id, requirement.updated_at,
                     requirement.requirement_type,
                     requirement.title,
                     requirement.description,
@@ -387,21 +377,33 @@ async def load_requirements(
             {"tenant_id": str(tenant_id), "process_id": str(process_id)},
         )
     ).mappings().all()
+    reading = (
+        await conn.execute(
+            sa.text(
+                """
+                SELECT result FROM tender_requirement_readings
+                WHERE tenant_id = CAST(:tenant_id AS UUID) AND process_id = CAST(:process_id AS UUID)
+                  AND status = 'READ' AND result IS NOT NULL
+                """
+            ),
+            {"tenant_id": str(tenant_id), "process_id": str(process_id)},
+        )
+    ).scalar()
+    if reading:
+        # A partial manual checklist must not hide terms from the reading.
+        rows = [dict(r) for r in requirement_rows]
+        indexed = {(r["title"],str(r["evidence_document_id"]),r["evidence_page"]): r for r in rows}
+        for item in checklist_items(reading):
+            manual = indexed.get((item["title"],str(item["evidence_document_id"]),item["evidence_page"]))
+            if manual is None:
+                rows.append(item)
+            else:
+                manual["mandatory"] = True
+                manual["kind"]=item.get("kind")
+                manual["reserved_to"] = item.get("reserved_to")
+        if rows:
+            return rows
     if not requirement_rows:
-        reading = (
-            await conn.execute(
-                sa.text(
-                    """
-                    SELECT result FROM tender_requirement_readings
-                    WHERE tenant_id = CAST(:tenant_id AS UUID) AND process_id = CAST(:process_id AS UUID)
-                      AND status = 'READ' AND result IS NOT NULL
-                    """
-                ),
-                {"tenant_id": str(tenant_id), "process_id": str(process_id)},
-            )
-        ).scalar()
-        if reading:
-            return checklist_items(reading)
         requirement_rows = (
             await conn.execute(
                 sa.text(
@@ -435,20 +437,140 @@ async def load_requirements(
     return [dict(row) for row in requirement_rows]
 
 
-async def decide_tender(
-    conn: AsyncConnection, *, tender: Any, requirements: list[dict[str, Any]], process_id: uuid.UUID,
+async def load_requirements(
+    conn: AsyncConnection,
+    *,
+    process_id: uuid.UUID,
     tenant_id: uuid.UUID,
+    lot: str = "ALL",
+) -> list[dict[str, Any]]:
+    terms = await _base_requirements(conn, process_id=process_id, tenant_id=tenant_id)
+    if terms:
+        info = await scope_info(conn, dict(process=process_id, lot=lot))
+        for t in terms:
+            t["notice_version"] = info["version"]
+    return await qualify(conn, terms, tenant_id, process_id, lot)
+
+
+async def decide_tender(
+    conn: AsyncConnection,
+    *,
+    tender: Any,
+    requirements: list[dict[str, Any]],
+    process_id: uuid.UUID,
+    tenant_id: uuid.UUID,
+    plan: dict[str, Any] | None = None,
+    lot: str = "ALL",
 ) -> tuple[Verdict, BidSignals | None]:
     facts = await load_tender_facts(
-        conn, process_id=process_id, tenant_id=tenant_id, title=tender["title"], budget=tender["budget"],
-        deadline=tender["deadline"], requirements=requirements,
+        conn,
+        process_id=process_id,
+        tenant_id=tenant_id,
+        title=tender["title"],
+        budget=tender["budget"],
+        deadline=tender["deadline"],
+        requirements=requirements,
     )
+    from services.analytics.bid_scenarios import concerns
+    from .bid_journal import latest
+
+    commercial = []
+    if facts.announced or lot != "ALL":
+        key = dict(process=process_id, lot=lot, tenant=tenant_id)
+        info = await scope_info(conn, key)
+        key["afm"] = (
+            await conn.execute(
+                sa.text(
+                    "SELECT company_afm FROM business_profiles WHERE tenant_id=:tenant"
+                ),
+                key,
+            )
+        ).scalar()
+        access = await access_checks(conn, key, info["version"]) if key["afm"] else {}
+        journal = (
+            (
+                await conn.execute(
+                    sa.text("""
+            SELECT seq,kind,payload FROM bid_journal WHERE tenant_id=:tenant AND company_afm=:afm
+            AND process_id=:process AND lot=:lot ORDER BY seq
+        """),
+                    key,
+                )
+            )
+            .mappings()
+            .all()
+            if key["afm"]
+            else []
+        )
+        plan = plan or latest(journal, "SCENARIO")
+        if plan or info["notice"] or any(t.get("partner_id") for t in requirements):
+            commercial = concerns(
+                plan,
+                journal,
+                requirements,
+                plan.get("forecast") if plan else None,
+                info["version"],
+                access,
+            )
+        if latest(journal, "SUBMISSION"):
+            commercial.append("Η υποβολή έχει ήδη καταγραφεί.")
+        if info["files"]:
+            assigned = {
+                r["payload"]["target"]: r["payload"]["status"]
+                for r in journal
+                if r["kind"] == "BINDING" and r["payload"]["version"] == info["version"]
+            }
+            if any(
+                assigned.get(str(f["id"])) not in ("INCLUDE", "EXCLUDE")
+                for f in info["files"]
+            ):
+                commercial.append("Ελέγξτε τα συνημμένα της διακήρυξης.")
+        facts = replace(
+            facts,
+            access=access,
+            scope_issues=tuple(info["issues"]),
+            awarded=info["closed"] if lot != "ALL" or info["lots"] else facts.awarded,
+            awarded_to=None if lot != "ALL" else facts.awarded_to,
+            awarded_on=None if lot != "ALL" else facts.awarded_on,
+            procedure=info["procedure"] or facts.procedure,
+            cancelled=info["cancelled"] or facts.cancelled,
+            call_off=facts.call_off
+            or info["agreement"] == "CALL_OFF"
+            or is_framework_call_off(tender["title"] or ""),
+        )
+    if plan:
+        # The company's actual price scenario replaces estimated margin and
+        # discount. Never discount the proposed price a second time.
+        facts = replace(
+            facts,
+            budget=Decimal(plan["budget_net"]),
+            budget_net=Decimal(plan["budget_net"]),
+            cost_estimate=None,
+            margin_estimate=None,
+            bid_cost=None,
+            margin_pct=None,
+        )
     # A request that will most likely become a direct award is compared with
     # direct awards, not with tenders.
     signals = await compute_bid_signals(
-        conn, process_id, procedure_hint=DIRECT_AWARD if facts.direct_award else None,
+        conn,
+        process_id,
+        procedure_hint=DIRECT_AWARD if facts.direct_award else None,
     )
-    return decide(facts, signals), signals
+    advice = decide(facts, signals)
+    if advice.verdict == "GO_WITH_PARTNER" and (
+        advice.decided_by == "PARTNER_FOR_GAP" or not (plan and plan.get("partner_id"))
+    ):
+        commercial.append(advice.headline)
+    if commercial and advice.verdict in ("GO", "GO_WITH_PARTNER"):
+        advice = replace(
+            advice,
+            verdict="CONSIDER",
+            headline=" ".join(commercial),
+            decided_by="COMMERCIAL_REVIEW",
+            certainty="LOW",
+        )
+    return advice, signals
 
 
 # More open matches than anyone reads in a day; the best-scored ones come first.

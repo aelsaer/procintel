@@ -35,7 +35,7 @@ class VerdictAnswer(BaseModel):
 
 
 class VerdictResponse(BaseModel):
-    """GO, GO_WITH_PARTNER, CONSIDER or SKIP, with the sentence that explains it."""
+    """Bid decision or lead action with the sentence that explains it."""
 
     process_id: str
     verdict: str
@@ -51,6 +51,7 @@ class BidReportResponse(BaseModel):
     public_id: str
     title: str
     generated_at: datetime
+    lot: str="ALL"
     verdict: VerdictResponse
     # The older three-way value (BID, CONDITIONAL, NO_BID), derived from the verdict.
     recommendation: str
@@ -90,10 +91,10 @@ async def _build_report(
     conn: AsyncConnection,
     *,
     process_id: uuid.UUID,
-    tenant_id: uuid.UUID,
+    tenant_id: uuid.UUID, lot: str='ALL',
 ) -> BidReportResponse:
     core = await _load_core(conn, process_id=process_id, tenant_id=tenant_id)
-    requirements = await load_requirements(conn, process_id=process_id, tenant_id=tenant_id)
+    requirements = await load_requirements(conn, process_id=process_id, tenant_id=tenant_id,lot=lot)
     missing_requirements = [
         requirement
         for requirement in requirements
@@ -219,7 +220,7 @@ async def _build_report(
 
     deadline = core["deadline"]
     verdict, signals = await decide_tender(
-        conn, tender=core, requirements=requirements, process_id=process_id, tenant_id=tenant_id,
+        conn, tender=core, requirements=requirements, process_id=process_id, tenant_id=tenant_id,lot=lot,
     )
     fit = {
         "cpv": float(core["cpv_fit"]),
@@ -300,9 +301,9 @@ async def _build_report(
     return BidReportResponse(
         process_id=str(process_id),
         public_id=core["public_id"],
-        title=core["title"] or core["public_id"],
+        title=(core["title"] or core["public_id"])+(f" · Τμήμα {lot}" if lot!="ALL" else ""),
         generated_at=datetime.now(timezone.utc),
-        verdict=_verdict_response(process_id, verdict),
+        lot=lot,verdict=_verdict_response(process_id, verdict),
         recommendation=verdict.recommendation,
         recommendation_reasons=[verdict.headline],
         opportunity_score=float(core["opportunity_score"]),
@@ -330,7 +331,7 @@ async def _build_report(
 async def get_bid_report(
     process_id: uuid.UUID,
     conn: AsyncConnection = Depends(get_tenant_scoped_conn),
-    user: AuthenticatedUser = Depends(get_current_user),
+    user: AuthenticatedUser = Depends(get_current_user), lot: str='ALL',
 ) -> BidReportResponse:
     try:
         await consume_entitlement(
@@ -351,7 +352,7 @@ async def get_bid_report(
     return await _build_report(
         conn,
         process_id=process_id,
-        tenant_id=tenant_uuid(user),
+        tenant_id=tenant_uuid(user),lot=lot,
     )
 
 
@@ -359,14 +360,14 @@ async def get_bid_report(
 async def get_verdict(
     process_id: uuid.UUID,
     conn: AsyncConnection = Depends(get_tenant_scoped_conn),
-    user: AuthenticatedUser = Depends(get_current_user),
+    user: AuthenticatedUser = Depends(get_current_user), lot: str='ALL',
 ) -> VerdictResponse:
     """The bid-or-skip answer alone, for the tender page. Not a metered report."""
     tenant_id = tenant_uuid(user)
     core = await _load_core(conn, process_id=process_id, tenant_id=tenant_id)
-    requirements = await load_requirements(conn, process_id=process_id, tenant_id=tenant_id)
+    requirements = await load_requirements(conn, process_id=process_id, tenant_id=tenant_id,lot=lot)
     verdict, _ = await decide_tender(
-        conn, tender=core, requirements=requirements, process_id=process_id, tenant_id=tenant_id,
+        conn, tender=core, requirements=requirements, process_id=process_id, tenant_id=tenant_id,lot=lot,
     )
     return _verdict_response(process_id, verdict)
 
@@ -375,12 +376,12 @@ async def get_verdict(
 async def download_bid_report(
     process_id: uuid.UUID,
     conn: AsyncConnection = Depends(get_tenant_scoped_conn),
-    user: AuthenticatedUser = Depends(get_current_user),
+    user: AuthenticatedUser = Depends(get_current_user), lot: str='ALL',
 ) -> Response:
     report = await _build_report(
         conn,
         process_id=process_id,
-        tenant_id=tenant_uuid(user),
+        tenant_id=tenant_uuid(user),lot=lot,
     )
     pdf = render_bid_report_pdf(report.model_dump(mode="json"))
     safe_public_id = re.sub(r"[^A-Za-z0-9_-]+", "-", report.public_id).strip("-")

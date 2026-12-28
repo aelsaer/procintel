@@ -255,7 +255,7 @@ export interface BidWorkspace {
   activity: Array<Record<string, unknown>>;
 }
 
-export type VerdictValue = "GO" | "GO_WITH_PARTNER" | "CONSIDER" | "SKIP";
+export type VerdictValue = "WATCH" | "CHECK_INVITATION" | "GO" | "GO_WITH_PARTNER" | "CONSIDER" | "SKIP";
 export type VerdictCertainty = "HIGH" | "MEDIUM" | "LOW";
 export type VerdictTone = "GOOD" | "WARN" | "BAD" | "INFO" | "UNKNOWN";
 
@@ -1620,6 +1620,8 @@ export interface AlertDeliveryHistoryResponse {
 }
 
 export interface OpportunityIntelligenceResponse {
+  amount_basis?: "NET" | "GROSS" | null;
+  currency?: string;
   process_id: string;
   title: string | null;
   buyer_id: string | null;
@@ -1638,6 +1640,7 @@ export interface OpportunityIntelligenceResponse {
   verdict: VerdictValue | null;
   verdict_headline: string | null;
   verdict_certainty: VerdictCertainty | null;
+  verdict_computed_at?: string | null;
 }
 
 export interface SimilarContractResponse {

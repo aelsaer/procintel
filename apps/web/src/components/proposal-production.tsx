@@ -1,5 +1,6 @@
 "use client";
 
+import { bidLabel } from "@/lib/bid-display";
 import { useEffect, useMemo, useState } from "react";
 import {
   BookOpenCheck,
@@ -178,7 +179,7 @@ export function ProposalProduction({ processId }: { processId: string }) {
                 {proposal.sections.map((section) => (
                   <button type="button" key={section.id} className={selectedId === section.id ? "is-active" : ""} onClick={() => chooseSection(section)}>
                     <span>{section.title}</span>
-                    <small>v{section.current_version} · {section.status.replace("_", " ")}</small>
+                    <small>v{section.current_version} · {bidLabel(section.status)}</small>
                   </button>
                 ))}
               </nav>
@@ -190,10 +191,10 @@ export function ProposalProduction({ processId }: { processId: string }) {
                       value={selected.status}
                       onChange={(event) => void action(() => updateSection({ status: event.target.value, change_summary: "Η κατάσταση ενημερώθηκε" }))}
                     >
-                      <option value="DRAFT">Draft</option>
+                      <option value="DRAFT">Πρόχειρο</option>
                       <option value="IN_REVIEW">Σε έλεγχο</option>
                       <option value="NEEDS_CHANGES">Θέλει αλλαγές</option>
-                      <option value="APPROVED">Approved</option>
+                      <option value="APPROVED">Εγκρίθηκε</option>
                     </select>
                     <Badge tone={selected.generation_metadata.llm_used ? "blue" : "amber"}>
                       {selected.generation_metadata.llm_used ? "Πρώτο κείμενο από AI" : "Πρώτο κείμενο από πρότυπο"}
@@ -263,13 +264,13 @@ export function ProposalProduction({ processId }: { processId: string }) {
           }}>
             <label>Τίτλος<input value={contentTitle} onChange={(event) => setContentTitle(event.target.value)} /></label>
             <label>Εγκεκριμένο περιεχόμενο<textarea value={contentBody} onChange={(event) => setContentBody(event.target.value)} rows={7} /></label>
-            <label>Tags<input value={contentTags} onChange={(event) => setContentTags(event.target.value)} placeholder="GIS, ISO, μεθοδολογία" /></label>
+            <label>Ετικέτες<input value={contentTags} onChange={(event) => setContentTags(event.target.value)} placeholder="GIS, ISO, μεθοδολογία" /></label>
             <button className="button button-primary" type="submit" disabled={busy || !contentTitle.trim() || !contentBody.trim()}><Plus size={15} />Προσθήκη</button>
           </form>
           <div className="proposal-library-list">
             {library.map((item) => (
               <article key={item.id}>
-                <header><strong>{item.title}</strong><Badge tone={item.approved ? "green" : "amber"}>{item.approved ? <><Check size={12} />approved</> : "draft"}</Badge></header>
+                <header><strong>{item.title}</strong><Badge tone={item.approved ? "green" : "amber"}>{item.approved ? <><Check size={12} />εγκεκριμένο</> : "πρόχειρο"}</Badge></header>
                 <p>{item.body}</p>
                 <footer><span>{item.tags.join(" · ") || item.content_type}</span><button className="icon-button is-danger" type="button" title="Διαγραφή" onClick={() => void action(async () => { await apiFetch(`/v1/proposals/library/${item.id}`, { method: "DELETE" }); await reload(); })}><Trash2 size={14} /></button></footer>
               </article>

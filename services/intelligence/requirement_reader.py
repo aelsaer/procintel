@@ -459,6 +459,8 @@ async def read_requirements(
         if status == "NOT_MET" and item["kind"] not in CAN_BE_NOT_MET:
             status = "UNKNOWN"
         found = quote_found(item["quote"], _with_next_page(chosen, index)) if index is not None else "MISSING"
+        if found != "EXACT":
+            status = "UNKNOWN"
         reserved = (item.get("reserved_to") or "").strip() or None
         result.requirements.append(ReadRequirement(
             kind=item["kind"], requirement=item["requirement"], threshold=item.get("threshold"),
@@ -466,7 +468,7 @@ async def read_requirements(
             quote=item["quote"], quote_found=found,
             company_status=status, company_reason=item["company_reason"],
             document_title=page.document_title if page else None,
-            reserved_to=reserved if found != "MISSING" else None,
+            reserved_to=reserved if found == "EXACT" else None,
         ))
     return result
 
@@ -513,20 +515,22 @@ def checklist_items(result: dict[str, Any]) -> list[dict[str, Any]]:
     stays a remark for the owner; it never rules the company out alone."""
     items = []
     for index, item in enumerate(result.get("requirements") or []):
+        sourced = (item.get("quote_found") == "EXACT" and item.get("document_id")
+                   and item.get("page_number") and (item.get("quote") or "").strip())
         items.append({
             "id": f"ai-{index}",
             "kind": item.get("kind"),
             "requirement_type": item.get("requirement_type") or REQUIREMENT_TYPE.get(item.get("kind"), "ELIGIBILITY"),
             "title": short_title(item),
             "description": item.get("requirement"),
-            "status": "MET" if item.get("company_status") == "MET" else "UNREVIEWED",
+            "status": "MET" if sourced and item.get("company_status") == "MET" else "UNREVIEWED",
             "mandatory": True,
             "evidence_document_id": item.get("document_id"),
             "evidence_page": item.get("page_number"),
             "source_excerpt": item.get("quote"),
             "has_certificate": False,
             "source": AI_READING,
-            "reserved_to": item.get("reserved_to"),
+            "reserved_to": item.get("reserved_to") if sourced else None,
         })
     return items
 

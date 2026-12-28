@@ -1,9 +1,9 @@
 # Bid or skip: the verdict
 
-Every tender gets one of four answers and one sentence that explains it:
-**Go**, **Go with partner**, **Consider** or **Skip**. Below it, six questions
-are answered one by one: can I bid, can I win, at what price, is the buyer worth
-it, who will I face, is it worth the cost.
+Open tenders can receive **Go**, **Go with partner**, **Consider** or **Skip**.
+A funding request can receive **Watch** or **Check invitation**. Skip still
+applies to disqualified opportunities. See [the decision desk](decision-desk.md)
+for the company evidence, per-lot pricing and independent forecast checks.
 
 | Part | Where |
 |---|---|
@@ -15,9 +15,19 @@ it, who will I face, is it worth the cost.
 | API | `GET /v1/bid-reports/{id}/verdict` (not metered), `verdict` in the bid report, `verdict*` in `/v1/intelligence/opportunities` |
 | Screen | `apps/web/src/components/tender-verdict.tsx`: top of the tender page, the report, and the list |
 
+## Applying a market rule to a company
+
+The API checks the effective notice, source lots, scoped evidence, access
+and selected scenario after the initial market rule. A partner gap can
+produce a conditional suggestion in the rule engine. The API returns
+Consider while required partner evidence is outstanding. An announced
+direct procedure can return Check invitation. The assistant and the list
+use the effective notice on read and downgrade stale positive results.
+A new score refreshes the cache. Use the lot report for a specific offer.
+
 ## The rules
 
-The first rule that applies decides. `decided_by` names it.
+The first applicable market rule proposes an action. Every positive path passes the same deadline, evidence, profile and partner checks. `decided_by` names the deciding rule.
 
 | Verdict | When |
 |---|---|
@@ -32,23 +42,19 @@ The first rule that applies decides. `decided_by` names it.
 | Consider | too little to compare with: `NO_HISTORY`, certainty low |
 | **Skip** | newcomers win fewer than 8% of tenders that looked like this one. `SAME_WINNER` when the buyer gave something comparable to one company alone three or more times in a row (it is named), otherwise `CLOSED_TO_NEWCOMERS`. Consider instead (`KNOWN_TO_BUYER`) when the buyer has already given the company work and no other company has such a streak, and (`FIRST_PURCHASE`, low certainty) when the buyer has awarded nothing of this kind (same first four CPV digits) in the period: nobody holds the work, and newcomers won about half of such tenders |
 | Skip | it would not pay back the offer even if the company won as often as all newcomers together (`NOT_WORTH_COST`) |
-| Go / Consider | a request for funds of a size that almost always ends in a direct award (`LIKELY_DIRECT_AWARD`): ask the buyer for the invitation. Go when newcomers win 20% or more and the region fits; low certainty when the usual signing window has passed. See [direct-award.md](direct-award.md) |
-| Consider | only the buyer's request for funds is published, no call for bids yet (`NOT_ANNOUNCED`) |
+| Check invitation | Likely direct award or an early repeat. Verify that the buyer has invited the company |
+| Watch | Funding request without a published call |
 | Consider | newcomers win 8–20% |
 | Consider | fewer than 5 days left; another missing requirement; a profile without CPV codes or keywords |
 | Go with partner | above the profile's maximum amount; a missing financial, technical or certificate requirement (Law 4412/2016, art. 78); outside the profile's regions |
-| Go | none of the above. When the terms were read, the sentence names the ones to confirm; when nobody has checked the requirements yet, it says to do that first |
+| Consider | Missing deadline, empty checklist or unreviewed mandatory terms |
+| Go | Open, sufficient time, company matches and all mandatory terms have current evidence |
 
-**Where the requirements come from.** `load_requirements` takes the bid
-workspace checklist when there is one, then the AI reading of the tender's
-terms ([requirement-reading.md](requirement-reading.md)), then the fields the
-rule-based extractor found. Read terms that the company facts prove count as
-met; all others are to be confirmed, and never rule the company out alone.
-"Μπορώ να συμμετάσχω;" then says "Διαβάσαμε τους όρους της διακήρυξης.
-Επιβεβαιώστε ότι έχετε: …", turnover, certificates and experience first, each
-cut to 90 characters at a word. The guarantee is not named: it is a cost.
-
-A tender marked relevant by the owner counts as their field whatever its CPV.
+**Where the requirements come from.** The workspace checklist and the AI
+reading are combined by title, document and page. The field extractor is a
+fallback. A reviewer links evidence to each mandatory term. A model claim
+with a missing quote and a manually marked status without proof both need
+review.
 
 "The profile's field" uses the same matching as the opportunity list and alerts
 (`rule_matches` and `field_cpv_codes` in `services/alerts/evaluate.py`): a CPV
@@ -69,9 +75,9 @@ The profile can hold the company's ΑΦΜ (`business_profiles.company_afm`,
 migration 71). It is looked up in `entity_identifiers` each time, so merging or
 splitting company records never leaves a stale link. With it:
 
-- a repeat of the company's own contract is Go (`YOUR_REPEAT`), and so is a
-  tender where it is the buyer's latest supplier of comparable work
-  (`YOUR_BUYER`): the odds of companies new to the buyer are not its odds;
+- the repeat and incumbent rules (`YOUR_REPEAT` and `YOUR_BUYER`) account
+  for the company's history with this buyer. Timing and eligibility checks
+  still apply. A request without an announcement remains a lead.
 - "Can I win?" says how many awards the buyer has given it and when the last
   was, and a buyer closed to newcomers becomes Consider (`KNOWN_TO_BUYER`);
 - "Who will I face?" leaves the company out of its rivals and says how often

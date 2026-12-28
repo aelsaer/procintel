@@ -34,6 +34,7 @@ from .routers import (
     analytics,
     alert_rules,
     bids,
+    decisions,
     bid_reports,
     business_profiles,
     buyers,
@@ -335,6 +336,7 @@ app.include_router(buyers.router)
 app.include_router(companies.router)
 app.include_router(alert_rules.router)
 app.include_router(bids.router)
+app.include_router(decisions.router)
 app.include_router(bid_reports.router)
 app.include_router(business_profiles.router)
 app.include_router(workspace.router)

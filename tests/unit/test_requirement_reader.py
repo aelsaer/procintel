@@ -205,7 +205,8 @@ def test_read_terms_become_short_checklist_titles() -> None:
     items = checklist_items({"requirements": [
         {"kind": "STAFF", "requirement": "Ομάδα", "threshold": "PM 10 έτη", "company_status": "UNKNOWN",
          "document_id": "d1", "page_number": 4, "quote": "Υπεύθυνος έργου"},
-        {"kind": "REGISTRATION", "requirement": "ΓΕΜΗ", "threshold": None, "company_status": "MET"},
+        {"kind": "REGISTRATION", "requirement": "ΓΕΜΗ", "threshold": None, "company_status": "MET",
+         "document_id": "d", "page_number": 2, "quote": "ΓΕΜΗ", "quote_found": "EXACT"},
         {"kind": "EXPERIENCE", "requirement": "Δύο έργα", "threshold": "2 έργα", "company_status": "NOT_MET"},
     ]})
     assert [(item["requirement_type"], item["status"]) for item in items] == [

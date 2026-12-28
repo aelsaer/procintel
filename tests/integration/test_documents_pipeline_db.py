@@ -32,7 +32,9 @@ DATABASE_URL = os.environ.get("DATABASE_URL")
 pytestmark = pytest.mark.skipif(not DATABASE_URL, reason="DATABASE_URL not set — see module docstring")
 
 FIXTURE_PATH = Path(__file__).resolve().parents[1] / "fixtures" / "documents" / "identifiers_sample.pdf"
-FIXTURE_BYTES = FIXTURE_PATH.read_bytes()
+# The document store deduplicates by bytes across runs. Keep each run unique
+# and deliberately reuse those exact bytes for the second ingestion below.
+FIXTURE_BYTES = FIXTURE_PATH.read_bytes() + b"\n% test run " + uuid.uuid4().hex.encode() + b"\n"
 URL = "https://example.test/identifiers_sample.pdf"
 
 

@@ -63,10 +63,11 @@ _TENDER_ITEMS = sa.text(
     """
     SELECT DISTINCT ON (li.specification_key, li.unit, li.cpv_code)
            li.id, li.description, li.specification_key, li.unit, li.cpv_code, li.currency, li.tax_basis,
-           li.unit_price, li.quantity
+           li.unit_price, li.quantity,li.evidence,li.source_record_id
     FROM procurement_line_items li
     JOIN procurement_acts a ON a.id = li.act_id
-    WHERE a.process_id = :process_id AND a.act_type IN ('NOTICE', 'REQUEST') AND a.is_current
+    WHERE a.process_id = :process_id AND a.act_type IN ('NOTICE','TED_NOTICE','APPROVED_REQUEST', 'REQUEST') AND a.is_current
+      AND (:lot='ALL' OR EXISTS(SELECT 1 FROM procurement_lots l WHERE l.id=li.lot_id AND btrim(l.source_lot_id)=:lot))
       AND li.unit_price > 0 AND li.cpv_code IS NOT NULL AND li.unit IS NOT NULL AND li.currency IS NOT NULL
     ORDER BY li.specification_key, li.unit, li.cpv_code, (a.act_type = 'NOTICE') DESC,
              a.publication_date DESC NULLS LAST, li.id
@@ -79,7 +80,7 @@ _CONTRACT_PRICES = sa.text(
     """
     SELECT DISTINCT ON (li.specification_key, li.unit, li.cpv_code, li.currency, li.tax_basis, a.process_id)
            li.specification_key, li.unit, li.cpv_code, li.currency, li.tax_basis, li.unit_price,
-           a.publication_date, process.buyer_entity_id
+           a.publication_date, process.buyer_entity_id,li.evidence,li.quantity,li.source_record_id,a.process_id
     FROM procurement_line_items li
     JOIN procurement_acts a ON a.id = li.act_id
     JOIN procurement_processes process ON process.id = a.process_id
@@ -103,14 +104,14 @@ def _spread_ok(prices: list[float]) -> bool:
 
 
 async def tender_unit_prices(
-    conn: AsyncConnection, process_id: uuid.UUID, *, as_of: date | None = None, lookback_days: int = 730,
+    conn: AsyncConnection, process_id: uuid.UUID, *, as_of: date | None = None, lookback_days: int = 730,lot: str="ALL",
 ) -> dict | None:
     """How the tender's own unit prices compare with signed contracts for the
     very same item (same description, CPV, unit and currency) before it:
     contracts of other buyers (the market) and the buyer's own last price,
     kept apart because a buyer re-buying at its own price says nothing about
     the market. None when the tender lists no priced items."""
-    items = (await conn.execute(_TENDER_ITEMS, {"process_id": str(process_id), "max_items": MAX_ITEMS})).mappings().all()
+    items = (await conn.execute(_TENDER_ITEMS, {"process_id": str(process_id), "max_items": MAX_ITEMS,"lot":lot})).mappings().all()
     if not items:
         return None
     if as_of is None:  # the day the tender was first published: later contracts do not count
@@ -138,6 +139,15 @@ async def tender_unit_prices(
         line = {"line_id": str(item["id"]), "description": item["description"], "unit": item["unit"],
                 "unit_price": price, "quantity": float(item["quantity"]) if item["quantity"] else None}
         others = [row for row in rows if buyer is None or row["buyer_entity_id"] != buyer]
+        # Mark controls separately. Never silently mix an adjusted series into nominal history.
+        quantity=line["quantity"]
+        delivery=(item["evidence"] or {}).get("delivery_terms")
+        comparable=[r for r in others if quantity and r["quantity"] and 0.5<=float(r["quantity"])/quantity<=2
+                  and delivery and (r["evidence"] or {}).get("delivery_terms")==delivery]
+        line.update(controlled_n=len(comparable),delivery_terms=delivery,
+            controlled_median=median([float(r["unit_price"]) for r in comparable]) if len(comparable)>=MIN_CONTRACTS and len({r["buyer_entity_id"] for r in comparable})>=2 else None,
+            comparisons=[dict(process=str(r["process_id"]),source=str(r["source_record_id"]),quantity=float(r["quantity"]) if r["quantity"] else None,
+                day=r["publication_date"].isoformat(),price=float(r["unit_price"])) for r in others[:10]])
         prices = [float(row["unit_price"]) for row in others]
         buyers = {row["buyer_entity_id"] for row in others}
         if len(prices) >= MIN_CONTRACTS and len(buyers) >= 2 and _spread_ok(prices):

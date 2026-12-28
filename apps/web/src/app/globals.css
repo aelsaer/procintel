@@ -11197,3 +11197,38 @@ a.competition-person:hover {
 .search-input-wrap:focus-within,
 .region-activity-filter:focus-within,
 input[type="date"]:focus-within { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+
+/* Tender workspace and the compact decision queue */
+.tender-introduction:not([hidden]) { display:grid; gap:.9rem; min-width:0; }
+.tender-actions { display:flex; flex-wrap:wrap; gap:.55rem; }
+.bid-workspace, .bid-workspace > *, .detail-tab-panel, .detail-tabs { min-width:0; }
+.bid-workspace [id], .bid-workspace > [id] { scroll-margin-block-start:4.5rem; }
+.bid-command-bar h3 { grid-column:1/-1; margin:0; font-size:1rem; }
+.bid-decision .segmented-control {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.25rem; overflow:visible;
+}
+.bid-decision .segmented-control button {
+  min-height:2.75rem; white-space:normal; overflow-wrap:anywhere; justify-content:center;
+  text-align:center; line-height:1.35; padding:.45rem; height:auto;
+}
+.bid-decision .segmented-control button[aria-pressed=true] { color:#fff; background:#174c42; font-weight:700; }
+.bid-decision .segmented-control button:focus-visible { outline:3px solid #1f5c99; outline-offset:2px; }
+.compact-verdict { display:none; }
+.amount-basis, .lot-cpv, .opportunity-table .opportunity-buyer, .opportunity-table .opportunity-title { display:block; }
+.amount-basis, .lot-cpv { color:var(--muted); font-size:var(--fs-label); margin-top:.15rem; }
+@media (max-width:760px) {
+  .opportunity-table-tools { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:.5rem; }
+  .opportunity-table-tools .verdict-filters { display:none; }
+  .opportunity-table-tools .compact-verdict, .opportunity-table-tools .opportunity-sort {
+    display:grid; gap:.25rem; color:var(--muted); font-size:.875rem; min-width:0;
+  }
+  .opportunity-table-tools select { width:100%; min-width:0; max-width:100%; min-height:2.75rem; padding:.35rem; border:1px solid #829995; border-radius:.4rem; color:#163830; background:#fff; font:inherit; }
+  .opportunity-table .opportunity-buyer { margin:.25rem 0; }
+  .opportunity-table .amount-basis { display:inline; margin-left:.35rem; }
+  .bid-command-bar { gap:.6rem; grid-template-columns:minmax(0,1fr); }
+  .bid-command-bar > label { min-width:0; }
+  .bid-command-bar input, .bid-command-bar select { min-width:0; width:100%; }
+  .detail-tab-panel .bid-workspace { gap:.85rem; }
+  .tender-actions > .button { width:100%; }
+  .detail-tabs button { min-height:2.75rem; }
+}

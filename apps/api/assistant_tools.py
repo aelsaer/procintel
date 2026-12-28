@@ -28,7 +28,8 @@ from services.web_intel.names import looks_like_company
 
 HIDDEN_NAME = "Δεν εμφανίζεται (πιθανώς ατομική επιχείρηση)"
 # As the verdict badge says them (apps/web/src/components/tender-verdict.tsx).
-VERDICT_LABELS = {"GO": "Ναι, προχωρήστε", "GO_WITH_PARTNER": "Ναι, με συνεργάτη", "CONSIDER": "Θέλει σκέψη",
+VERDICT_LABELS = {"WATCH": "Παρακολούθηση", "CHECK_INVITATION": "Έλεγχος πρόσκλησης",
+                  "GO": "Ναι, προχωρήστε", "GO_WITH_PARTNER": "Ναι, με συνεργάτη", "CONSIDER": "Θέλει σκέψη",
                   "SKIP": "Όχι, προσπεράστε"}
 MAX_ROWS = 30
 
@@ -588,7 +589,7 @@ async def _tender_report(context: Context, args: dict[str, Any]) -> ToolOutput:
     process_id, ask = await _find_tender(context, args)
     if ask or process_id is None:
         return ask or ToolOutput({"not_found": "Δεν βρέθηκε ο διαγωνισμός."})
-    report = await bid_reports._build_report(context.conn, process_id=process_id,
+    report = await bid_reports._build_report(context.conn, process_id=process_id, lot=args.get("lot") or "ALL",
                                              tenant_id=context.workspace.tenant_id)
     data = report.model_dump(mode="json")
     signals = data.get("bid_signals") or {}
@@ -760,11 +761,11 @@ def build_tools() -> list[Tool]:
                      within_days=_nullable("integer", "Only deadlines within this many days."),
                      verdict=_nullable("string", "Only this verdict: GO = worth bidding, GO_WITH_PARTNER, "
                                        "CONSIDER = needs thought, SKIP.",
-                                       enum=["GO", "GO_WITH_PARTNER", "CONSIDER", "SKIP", None]),
+                                       enum=["GO", "GO_WITH_PARTNER", "CONSIDER", "SKIP", "WATCH", "CHECK_INVITATION", None]),
                      limit=LIMIT), _open_tenders),
         Tool("tender_report", "Everything about one tender: can we bid, can we win (verdict, chance for a newcomer), "
              "buyer, risks, missing certificates, likely competitors. Find it by ΑΔΑΜ, id or title words.",
-             _schema(tender=TENDER), _tender_report),
+             _schema(tender=TENDER,lot=_nullable("string","Exact official lot ID, null for whole tender.")), _tender_report),
         Tool("price_check", "What price wins one tender: how far below their budget similar past tenders were "
              "awarded (same CPV, region and kind of procedure), what that means in euros for this tender's budget, "
              "the buyer's own record and the past tenders behind the figures: 'τι τιμή/έκπτωση να δώσω', "

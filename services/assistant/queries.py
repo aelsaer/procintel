@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from services.analytics.market_scope import AFM_SQL, ORIGINAL, Scope, award_ctes, place_sql, taxonomy_ctes
 from services.analytics.records import company_record, cpv_mix, market_summary  # noqa: F401 - shared with the pages
 from services.analytics.quality_gate import eligible_act_sql
+from services.product.notices import notice_order,stale_advice_sql,open_lot_sql
 from services.analytics.top_suppliers import COUNT, VALUE, public_row
 from services.search_index.lexical import normalize_lexical_text, query_concept_pattern, stem_lexical_token
 
@@ -158,60 +159,52 @@ async def open_tenders(
     and their bid-or-skip verdicts."""
     params: dict[str, Any] = {"tenant_id": str(tenant_id), "limit": limit, "verdict": verdict,
                               "within_days": within_days}
-    window = """
-        AND notice.submission_deadline >= now()
-        AND (CAST(:within_days AS INT) IS NULL
-             OR notice.submission_deadline < now() + make_interval(days => CAST(:within_days AS INT)))"""
-    if scope is not None and (scope.has_taxonomy or scope.nuts_code or scope.municipality_like or scope.buyer_id):
+    from services.product.verdict import DEFAULT_THRESHOLDS
+
+    params["days"]=DEFAULT_THRESHOLDS.min_days_to_prepare
+    scoped = scope is not None and (scope.has_taxonomy or scope.nuts_code or scope.municipality_like or scope.buyer_id)
+    taxonomy, condition, places = "", "", ""
+    if scoped:
         taxonomy, condition, taxonomy_params = taxonomy_ctes(scope)
         places, place_params = place_sql(scope)
         params.update(taxonomy_params)
         params.update(place_params)
-        sql = f"""
-            WITH {taxonomy}, notices AS (
-                SELECT DISTINCT ON (a.process_id) a.process_id, a.submission_deadline AS deadline,
-                       COALESCE(a.amount_net, a.amount_gross) AS amount
-                FROM procurement_acts a
-                WHERE a.act_type IN ('NOTICE', 'TED_NOTICE') AND a.process_id IS NOT NULL
-                  {condition}{places}
-                  AND {eligible_act_sql("a")}
-                  {window.replace("notice.", "a.")}
-                ORDER BY a.process_id, a.submission_deadline DESC
-            )
-            SELECT n.process_id, process.title, buyer.canonical_name AS buyer_name, buyer.id AS buyer_id,
-                   COALESCE(process.estimated_value, n.amount) AS budget, n.deadline,
-                   verdict.verdict, verdict.headline, COUNT(*) OVER () AS total
-            FROM notices n
-            JOIN procurement_processes process ON process.id = n.process_id
-            LEFT JOIN entities buyer ON buyer.id = process.buyer_entity_id
-            LEFT JOIN tender_verdicts verdict
-              ON verdict.process_id = n.process_id AND verdict.tenant_id = CAST(:tenant_id AS UUID)
-            WHERE CAST(:verdict AS TEXT) IS NULL OR verdict.verdict = CAST(:verdict AS TEXT)
-            ORDER BY n.deadline, process.title
-            LIMIT :limit
-        """
-    else:
-        sql = f"""
-            SELECT verdict.process_id, process.title, buyer.canonical_name AS buyer_name, buyer.id AS buyer_id,
-                   COALESCE(process.estimated_value, notice.amount) AS budget, notice.deadline,
-                   verdict.verdict, verdict.headline, COUNT(*) OVER () AS total
-            FROM tender_verdicts verdict
-            JOIN procurement_processes process ON process.id = verdict.process_id
-            LEFT JOIN entities buyer ON buyer.id = process.buyer_entity_id
-            JOIN LATERAL (
-                SELECT notice.submission_deadline AS deadline,
-                       COALESCE(notice.amount_net, notice.amount_gross) AS amount
-                FROM procurement_acts notice
-                WHERE notice.process_id = verdict.process_id AND notice.is_current
-                  AND notice.act_type IN ('NOTICE', 'TED_NOTICE')
-                  {window}
-                ORDER BY notice.submission_deadline DESC LIMIT 1
-            ) notice ON TRUE
-            WHERE verdict.tenant_id = CAST(:tenant_id AS UUID)
-              AND (CAST(:verdict AS TEXT) IS NULL OR verdict.verdict = CAST(:verdict AS TEXT))
-            ORDER BY CASE verdict.verdict WHEN 'GO' THEN 0 WHEN 'CONSIDER' THEN 1 ELSE 2 END, notice.deadline
-            LIMIT :limit
-        """
+        taxonomy += ","
+    candidates = ("SELECT DISTINCT a.process_id FROM procurement_acts a "
+                  "WHERE a.process_id IS NOT NULL AND a.act_type IN ('NOTICE','TED_NOTICE') "
+                  +condition+places if scoped else
+                  "SELECT process_id FROM tender_verdicts WHERE tenant_id=CAST(:tenant_id AS uuid)")
+    sql=f"""
+        WITH {taxonomy} matched AS ({candidates}), selected AS (
+         SELECT m.process_id,process.title,buyer.canonical_name AS buyer_name,buyer.id AS buyer_id,
+                COALESCE(process.estimated_value,notice.amount_net,notice.amount_gross) AS budget,
+                notice.submission_deadline AS deadline,
+                CASE WHEN v.verdict IN ('GO','GO_WITH_PARTNER')
+                    AND notice.submission_deadline < now()+make_interval(days=>:days)
+                    THEN 'CONSIDER' WHEN {stale_advice_sql("v")} THEN 'CONSIDER' ELSE v.verdict END AS verdict,
+                CASE WHEN v.verdict IN ('GO','GO_WITH_PARTNER')
+                    AND notice.submission_deadline < now()+make_interval(days=>:days)
+                    THEN 'Λίγος χρόνος για την προσφορά.' WHEN {stale_advice_sql('v')} THEN 'Ελέγξτε την τρέχουσα έκδοση και τα τεκμήρια.' ELSE v.headline END AS headline
+         FROM matched m JOIN procurement_processes process ON process.id=m.process_id
+         LEFT JOIN entities buyer ON buyer.id=process.buyer_entity_id
+         LEFT JOIN tender_verdicts v ON v.process_id=m.process_id AND v.tenant_id=CAST(:tenant_id AS uuid)
+         JOIN LATERAL (
+           SELECT a.* FROM procurement_acts a WHERE a.process_id=m.process_id
+             AND a.act_type IN ('NOTICE','TED_NOTICE','REQUEST','APPROVED_REQUEST')
+             AND {eligible_act_sql('a')} ORDER BY {notice_order('a')} LIMIT 1
+         ) notice ON TRUE
+         WHERE (notice.submission_deadline>now() OR
+                 (v.verdict IN ('WATCH','CHECK_INVITATION') AND notice.submission_deadline IS NULL
+                     AND CAST(:verdict AS text) IN ('WATCH','CHECK_INVITATION')))
+              AND (NOT EXISTS (SELECT 1 FROM procurement_acts done WHERE done.process_id=m.process_id AND done.act_type IN ('AWARD','CONTRACT','PAYMENT')
+                  AND {eligible_act_sql("done")} AND coalesce(done.decision_date,done.publication_date,done.submission_date,CURRENT_DATE)<=CURRENT_DATE)
+                  OR {open_lot_sql("notice")})
+              AND (CAST(:within_days AS int) IS NULL OR notice.submission_deadline<now()+make_interval(days=>CAST(:within_days AS int)))
+        )
+        SELECT *,count(*) OVER () AS total FROM selected
+        WHERE CAST(:verdict AS text) IS NULL OR selected.verdict=CAST(:verdict AS text)
+        ORDER BY CASE selected.verdict WHEN 'GO' THEN 0 WHEN 'CONSIDER' THEN 1 ELSE 2 END, deadline,process_id LIMIT :limit
+    """
     rows = (await conn.execute(sa.text(sql), params)).mappings().all()
     return {
         "total": int(rows[0]["total"]) if rows else 0,
@@ -378,7 +371,7 @@ async def _matched_tenders(conn: AsyncConnection, acts: str, params: dict[str, A
     return (await conn.execute(sa.text(f"""
         WITH matched AS MATERIALIZED ({acts} LIMIT 2000), processes AS (
             SELECT m.process_id,
-                   MAX(a.submission_deadline) FILTER (WHERE a.act_type IN ('NOTICE', 'TED_NOTICE')) AS deadline,
+                   (array_agg(a.submission_deadline ORDER BY {notice_order("a")}) FILTER (WHERE a.act_type IN ('NOTICE','TED_NOTICE') AND {eligible_act_sql("a")}))[1] AS deadline,
                    MAX(COALESCE(a.publication_date, a.submission_date, a.decision_date)) AS latest
             FROM matched m JOIN procurement_acts a ON a.process_id = m.process_id
             WHERE m.process_id IS NOT NULL

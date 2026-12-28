@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select,func
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from packages.domain.tables import alert_events, alert_rules, tenants, users
@@ -64,7 +64,16 @@ async def _seed_tenant_and_rule(conn, *, event_types: list[str], cpv_prefix: str
     return rule_id
 
 
+async def _event_count(conn, act_id, event_type):
+    # The evaluator runs every matching rule. Check its total independently
+    # and keep the exact assertions for this tenant's rule below.
+    return (await conn.execute(select(func.count()).select_from(alert_events).where(
+        alert_events.c.canonical_object_id==act_id, alert_events.c.event_type==event_type
+    ))).scalar_one()
+
+
 async def test_opportunity_created_and_updated_from_request_resource():
+    request=dict(REQUEST_RECORD,referenceNumber=f"25REQ{uuid.uuid4().int%1_000_000_000:09d}")
     engine = create_async_engine(_asyncpg_url())
     delivery_channel = LogDeliveryChannel()
 
@@ -77,14 +86,14 @@ async def test_opportunity_created_and_updated_from_request_resource():
             result = await ingest_khmdhs_record(
                 conn,
                 resource="request",
-                raw_record=REQUEST_RECORD,
+                raw_record=request,
                 payload_uri="mem://request-1",
                 content_sha256=f"sha-{uuid.uuid4()}",
                 http_status=200,
                 fetched_at=datetime.now(timezone.utc),
             )
             fired = await evaluate_and_fire(conn, act_upsert=result.act_upsert, delivery_channel=delivery_channel)
-            assert fired == 1
+            assert fired == await _event_count(conn,result.act_upsert.act_id,'opportunity.created')
 
             events = (
                 await conn.execute(select(alert_events).where(alert_events.c.alert_rule_id == rule_id))
@@ -92,7 +101,7 @@ async def test_opportunity_created_and_updated_from_request_resource():
             assert len(events) == 1
             assert events[0].event_type == "opportunity.created"
 
-            modified_record = dict(REQUEST_RECORD)
+            modified_record = dict(request)
             modified_record["totalCostWithVAT"] = 15000.00
             modified_result = await ingest_khmdhs_record(
                 conn,
@@ -106,10 +115,11 @@ async def test_opportunity_created_and_updated_from_request_resource():
             fired_modified = await evaluate_and_fire(
                 conn, act_upsert=modified_result.act_upsert, delivery_channel=delivery_channel
             )
-            assert fired_modified == 1
+            assert fired_modified == await _event_count(conn, modified_result.act_upsert.act_id,"opportunity.updated")
             all_events = (
                 await conn.execute(select(alert_events).where(alert_events.c.alert_rule_id == rule_id))
             ).all()
+            assert len(all_events)==2
             assert {e.event_type for e in all_events} == {"opportunity.created", "opportunity.updated"}
     finally:
         await engine.dispose()
@@ -126,14 +136,14 @@ async def test_payment_detected_from_payment_resource():
             result = await ingest_khmdhs_record(
                 conn,
                 resource="payment",
-                raw_record=PAYMENT_RECORD,
+                raw_record=dict(PAYMENT_RECORD,referenceNumber=f"25PAY{uuid.uuid4().int%1_000_000_000:09d}"),
                 payload_uri="mem://payment-1",
                 content_sha256=f"sha-{uuid.uuid4()}",
                 http_status=200,
                 fetched_at=datetime.now(timezone.utc),
             )
             fired = await evaluate_and_fire(conn, act_upsert=result.act_upsert, delivery_channel=delivery_channel)
-            assert fired == 1
+            assert fired == await _event_count(conn,result.act_upsert.act_id,'payment.detected')
 
             events = (
                 await conn.execute(select(alert_events).where(alert_events.c.alert_rule_id == rule_id))

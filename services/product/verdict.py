@@ -47,13 +47,16 @@ GO = "GO"
 GO_WITH_PARTNER = "GO_WITH_PARTNER"
 CONSIDER = "CONSIDER"
 SKIP = "SKIP"
+WATCH = "WATCH"
+CHECK_INVITATION = "CHECK_INVITATION"
 
 # INFO: a known fact that is neither good nor bad news. NEUTRAL: not known yet.
 GOOD, WARN, BAD, INFO, NEUTRAL = "GOOD", "WARN", "BAD", "INFO", "UNKNOWN"
 HIGH, MEDIUM, LOW = "HIGH", "MEDIUM", "LOW"
 
 # The older three-way value kept for saved bid workspaces and API clients.
-RECOMMENDATION = {GO: "BID", GO_WITH_PARTNER: "CONDITIONAL", CONSIDER: "CONDITIONAL", SKIP: "NO_BID"}
+RECOMMENDATION = {WATCH: "CONDITIONAL", CHECK_INVITATION: "CONDITIONAL",
+                  GO: "BID", GO_WITH_PARTNER: "CONDITIONAL", CONSIDER: "CONDITIONAL", SKIP: "NO_BID"}
 
 # What another company can bring in a joint bid or by lending its capacity
 # (Law 4412/2016, art. 78). Exclusion grounds and legal standing it cannot.
@@ -109,6 +112,8 @@ class TenderFacts:
     # Its earlier awards from this buyer: {"awards": count, "last_on": date}.
     known_to_buyer: dict[str, Any] | None = None
     # A call-off under a framework agreement, from the title.
+    access: dict[str,str] = field(default_factory=dict)
+    scope_issues: tuple[str,...] = ()
     call_off: bool = False
     # The buyer's earlier contract this one repeats (services/analytics/repeat_purchase.py)
     # and what happened to measured repeats: signed_on, supplier_names, yours,
@@ -227,7 +232,7 @@ def _gaps(facts: TenderFacts) -> list[dict[str, Any]]:
 def _unread(facts: TenderFacts) -> bool:
     """Nobody has yet confirmed that the company meets what the tender asks."""
     mandatory = [r for r in facts.requirements if r.get("mandatory")]
-    return not mandatory or any(r.get("status") == "UNREVIEWED" for r in mandatory)
+    return not mandatory or any(r.get("status") not in {"MET", "MISSING", "PARTIAL"} for r in mandatory)
 
 
 def greek_day(moment: datetime) -> str:
@@ -240,13 +245,17 @@ def as_of_now(verdict: str | None, headline: str | None, deadline: datetime | No
     """A stored verdict as the tender page would give it today. The verdict is stored when
     the tender is scored, but "little time to prepare" depends on the day it is read: a Go
     stored a week ago is Consider once the deadline is under `min_days_to_prepare` away,
-    as the tender page says. A passed deadline is left as it was (the list marks it)."""
-    if verdict not in (GO, GO_WITH_PARTNER) or deadline is None:
+    as the tender page says. A passed deadline closes a bid."""
+    if verdict not in (GO, GO_WITH_PARTNER):
         return verdict, headline
+    if deadline is None:
+        return CONSIDER, "Επιβεβαιώστε την προθεσμία υποβολής."
     moment = now or datetime.now(timezone.utc)
     if deadline.tzinfo is None:
         deadline = deadline.replace(tzinfo=timezone.utc)
-    if deadline <= moment or deadline - moment >= timedelta(days=thresholds.min_days_to_prepare):
+    if deadline <= moment:
+        return SKIP, f"Η προθεσμία έληξε στις {greek_day(deadline)}."
+    if deadline - moment >= timedelta(days=thresholds.min_days_to_prepare):
         return verdict, headline
     return CONSIDER, f"Λίγος χρόνος για την προσφορά: η προθεσμία λήγει στις {greek_day(deadline)}."
 
@@ -579,7 +588,7 @@ def _signing_window_closed(facts: TenderFacts) -> bool:
 
 def _repeat_or_call_off(facts: TenderFacts, verdict: Any) -> Verdict | None:
     """A direct award that goes to whoever already supplies it, or None."""
-    if facts.call_off:
+    if facts.call_off and facts.access.get("FRAMEWORK")!="CONFIRMED":
         return verdict(
             SKIP, "Είναι εκτελεστική σύμβαση συμφωνίας-πλαισίου: την παίρνουν μόνο όσοι έχουν υπογράψει "
             "τη συμφωνία.", "FRAMEWORK_CALL_OFF", HIGH,
@@ -667,6 +676,7 @@ def decide(
     ]
     if facts.changes is not None:
         answers.append(_what_changed(facts))
+    direct = is_direct_award(facts)
     unread = _unread(facts)
     winnability = signals.winnability if signals is not None else UNKNOWN
     solid = (
@@ -675,11 +685,43 @@ def decide(
     )
 
     def verdict(value: str, headline: str, rule: str, certainty: str, partner_for: list[str] | None = None) -> Verdict:
+        # No positive shortcut (including an incumbent or a repeat) can
+        # bypass readiness. Keep the original market assessment in answers.
+        if value != SKIP and facts.announced is False:
+            value = CHECK_INVITATION if direct else WATCH
+        elif value in (GO, GO_WITH_PARTNER):
+            if facts.deadline is None:
+                return verdict(CONSIDER, "Επιβεβαιώστε την προθεσμία υποβολής.", "NO_DEADLINE", LOW)
+            if facts.deadline - facts.now < timedelta(days=limits.min_days_to_prepare):
+                return verdict(CONSIDER, f"Λίγος χρόνος για την προσφορά: η προθεσμία λήγει στις "
+                               f"{greek_day(facts.deadline)}.", "LITTLE_TIME", certainty)
+            if facts.field_match is None:
+                return verdict(CONSIDER, "Συμπληρώστε κωδικούς CPV στο προφίλ.", "NO_PROFILE", LOW)
+            if unread:
+                terms = to_confirm(list(facts.requirements))
+                note = f" Επιβεβαιώστε ότι έχετε: {_names(terms, 2)}." if terms else ""
+                return verdict(CONSIDER, "Πρώτα ελέγξτε τις απαιτήσεις της διακήρυξης." + note,
+                               "REVIEW_REQUIREMENTS", LOW)
+            if any(gap.get("requirement_type") not in PARTNER_CAN_COVER for gap in gaps):
+                return verdict(CONSIDER, f"Σας λείπει: {_names(_titles(gaps), 2)}.", "OPEN_GAP", certainty)
+            needs = _titles(gaps)
+            if facts.amount_max and facts.budget is not None and facts.budget > facts.amount_max:
+                needs.append("μέγεθος σύμβασης")
+            if facts.region_match is False:
+                needs.append("τοπική παρουσία")
+            if needs and facts.access.get("JOINT")=="REFUSED":
+                return verdict(SKIP,"Δεν επιτρέπεται η κάλυψη από συνεργάτη.","JOINT_REFUSED",HIGH)
+            if needs:
+                rule = "PARTNER_FOR_GAP" if gaps else (
+                    "OUT_OF_REGION" if needs == ["τοπική παρουσία"] else "TOO_LARGE_ALONE"
+                )
+                value, partner_for = GO_WITH_PARTNER, needs
+                headline = f"Ελέγξτε αν επιτρέπεται συνεργάτης για: {_names(needs)}."
         return Verdict(value, headline, rule, certainty, answers, partner_for or [])
 
     # 1. Nothing left to bid for.
-    expired = facts.deadline is not None and facts.deadline < facts.now
-    still_open = facts.last_deadline is not None and facts.last_deadline >= facts.now
+    expired = facts.deadline is not None and facts.deadline <= facts.now
+    still_open = facts.last_deadline is not None and facts.last_deadline > facts.now
     if expired and not still_open:
         return verdict(SKIP, f"Η προθεσμία έληξε στις {greek_day(facts.deadline)}.", "DEADLINE_PASSED", HIGH)
     if facts.cancelled:
@@ -711,7 +753,6 @@ def decide(
             "RESERVED_TO_ONE", MEDIUM,
         )
 
-    direct = is_direct_award(facts)
     economics = None if direct else bid_economics(facts, signals)
     if economics is not None and economics.one_in is None:
         cost = "που εκτιμάμε ότι κοστίζει" if economics.cost_estimate else "που κοστίζει"
@@ -738,7 +779,13 @@ def decide(
     )
 
     # 3. A direct award that goes to whoever already supplies it.
-    if direct or facts.announced is False:
+    if facts.scope_issues:
+        return verdict(CONSIDER," ".join(facts.scope_issues),"LOT_UNRESOLVED",LOW)
+    if facts.announced is not False and direct and not facts.call_off and facts.access.get("INVITATION")!="CONFIRMED":
+        if facts.access.get("INVITATION")=="REFUSED":
+            return verdict(SKIP,"Δεν προσκληθήκατε για το συγκεκριμένο τμήμα.","NOT_INVITED",HIGH)
+        return verdict(CHECK_INVITATION,"Επιβεβαιώστε την πρόσκληση για το δικό σας ΑΦΜ.","VERIFY_INVITATION",LOW)
+    if direct or facts.call_off or facts.announced is False:
         settled = _repeat_or_call_off(facts, verdict)
         if settled is not None:
             return settled
@@ -828,42 +875,4 @@ def decide(
             CONSIDER, f"Δύσκολος διαγωνισμός: {chance}.{why} Αξίζει μόνο αν έχετε σαφές πλεονέκτημα.",
             "WEAK_ODDS", certainty,
         )
-    market = f"Κατά τα άλλα είναι ανοιχτός: {chance}."
-    if facts.deadline is not None:
-        if facts.deadline - facts.now < timedelta(days=limits.min_days_to_prepare):
-            return verdict(
-                CONSIDER, f"Λίγος χρόνος για την προσφορά: η προθεσμία λήγει στις {greek_day(facts.deadline)}. {market}",
-                "LITTLE_TIME", certainty,
-            )
-    if facts.amount_max and facts.budget is not None and facts.budget > facts.amount_max:
-        return verdict(
-            GO_WITH_PARTNER, f"Πηγαίνετε με συνεργάτη: ο προϋπολογισμός ({euros(facts.budget)}) ξεπερνά το μέγιστο "
-            f"που αναλαμβάνετε ({euros(facts.amount_max)}). {market}", "TOO_LARGE_ALONE", certainty,
-            ["μέγεθος σύμβασης"],
-        )
-    if gaps:
-        titles = _titles(gaps)
-        if all(gap.get("requirement_type") in PARTNER_CAN_COVER for gap in gaps):
-            return verdict(
-                GO_WITH_PARTNER, f"Χρειάζεστε συνεργάτη για: {_names(titles, 2)}. {market}",
-                "PARTNER_FOR_GAP", certainty, titles,
-            )
-        return verdict(
-            CONSIDER, f"Σας λείπει: {_names(titles, 2)}. {market}", "OPEN_GAP", certainty,
-        )
-    if facts.region_match is False:
-        return verdict(
-            GO_WITH_PARTNER, f"Είναι εκτός των περιοχών σας: αναζητήστε τοπικό συνεργάτη. {market}",
-            "OUT_OF_REGION", certainty, ["τοπική παρουσία"],
-        )
-    if facts.field_match is None:
-        return verdict(
-            CONSIDER, f"Το προφίλ σας δεν λέει τι αναλαμβάνετε: συμπληρώστε κωδικούς CPV. {market}",
-            "NO_PROFILE", LOW,
-        )
-    confirm = to_confirm(list(facts.requirements))
-    if confirm:
-        check = " " + _sentence(f"Πριν ξοδέψετε χρόνο, επιβεβαιώστε ότι έχετε: {_names(confirm, 2)}")
-    else:
-        check = " Πριν ξοδέψετε χρόνο, ελέγξτε τις απαιτήσεις της διακήρυξης." if unread else ""
-    return verdict(GO, f"Αξίζει να το δείτε σοβαρά: {chance}.{check}", "GOOD_ODDS", certainty)
+    return verdict(GO, f"Αξίζει να το δείτε σοβαρά: {chance}.", "GOOD_ODDS", certainty)

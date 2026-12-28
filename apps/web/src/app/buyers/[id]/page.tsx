@@ -4,6 +4,7 @@ import { use, useState } from "react";
 import { useCustom, useOne } from "@refinedev/core";
 import Link from "next/link";
 import { BarChart3, Building2, CalendarClock, Clock3, ExternalLink, FileText, Landmark, MapPinned, Users } from "lucide-react";
+import { Network } from "@/components/decision-network";
 import {
   BackLink,
   Badge,
@@ -110,6 +111,7 @@ export default function BuyerPage({ params }: { params: Promise<{ id: string }> 
           {buyer.vat && <Badge>ΑΦΜ {buyer.vat}</Badge>}
         </div>
       </PageHeader>
+      <Network url={"/v1/decisions/buyers/"+id} buyer />
 
       <div className="metric-grid">
         <MetricCard

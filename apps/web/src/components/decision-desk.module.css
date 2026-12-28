@@ -1,0 +1,225 @@
+.desk {
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.desk summary {
+  padding: 0.65rem 0;
+  cursor: pointer;
+  font-weight: 600;
+}
+.desk details,
+.desk article {
+  border-top: 1px solid #879ba444;
+  padding: 0.35rem 0;
+}
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr));
+  gap: 0.75rem;
+  align-items: end;
+  margin: 0.75rem 0;
+}
+.grid label {
+  display: grid;
+  gap: 0.25rem;
+  font-size: 0.875rem;
+}
+.grid input,
+.grid select,
+.grid button {
+  border: 1px solid #879ba4;
+  border-radius: 0.4rem;
+  width: 100%;
+  padding: 0.55rem;
+  min-width: 0;
+}
+.grid button {
+  background: #135c55;
+  color: white;
+  cursor: pointer;
+  font-weight: 600;
+}
+.grid button:disabled {
+  opacity: 0.6;
+}
+.graph {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 0.9fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 1rem;
+  margin: 0.8rem 0;
+}
+.trail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+.branches {
+  max-height: 18rem;
+  overflow: auto;
+  display: grid;
+  gap: 0.4rem;
+}
+.graph button,
+.trail button {
+  background: #f0f7f6;
+  color: #123e40;
+  text-align: left;
+  padding: 0.55rem;
+  border: 1px solid #8bb5ad;
+  border-radius: 0.45rem;
+  cursor: pointer;
+}
+.branches span,
+.graph small {
+  display: block;
+}
+.focus {
+  color: white;
+  background: #135c55;
+  padding: 1rem;
+  border-radius: 0.7rem;
+  display: grid;
+  gap: 0.75rem;
+}
+@media (max-width: 760px) {
+  .graph {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .focus {
+    grid-row: 1;
+  }
+}
+
+.content {
+  min-width: 0;
+  max-width: 100%;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.content legend {
+  color: #174c42;
+  font-size: 1rem;
+  font-weight: 700;
+  max-width: 100%;
+  padding: 0;
+}
+.desk h3 {
+  line-height: 1.4;
+}
+.desk ul {
+  padding-inline-start: 1.2rem;
+}
+.desk label,
+.desk form,
+.desk details,
+.desk article,
+.desk button,
+.lookup {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  height: auto;
+}
+.desk :is(button, input, select) {
+  font: inherit;
+}
+.desk input:not([type="file"]),
+.desk select {
+  background: #fff;
+  color: #102e36;
+}
+.desk .grid button {
+  min-height: 2.75rem;
+}
+.lookup {
+  display: grid;
+  gap: 0.4rem;
+}
+.lookup button {
+  text-align: left;
+}
+.steps,
+.next {
+  display: flex;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+  margin-block: 0.85rem;
+  align-items: center;
+}
+.steps button,
+.next > button,
+.remedy,
+.desk article > button:not([class]) {
+  font-size: 0.9rem;
+  border-radius: 0.45rem;
+  border: 1px solid #b1c9c4;
+  color: #13473e;
+  background: white;
+  padding: 0.55rem 0.75rem;
+  min-height: 2.75rem;
+  cursor: pointer;
+}
+.steps button:hover,
+.next > button:hover,
+.remedy:hover {
+  background: #dcefe9;
+}
+.next {
+  padding: 0.9rem;
+  border-radius: 0.6rem;
+  background: #e9f4f0;
+  border-left: 4px solid #176a57;
+  color: #193831;
+}
+.next > article {
+  width: 100%;
+}
+.next p {
+  margin: 0.5rem 0;
+}
+.draft,
+.success {
+  padding: 0.55rem 0.75rem;
+  border-left: 3px solid #126456;
+  background: #e8f4ef;
+  color: #133d34;
+}
+.candidate {
+  background: #fff0d4;
+  color: #663e08;
+  padding: 0.15rem 0.4rem;
+}
+.form[open] {
+  background: #fff;
+  padding: 0.6rem 0.8rem;
+}
+.desk .remedy {
+  margin-bottom: 0.35rem;
+  text-decoration: underline;
+  text-underline-offset: 0.2rem;
+  text-align: left;
+}
+.desk .focus details {
+  color: white;
+}
+@media (max-width: 760px) {
+  .steps {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.35rem;
+  }
+  .steps button {
+    padding: 0.4rem;
+    height: 100%;
+  }
+  .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .desk {
+    width: 100%;
+  }
+}

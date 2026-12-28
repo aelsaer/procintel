@@ -1,5 +1,8 @@
 "use client";
 
+import { useSearchParams } from "next/navigation";
+import { Network } from "@/components/decision-network";
+import { bidLabel } from "@/lib/bid-display";
 import { use, useCallback, useState } from "react";
 import { useCustom, useOne } from "@refinedev/core";
 import Link from "next/link";
@@ -193,7 +196,22 @@ function CompetitionParticipantRow({ participant }: { participant: ProcessPartic
 
 export default function ProcessPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
-  const [activeTab, setActiveTab] = useState<"overview" | "documents" | "bid" | "buyer" | "competitors" | "similar" | "lifecycle" | "funding" | "notes">("overview");
+  const search = useSearchParams();
+  const lot = search.get("lot")?.trim() || "ALL";
+  const navigate = (tab: string, selected?: string) => {
+    const next = new URL(window.location.href);
+    next.searchParams.set("tab", tab);
+    if (selected) next.searchParams.set("lot", selected);
+    if (next.href !== window.location.href) window.history.pushState(null, "", next);
+    if (!selected) requestAnimationFrame(() => document.querySelector(".detail-tabs")?.scrollIntoView());
+  };
+  const tabs = [
+    ["overview", "Σύνοψη"], ["documents", "Έγγραφα"], ["bid", "Προσφορά"], ["network", "Δίκτυο φορέα"], ["buyer", "Ιστορικό φορέα"],
+    ["competitors", "Ανταγωνιστές"], ["similar", "Παρόμοιες συμβάσεις"],
+    ["lifecycle", "Τι άλλαξε"], ["funding", "Χρηματοδότηση"], ["notes", "Σημειώσεις"],
+  ] as const;
+  const activeTab = tabs.find(([key]) => key === search.get("tab"))?.[0] ?? "overview";
+
   const [reportOpen, setReportOpen] = useState(false);
   // Counts the times the AI reading finished while the page was open, so the verdict reloads.
   const [termsRead, setTermsRead] = useState(0);
@@ -237,12 +255,6 @@ export default function ProcessPage({ params }: { params: Promise<{ id: string }
   const dataQuality = asRecord(process.data_quality);
   const score = scoreQuery.query.isSuccess ? scoreQuery.result.data[0] : null;
   const primaryPublication = process.official_records.find((record) => record.official_url || record.document_url);
-  const tabs = [
-    ["overview", "Σύνοψη"], ["documents", "Έγγραφα"], ["bid", "Προσφορά"], ["buyer", "Ιστορικό φορέα"],
-    ["competitors", "Ανταγωνιστές"], ["similar", "Παρόμοιες συμβάσεις"],
-    ["lifecycle", "Τι άλλαξε"], ["funding", "Χρηματοδότηση"], ["notes", "Σημειώσεις"],
-  ] as const;
-
   return (
     <div className="detail-layout">
       <PageHeader
@@ -272,11 +284,16 @@ export default function ProcessPage({ params }: { params: Promise<{ id: string }
         }
       >
         <div className="badge-row">
-          <Badge tone="green">{codeLabel(process.lifecycle_status)}</Badge>
+          <Badge tone="green">{bidLabel(process.lifecycle_status)}</Badge>
         </div>
       </PageHeader>
       {reportOpen && <BidReportPanel processId={id} onClose={() => setReportOpen(false)} />}
+      <div hidden={activeTab !== "overview"} className="tender-introduction">
       <TenderVerdictSection processId={id} refreshKey={termsRead} />
+      <div className="tender-actions">
+        <button type="button" className="button button-primary" onClick={()=>navigate("bid")}>{process.lots.length ? "Επιλογή τμήματος" : "Αξιολόγηση προσφοράς"}</button>
+        <button type="button" className="button button-secondary" onClick={()=>navigate("network")}>Διερεύνηση σχέσεων φορέα</button>
+      </div>
       <RequirementReadingSection processId={id} onRead={markTermsRead} />
 
       <div className="metric-grid">
@@ -284,11 +301,12 @@ export default function ProcessPage({ params }: { params: Promise<{ id: string }
         <MetricCard label="Ανάθεση" {...beforeVat(process.awarded_value_net, process.awarded_value, process.currency)} icon={ReceiptText} tone="green" />
         <MetricCard label="Τρέχουσα σύμβαση" {...beforeVat(process.current_contract_value_net, process.current_contract_value, process.currency)} icon={CalendarClock} tone="amber" />
         <MetricCard label="Γεωγραφία" value={process.locations.length} detail="περιοχές εκτέλεσης" icon={MapPinned} />
-        {score && <MetricCard label="Ταίριασμα με το προφίλ" value={`${Math.round(Number(score.score ?? 0))}/100`} detail="μόνο το αντικείμενο· η απόφαση είναι πιο πάνω" icon={Radar} tone="blue" />}
+        {score && <MetricCard label="Ταίριασμα με το προφίλ" value={`${Math.round(Number(score.score ?? 0))}/100`} detail="Συνάφεια αντικειμένου, ανεξάρτητη από την πιθανότητα νίκης" icon={Radar} tone="blue" />}
       </div>
 
+      </div>
       <nav className="detail-tabs" aria-label="Ενότητες ευκαιρίας">
-        {tabs.map(([value, label]) => <button key={value} type="button" className={activeTab === value ? "is-active" : ""} aria-current={activeTab === value ? "page" : undefined} onClick={() => setActiveTab(value)}>{label}</button>)}
+        {tabs.map(([value, label]) => <button key={value} type="button" className={activeTab === value ? "is-active" : ""} aria-current={activeTab === value ? "page" : undefined} onClick={() => navigate(value)}>{label}</button>)}
       </nav>
 
       <div hidden={activeTab !== "overview"} className="detail-tab-panel">
@@ -399,7 +417,12 @@ export default function ProcessPage({ params }: { params: Promise<{ id: string }
       <div hidden={activeTab !== "notes"} className="detail-tab-panel"><ObjectWorkspace objectType="procurement_processes" objectId={id} /></div>
 
       <div hidden={activeTab !== "bid"} className="detail-tab-panel">
-        <BidWorkspacePanel processId={id} />
+        <BidWorkspacePanel key={id} processId={id} active={activeTab==="bid"} lot={lot} selectLot={value => navigate("bid",value)}
+          estimate={beforeVat(process.estimated_value_net,process.estimated_value,process.currency)}
+          budgetNet={process.currency === "EUR" && process.estimated_value_net != null ? String(process.estimated_value_net) : undefined} />
+      </div>
+      <div hidden={activeTab !== "network"} className="detail-tab-panel">
+        {activeTab === "network" && <Network url={"/v1/decisions/"+id} standalone />}
       </div>
 
       <div hidden={activeTab !== "lifecycle"} className="detail-tab-panel">

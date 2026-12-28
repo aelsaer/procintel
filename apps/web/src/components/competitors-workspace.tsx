@@ -51,7 +51,8 @@ function formatDate(value: string | null | undefined): string {
 
 function evidenceBadge(competitor: CompetitorSummary) {
   if (competitor.bid_count > 0) return <Badge tone="blue">Επιβεβαιωμένη συμμετοχή</Badge>;
-  return <Badge tone="green">Επιβεβαιωμένος ανάδοχος</Badge>;
+  if (competitor.award_count > 0) return <Badge tone="green">Επιβεβαιωμένος ανάδοχος</Badge>;
+  return <Badge tone="amber">Εκτίμηση αγοράς</Badge>;
 }
 
 function CompetitorRow({
@@ -80,6 +81,8 @@ function CompetitorRow({
             <Badge tone="amber">Συνάφεια {Math.round(competitor.similarity_score)}%</Badge>
           </span>
           <strong>{competitor.name}</strong>
+          <small>{competitor.bid_count} καταγεγραμμένες συμμετοχές · {competitor.shared_buyer_count} κοινοί φορείς</small>
+          {competitor.score_evidence?.length>0 && <small>Λόγοι κατάταξης · {competitor.score_evidence.map(reason=>reason.replace("market","αγορά")).join(" · ")}</small>}
           <small>
             {competitor.afm ? `ΑΦΜ ${competitor.afm}` : "Χωρίς ΑΦΜ"} · {competitor.award_count} αναθέσεις · {competitor.buyer_count} φορείς
           </small>
@@ -272,6 +275,7 @@ export function CompetitorsWorkspace({
               <div><span className="eyebrow">Εταιρείες της αγοράς</span><h2 id="competitor-roster-title">Εταιρείες με σχετική δραστηριότητα</h2></div>
               <Badge>{competitors.length}</Badge>
             </div>
+            <p className="muted">Η κατάταξη βασίζεται στην ομοιότητα αντικειμένου, φορέων, περιοχής και αξίας. Σε ισοβαθμία προηγείται η μεγαλύτερη καταγεγραμμένη αξία. Το ποσοστό εκφράζει συνάφεια με την αγορά σας.</p>
             <div className="competitor-list">
               {competitors.map((competitor) => (
                 <CompetitorRow

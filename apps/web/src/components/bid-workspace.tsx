@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Bell, CheckCircle2, ClipboardCheck, FileBadge, Loader2, MessageSquare, Plus, RefreshCw, Send, Sparkles, Trash2 } from "lucide-react";
 import {
   ApiError,
@@ -12,6 +12,8 @@ import {
   type TenantCertificate,
 } from "@/lib/api";
 import { Badge, EmptyState } from "@/components/procurement-ui";
+import { athens, athensInstant, bidLabel, localDateTime } from "@/lib/bid-display";
+import { DecisionDesk, type LotContext } from "./decision-desk";
 import { ProposalProduction } from "@/components/proposal-production";
 import { codeLabel } from "@/lib/labels";
 
@@ -38,17 +40,17 @@ const requirementTypes: BidRequirement["requirement_type"][] = [
   "OTHER",
 ];
 
-function localDateTime(value: string | null): string {
-  if (!value) return "";
-  const date = new Date(value);
-  const offset = date.getTimezoneOffset();
-  return new Date(date.getTime() - offset * 60_000).toISOString().slice(0, 16);
-}
-
-export function BidWorkspacePanel({ processId }: { processId: string }) {
+export function BidWorkspacePanel({ processId, ...context }: { processId: string } & LotContext) {
+  function changeTime(value:string, save:(instant:string|null)=>void) {
+    try { save(value ? athensInstant(value) : null); }
+    catch (e) { setError(String(e)); }
+  }
   const [workspace, setWorkspace] = useState<BidWorkspace | null>(null);
   const [available, setAvailable] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
+  const patches = useRef(Promise.resolve());
+  const [savingDecision,setSavingDecision]=useState(false);
+  const [savedDecision,setSavedDecision]=useState("");
   const [error, setError] = useState<string | null>(null);
   const [taskTitle, setTaskTitle] = useState("");
   const [requirementTitle, setRequirementTitle] = useState("");
@@ -110,15 +112,25 @@ export function BidWorkspacePanel({ processId }: { processId: string }) {
   }
 
   function updateWorkspace(values: Partial<Pick<BidWorkspace, "status" | "decision" | "decision_rationale" | "submission_due_at">>) {
-    void mutate(
-      () =>
-        apiFetch<BidWorkspace>(`/v1/bids/${processId}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(values),
-        }),
-      setWorkspace,
-    );
+    // A rationale blur can precede a decision click. Serialize those writes
+    // and only merge the fields returned for the requested change.
+    if (values.decision) {setSavingDecision(true);setSavedDecision("");}
+    patches.current=patches.current.then(async()=>{
+      try {
+        setError(null);
+        const result=await apiFetch<BidWorkspace>(`/v1/bids/${processId}`, {
+          method:"PATCH", headers:{"Content-Type":"application/json"}, body:JSON.stringify(values),
+        });
+        setWorkspace(current=>current && {...current,...Object.fromEntries(
+          Object.keys(values).map(field=>[field,result[field as keyof BidWorkspace]])
+        )});
+        if(values.decision) setSavedDecision("Αποθηκεύτηκε για τον διαγωνισμό · "+bidLabel(result.decision));
+      } catch(reason) {
+        setError(reason instanceof Error ? reason.message : "Η αλλαγή δεν αποθηκεύτηκε.");
+      } finally {
+        if(values.decision) setSavingDecision(false);
+      }
+    });
   }
 
   function updateTask(taskId: string, values: Partial<BidTask>) {
@@ -197,19 +209,20 @@ export function BidWorkspacePanel({ processId }: { processId: string }) {
 
   return (
     <div className="bid-workspace" aria-busy={busy}>
-      <div className="bid-command-bar">
+      <div className="bid-command-bar" id="bid-command">
+        <h3>Συνολική απόφαση διαγωνισμού</h3>
         <label>
           Στάδιο
           <select value={workspace.status} onChange={(event) => updateWorkspace({ status: event.target.value as BidWorkspace["status"] })}>
-            {workspaceStatuses.map((status) => <option key={status}>{status}</option>)}
+            {workspaceStatuses.map((status) => <option key={status} value={status}>{bidLabel(status)}</option>)}
           </select>
         </label>
         <label>
-          Προθεσμία υποβολής
+          Προθεσμία υποβολής · ώρα Ελλάδας
           <input
             type="datetime-local"
             value={localDateTime(workspace.submission_due_at)}
-            onChange={(event) => updateWorkspace({ submission_due_at: event.target.value ? new Date(event.target.value).toISOString() : null })}
+            onChange={(event) => changeTime(event.target.value, submission_due_at => updateWorkspace({submission_due_at}))}
           />
         </label>
         <div className="bid-decision" role="group" aria-label="Απόφαση συμμετοχής">
@@ -219,29 +232,34 @@ export function BidWorkspacePanel({ processId }: { processId: string }) {
               <button
                 type="button"
                 key={decision}
+                aria-pressed={workspace.decision === decision}
+                aria-disabled={savingDecision}
                 className={workspace.decision === decision ? "is-active" : ""}
-                onClick={() => updateWorkspace({ decision })}
+                onClick={() => { if (!savingDecision && decision !== workspace.decision) updateWorkspace({ decision }); }}
               >
-                {decision.replace("_", " / ")}
+                {bidLabel(decision)}
               </button>
             ))}
           </div>
         </div>
       </div>
 
+      {savedDecision && <small role="status">{savedDecision}</small>}
       <label className="bid-rationale">
         Αιτιολόγηση απόφασης
         <textarea
           rows={2}
           defaultValue={workspace.decision_rationale ?? ""}
           placeholder="Κύριοι λόγοι, περιορισμοί και επόμενη ενέργεια"
-          onBlur={(event) => updateWorkspace({ decision_rationale: event.target.value || null })}
+          onBlur={(event) => {const decision_rationale=event.target.value || null; if(decision_rationale!==workspace.decision_rationale)updateWorkspace({decision_rationale});}}
         />
       </label>
       {error && <p className="form-error" role="alert">{error}</p>}
 
+      <DecisionDesk {...context} key={processId} processId={processId}
+        revision={JSON.stringify([workspace.decision,workspace.submission_due_at,workspace.requirements])} />
       <div className="bid-columns">
-        <section className="bid-section" aria-labelledby="bid-tasks-title">
+        <section className="bid-section" id="bid-tasks" aria-labelledby="bid-tasks-title">
           <div className="bid-section-heading">
             <div>
               <span>Εκτέλεση</span>
@@ -279,7 +297,7 @@ export function BidWorkspacePanel({ processId }: { processId: string }) {
                 <CheckCircle2 size={17} aria-hidden="true" />
                 <span><strong>{task.title}</strong><small>{task.priority}</small></span>
                 <select aria-label={`Κατάσταση ${task.title}`} value={task.status} onChange={(event) => updateTask(task.id, { status: event.target.value as BidTask["status"] })}>
-                  {taskStatuses.map((status) => <option key={status}>{status}</option>)}
+                  {taskStatuses.map((status) => <option key={status} value={status}>{bidLabel(status)}</option>)}
                 </select>
                 <select
                   aria-label={`Ανάθεση ${task.title}`}
@@ -290,10 +308,10 @@ export function BidWorkspacePanel({ processId }: { processId: string }) {
                   {members.map((member) => <option key={member.user_id} value={member.user_id}>{member.display_name ?? member.email}</option>)}
                 </select>
                 <input
-                  aria-label={`Προθεσμία ${task.title}`}
+                  aria-label={`Προθεσμία σε ώρα Ελλάδας ${task.title}`}
                   type="datetime-local"
                   value={localDateTime(task.due_at)}
-                  onChange={(event) => updateTask(task.id, { due_at: event.target.value ? new Date(event.target.value).toISOString() : null })}
+                  onChange={(event) => changeTime(event.target.value, due_at => updateTask(task.id, {due_at}))}
                 />
                 <button
                   className="icon-button is-danger"
@@ -311,10 +329,10 @@ export function BidWorkspacePanel({ processId }: { processId: string }) {
           </div>
         </section>
 
-        <section className="bid-section" aria-labelledby="bid-requirements-title">
+        <section className="bid-section" id="bid-requirements" aria-labelledby="bid-requirements-title">
           <div className="bid-section-heading">
             <div>
-              <span>Compliance</span>
+              <span>Έλεγχος όρων</span>
               <h3 id="bid-requirements-title">Απαιτήσεις</h3>
             </div>
             <div className="bid-heading-actions">
@@ -357,7 +375,7 @@ export function BidWorkspacePanel({ processId }: { processId: string }) {
             }}
           >
             <select aria-label="Τύπος απαίτησης" value={requirementType} onChange={(event) => setRequirementType(event.target.value as BidRequirement["requirement_type"])}>
-              {requirementTypes.map((type) => <option key={type}>{type}</option>)}
+              {requirementTypes.map((type) => <option key={type} value={type}>{bidLabel(type)}</option>)}
             </select>
             <input value={requirementTitle} onChange={(event) => setRequirementTitle(event.target.value)} placeholder="Νέα απαίτηση" aria-label="Νέα απαίτηση" />
             <button className="icon-button" type="submit" title="Προσθήκη απαίτησης" disabled={busy || !requirementTitle.trim()}><Plus size={17} /></button>
@@ -372,7 +390,7 @@ export function BidWorkspacePanel({ processId }: { processId: string }) {
                   {requirement.source_excerpt && <q>{requirement.source_excerpt}</q>}
                 </span>
                 <select aria-label={`Κατάσταση ${requirement.title}`} value={requirement.status} onChange={(event) => updateRequirement(requirement.id, { status: event.target.value as BidRequirement["status"] })}>
-                  {requirementStatuses.map((status) => <option key={status}>{status}</option>)}
+                  {requirementStatuses.map((status) => <option key={status} value={status}>{bidLabel(status)}</option>)}
                 </select>
                 <select
                   aria-label={`Υπεύθυνος ${requirement.title}`}
@@ -383,10 +401,10 @@ export function BidWorkspacePanel({ processId }: { processId: string }) {
                   {members.map((member) => <option key={member.user_id} value={member.user_id}>{member.display_name ?? member.email}</option>)}
                 </select>
                 <input
-                  aria-label={`Προθεσμία ${requirement.title}`}
+                  aria-label={`Προθεσμία σε ώρα Ελλάδας ${requirement.title}`}
                   type="datetime-local"
                   value={localDateTime(requirement.due_at)}
-                  onChange={(event) => updateRequirement(requirement.id, { due_at: event.target.value ? new Date(event.target.value).toISOString() : null })}
+                  onChange={(event) => changeTime(event.target.value, due_at => updateRequirement(requirement.id, {due_at}))}
                 />
                 <button
                   className="icon-button is-danger"
@@ -405,12 +423,12 @@ export function BidWorkspacePanel({ processId }: { processId: string }) {
         </section>
       </div>
 
-      <ProposalProduction processId={processId} />
+      <div id="bid-proposal"><ProposalProduction processId={processId} /></div>
 
       <div className="bid-collaboration-grid">
         <section className="bid-section" aria-labelledby="bid-comments-title">
           <div className="bid-section-heading">
-            <div><span>Activity</span><h3 id="bid-comments-title">Συζήτηση ομάδας</h3></div>
+            <div><span>Δραστηριότητα</span><h3 id="bid-comments-title">Συζήτηση ομάδας</h3></div>
             <MessageSquare size={17} />
           </div>
           <form
@@ -440,7 +458,7 @@ export function BidWorkspacePanel({ processId }: { processId: string }) {
               <article className="bid-comment" key={item.id}>
                 <strong>{item.author_name ?? item.author_email ?? "Μέλος ομάδας"}</strong>
                 <p>{item.body}</p>
-                <small>{new Intl.DateTimeFormat("el-GR", { dateStyle: "short", timeStyle: "short" }).format(new Date(item.created_at))}</small>
+                <small>{new Intl.DateTimeFormat("el-GR", { dateStyle: "short", timeZone: athens, timeStyle: "short" }).format(new Date(item.created_at))}</small>
               </article>
             ))}
             {!workspace.comments.length && <EmptyState title="Δεν υπάρχουν σχόλια" />}
@@ -449,7 +467,7 @@ export function BidWorkspacePanel({ processId }: { processId: string }) {
 
         <section className="bid-section" aria-labelledby="bid-reminders-title">
           <div className="bid-section-heading">
-            <div><span>Schedule</span><h3 id="bid-reminders-title">Υπενθυμίσεις</h3></div>
+            <div><span>Πρόγραμμα</span><h3 id="bid-reminders-title">Υπενθυμίσεις</h3></div>
             <Bell size={17} />
           </div>
           <form
@@ -463,7 +481,7 @@ export function BidWorkspacePanel({ processId }: { processId: string }) {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
-                      remind_at: new Date(remindAt).toISOString(),
+                      remind_at: athensInstant(remindAt),
                       assigned_user_id: reminderUserId || null,
                       channel: "IN_APP",
                     }),
@@ -474,7 +492,7 @@ export function BidWorkspacePanel({ processId }: { processId: string }) {
               );
             }}
           >
-            <input aria-label="Ημερομηνία υπενθύμισης" type="datetime-local" value={remindAt} onChange={(event) => setRemindAt(event.target.value)} />
+            <input aria-label="Ημερομηνία υπενθύμισης · ώρα Ελλάδας" type="datetime-local" value={remindAt} onChange={(event) => setRemindAt(event.target.value)} />
             <select aria-label="Παραλήπτης υπενθύμισης" value={reminderUserId} onChange={(event) => setReminderUserId(event.target.value)}>
               <option value="">Εμένα</option>
               {members.map((member) => <option key={member.user_id} value={member.user_id}>{member.display_name ?? member.email}</option>)}
@@ -485,7 +503,7 @@ export function BidWorkspacePanel({ processId }: { processId: string }) {
             {workspace.reminders.map((reminder) => (
               <div className="bid-list-row" key={reminder.id}>
                 <Bell size={16} />
-                <span><strong>{new Intl.DateTimeFormat("el-GR", { dateStyle: "medium", timeStyle: "short" }).format(new Date(reminder.remind_at))}</strong><small>{codeLabel(reminder.channel)}{reminder.last_error?.message ? ` · ${reminder.last_error.message}` : ""}</small></span>
+                <span><strong>{new Intl.DateTimeFormat("el-GR", { dateStyle: "medium", timeZone: athens, timeStyle: "short" }).format(new Date(reminder.remind_at))}</strong><small>{codeLabel(reminder.channel)}{reminder.last_error?.message ? ` · ${reminder.last_error.message}` : ""}</small></span>
                 <Badge tone={reminder.status === "FAILED" ? "red" : reminder.status === "PENDING" ? "amber" : reminder.status === "SENT" ? "green" : "neutral"}>{codeLabel(reminder.status)}</Badge>
                 {reminder.status === "FAILED" ? <button className="icon-button" type="button" title="Επανάληψη αποστολής" disabled={busy} onClick={() => void mutate(
                   async () => {

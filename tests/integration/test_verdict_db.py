@@ -144,7 +144,9 @@ async def test_verdict_endpoint_reads_profile_deadlines_and_awards(monkeypatch) 
             # A Go stored days ago turns to "think about it" once fewer than
             # five days are left, as the tender page says, without a rescore.
             soon = now + timedelta(days=2)
+            acts["uncorrected"]=act("ours",submission_deadline=now+timedelta(days=10),publication_date=today-timedelta(days=1))
             async with engine.begin() as conn:
+                await conn.execute(procurement_acts.insert().values(**acts["uncorrected"]))
                 await conn.execute(sa.update(tender_verdicts).where(
                     tender_verdicts.c.tenant_id == tenant, tender_verdicts.c.process_id == processes["ours"],
                 ).values(verdict="GO", headline="Αξίζει να το δείτε."))
@@ -156,6 +158,11 @@ async def test_verdict_endpoint_reads_profile_deadlines_and_awards(monkeypatch) 
             assert ours["verdict_headline"].startswith("Λίγος χρόνος για την προσφορά")
             page = (await client.get(f"/v1/bid-reports/{processes['ours']}/verdict")).json()
             assert page["verdict"] == "CONSIDER"
+            from services.assistant.queries import open_tenders
+            async with engine.begin() as conn:
+                query=await open_tenders(conn,tenant_id=tenant,scope=None,within_days=3,verdict="CONSIDER")
+                assert any(r["process_id"]==str(processes["ours"]) for r in query["rows"])
+                assert not (await open_tenders(conn,tenant_id=tenant,scope=None,within_days=None,verdict="GO"))["rows"]
     finally:
         async with engine.begin() as conn:
             ids = [row["id"] for row in acts.values()]

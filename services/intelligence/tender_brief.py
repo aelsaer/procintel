@@ -9,6 +9,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Iterable
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -142,6 +143,8 @@ def _format_money(value: Decimal | float | int | str | None, currency: str | Non
 def _format_date(value: date | datetime | None) -> str | None:
     if value is None:
         return None
+    if isinstance(value, datetime) and value.tzinfo is not None:
+        return value.astimezone(ZoneInfo("Europe/Athens")).strftime("%d/%m/%Y %H:%M ώρα Ελλάδας")
     return value.strftime("%d/%m/%Y %H:%M") if isinstance(value, datetime) else value.strftime("%d/%m/%Y")
 
 
@@ -408,6 +411,8 @@ def _build_summary(
 
     procedure = details.get("procedure_type") or primary["procedure_type"]
     if procedure:
+        procedure = {"OPEN": "Ανοικτή διαδικασία", "RESTRICTED": "Κλειστή διαδικασία",
+                     "DIRECT": "Απευθείας ανάθεση", "NEGOTIATED": "Διαπραγμάτευση"}.get(str(procedure), procedure)
         key_points.append({"label": "Διαδικασία", "value": str(procedure), "source": "KHMDHS"})
     if details.get("award_criterion"):
         key_points.append({"label": "Κριτήριο ανάθεσης", "value": str(details["award_criterion"]), "source": "KHMDHS"})

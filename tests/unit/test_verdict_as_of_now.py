@@ -18,10 +18,10 @@ def test_a_go_with_little_time_left_becomes_consider_as_on_the_tender_page():
     assert as_of_now(GO_WITH_PARTNER, "Με συνεργάτη.", NOW + timedelta(days=2), now=NOW)[0] == CONSIDER
 
 
-def test_other_verdicts_passed_or_missing_deadlines_are_left_alone():
+def test_passed_deadlines_close_bids():
     assert as_of_now(SKIP, "Όχι.", NOW + timedelta(days=1), now=NOW) == (SKIP, "Όχι.")
-    assert as_of_now(GO, "Πηγαίνετε.", NOW - timedelta(days=1), now=NOW) == (GO, "Πηγαίνετε.")
-    assert as_of_now(GO, "Πηγαίνετε.", None, now=NOW) == (GO, "Πηγαίνετε.")
+    assert as_of_now(GO, "Πηγαίνετε.", NOW - timedelta(days=1), now=NOW)[0] == SKIP
+    assert as_of_now(GO, "Πηγαίνετε.", None, now=NOW)[0] == CONSIDER
     assert as_of_now(None, None, NOW + timedelta(days=1), now=NOW) == (None, None)
     # A deadline stored without a time zone is read as UTC.
     assert as_of_now(GO, "Πηγαίνετε.", datetime(2026, 12, 26, 12, 0), now=NOW)[0] == CONSIDER

@@ -47,6 +47,7 @@ from services.search_index.lexical import (
     taxonomy_cpv_patterns,
 )
 from services.product.entitlements import EntitlementLimitExceeded, consume_entitlement
+from services.product.notices import notice_order,open_lot_sql,stale_advice_sql
 from services.product.verdict import as_of_now
 
 from ..auth import get_current_user, require_role
@@ -83,6 +84,8 @@ class OpportunityIntelligenceResponse(BaseModel):
     buyer_id: str | None
     buyer_name: str | None
     amount: Decimal | None
+    amount_basis: str | None = None
+    currency: str = 'EUR'
     deadline: datetime | None
     adam: str | None
     official_url: str | None
@@ -97,6 +100,7 @@ class OpportunityIntelligenceResponse(BaseModel):
     verdict: str | None = None
     verdict_headline: str | None = None
     verdict_certainty: str | None = None
+    verdict_computed_at: datetime | None = None
 
 
 class RelationshipNode(BaseModel):
@@ -337,19 +341,23 @@ async def tenant_opportunities(
     rows = (await conn.execute(sa.text(
         f"""
         WITH open_act AS MATERIALIZED (
-            SELECT a.id, a.process_id, a.amount_gross, a.amount_net,
+            SELECT a.id, a.process_id,
+                   FIRST_VALUE(a.amount_net) OVER notice AS amount_net,
+                   FIRST_VALUE(a.amount_gross) OVER notice AS amount_gross,
                    a.publication_date, a.submission_date, a.decision_date,
-                   MAX(a.submission_deadline) OVER (PARTITION BY a.process_id) AS process_deadline
+                   FIRST_VALUE(a.id) OVER notice AS notice_id,
+                   FIRST_VALUE(a.submission_deadline) OVER notice AS process_deadline
             FROM procurement_acts a
-            WHERE a.act_type IN ('REQUEST', 'APPROVED_REQUEST', 'NOTICE')
+            WHERE a.act_type IN ('REQUEST', 'APPROVED_REQUEST', 'NOTICE','TED_NOTICE')
               AND a.process_id IS NOT NULL
               AND {scope_sql}
               AND {eligible_act_sql("a")}
+            WINDOW notice AS (PARTITION BY a.process_id ORDER BY {notice_order("a")})
         ),
         open_process AS (
             SELECT a.process_id,
-                   MAX(a.amount_gross) AS amount,
-                   MAX(a.process_deadline) AS deadline,
+                   MAX(a.amount_net) AS net, MAX(a.amount_gross) AS gross,
+                   a.notice_id,MAX(a.process_deadline) AS deadline,
                    MAX(COALESCE(a.publication_date, a.submission_date, a.decision_date)) AS last_event_date
             FROM open_act a
             WHERE (a.process_deadline IS NULL OR a.process_deadline >= CURRENT_TIMESTAMP)
@@ -361,10 +369,7 @@ async def tenant_opportunities(
                   CAST(:date_to AS DATE) IS NULL
                   OR COALESCE(a.publication_date, a.submission_date, a.decision_date) <= CAST(:date_to AS DATE)
               )
-              AND (
-                  CAST(:amount_min AS NUMERIC) IS NULL
-                  OR COALESCE(a.amount_gross, a.amount_net, 0) >= CAST(:amount_min AS NUMERIC)
-              )
+
               AND (
                   CAST(:nuts_like AS TEXT) IS NULL
                   OR EXISTS (
@@ -385,7 +390,7 @@ async def tenant_opportunities(
                         )
                   )
               )
-            GROUP BY a.process_id
+            GROUP BY a.process_id,a.notice_id
         ),
         act_summary AS (
             -- LIMIT 1 keeps this a lookup per open process: written as NOT
@@ -413,23 +418,29 @@ async def tenant_opportunities(
                   )
                   AND {eligible_act_sql("completed")}
                 LIMIT 1
-            ), FALSE)
+            ), FALSE) OR {open_lot_sql("open_process")}
         ),
         candidate AS (
             SELECT pp.id AS process_id, pp.title, pp.buyer_entity_id,
                    buyer.canonical_name AS buyer_name,
-                   COALESCE(pp.estimated_value, acts.amount) AS amount,
+                   COALESCE(acts.net, acts.gross, pp.estimated_value) AS amount,
+                   CASE WHEN acts.net IS NOT NULL THEN 'NET'
+                        WHEN COALESCE(acts.gross, pp.estimated_value) IS NOT NULL THEN 'GROSS' END AS amount_basis,
+                   COALESCE(pp.currency,'EUR') AS currency,
                    acts.deadline, acts.last_event_date,
                    score.total_score, score.cpv_company_fit_score, score.buyer_affinity_score,
                    score.timing_score, score.competitive_attractiveness_score,
                    score.contract_value_fit_score, score.data_confidence_score, score.evidence,
                    pipe.stage AS pipeline_stage,
                    stored.verdict, stored.headline AS verdict_headline, stored.certainty AS verdict_certainty,
+                   {stale_advice_sql("stored")} AS source_changed,
+                   stored.computed_at AS verdict_computed_at,
                    CASE stored.verdict
                        WHEN 'GO' THEN 0 WHEN 'GO_WITH_PARTNER' THEN 1 WHEN 'SKIP' THEN 3 ELSE 2
                    END AS verdict_order
             FROM act_summary acts
             JOIN procurement_processes pp ON pp.id = acts.process_id
+                AND (CAST(:amount_min AS NUMERIC) IS NULL OR COALESCE(acts.net, acts.gross, pp.estimated_value, 0) >= CAST(:amount_min AS NUMERIC))
             LEFT JOIN business_profiles profile
                 ON profile.tenant_id = CAST(:tenant_id AS uuid)
             LEFT JOIN entities buyer ON buyer.id = pp.buyer_entity_id
@@ -535,10 +546,12 @@ async def tenant_opportunities(
         official_url, document_url = links_for_display_identifier("ADAM", row.adam)
         # As the tender page says it today, not as it was when the tender was scored.
         verdict, verdict_headline = as_of_now(row.verdict, row.verdict_headline, row.deadline)
+        if row.source_changed and verdict in ("GO","GO_WITH_PARTNER"):
+            verdict,verdict_headline="CONSIDER","Ελέγξτε την τρέχουσα έκδοση και τα τεκμήρια."
         results.append(OpportunityIntelligenceResponse(
             process_id=str(row.process_id), title=row.title,
             buyer_id=str(row.buyer_entity_id) if row.buyer_entity_id else None, buyer_name=row.buyer_name,
-            amount=row.amount, deadline=row.deadline, adam=row.adam,
+            amount=row.amount, amount_basis=row.amount_basis, currency=row.currency, deadline=row.deadline, adam=row.adam,
             official_url=official_url, document_url=document_url,
             cpv_codes=row.cpv_codes or [], locations=row.locations or [],
             score=row.total_score,
@@ -553,6 +566,7 @@ async def tenant_opportunities(
                 "effect": "Opportunity remains visible while tenant scoring is prepared",
             }],
             pipeline_stage=row.pipeline_stage,
+            verdict_computed_at=row.verdict_computed_at,
             verdict=verdict, verdict_headline=verdict_headline, verdict_certainty=row.verdict_certainty,
         ))
     # Keep the list's order: Go first, then by score, as the query sorted it.

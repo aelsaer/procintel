@@ -22,6 +22,11 @@ def recommended_actions(
     partner_for: Iterable[str] = (),
 ) -> list[dict[str, str]]:
     """What to do now. A tender to skip gets no homework."""
+    if verdict in ("WATCH", "CHECK_INVITATION"):
+        return [{"type": "LEAD", "priority": "NORMAL", "label": (
+            "Επιβεβαιώστε την πρόσκληση με τον φορέα." if verdict == "CHECK_INVITATION"
+            else "Παρακολουθήστε τη δημοσίευση διακήρυξης."
+        )}]
     if verdict == SKIP:
         return [{
             "type": "DECISION", "priority": "NORMAL",
@@ -72,6 +77,7 @@ def recommended_actions(
 _ATHENS = ZoneInfo("Europe/Athens")
 VERDICT_LABELS = {
     "GO": "ΣΥΜΜΕΤΟΧΗ",
+    "WATCH": "ΠΑΡΑΚΟΛΟΥΘΗΣΗ", "CHECK_INVITATION": "ΕΛΕΓΧΟΣ ΠΡΟΣΚΛΗΣΗΣ",
     "GO_WITH_PARTNER": "ΣΥΜΜΕΤΟΧΗ ΜΕ ΣΥΝΕΡΓΑΤΗ",
     "CONSIDER": "ΧΡΕΙΑΖΕΤΑΙ ΣΚΕΨΗ",
     "SKIP": "ΟΧΙ",

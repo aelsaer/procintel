@@ -80,3 +80,12 @@ def test_place_of_performance_shows_a_region_name_instead_of_a_nuts_code():
     )
     place = next(point for point in summary["key_points"] if point["label"] == "Τόπος εκτέλεσης")
     assert place["value"] == "Αττική, Θεσσαλονίκη, XX9"
+
+
+def test_tender_deadline_uses_athens_time_in_winter_and_summer():
+    from datetime import date, datetime, timezone
+    from services.intelligence.tender_brief import _format_date
+
+    assert _format_date(datetime(2026, 12, 4, 22, 40, tzinfo=timezone.utc)) == "05/12/2026 00:40 ώρα Ελλάδας"
+    assert _format_date(datetime(2026, 7, 4, 10, 5, tzinfo=timezone.utc)) == "04/07/2026 13:05 ώρα Ελλάδας"
+    assert _format_date(date(2026, 12, 4)) == "04/12/2026"

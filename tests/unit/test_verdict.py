@@ -55,12 +55,12 @@ def test_open_market_in_our_field_is_a_go() -> None:
     assert result.recommendation == "BID"
 
 
-def test_go_says_when_nobody_read_the_requirements_yet() -> None:
+def test_review_when_nobody_read_the_requirements_yet() -> None:
     for requirements in ((), (requirement("TECHNICAL", "UNREVIEWED"),)):
         result = decide(facts(requirements=requirements), signals("OPEN"))
-        assert result.verdict == "GO"
+        assert result.verdict == "CONSIDER"
         assert "ελέγξτε τις απαιτήσεις" in result.headline
-        assert result.certainty == "MEDIUM"
+        assert result.certainty == "LOW"
 
 
 def test_one_company_that_gets_everything_is_a_skip_and_is_named() -> None:
@@ -154,7 +154,7 @@ def test_little_time_left() -> None:
 
 def test_a_request_for_funds_is_not_a_call_for_bids_yet() -> None:
     early = decide(facts(announced=False, deadline=None), signals("OPEN"))
-    assert (early.verdict, early.decided_by) == ("CONSIDER", "NOT_ANNOUNCED")
+    assert (early.verdict, early.decided_by) == ("WATCH", "NOT_ANNOUNCED")
     assert "Δεν έχει προκηρυχθεί ακόμη" in early.headline and "περίπου τους μισούς" in early.headline
     # Where newcomers never win, it is not worth watching either.
     assert decide(facts(announced=False, deadline=None), signals("LOCKED")).verdict == "SKIP"
@@ -286,7 +286,7 @@ def test_without_vat_free_amount_the_budget_is_taken_without_standard_vat() -> N
 
 def test_direct_awards_are_not_judged_by_the_cost_of_a_tender() -> None:
     result = decide(
-        facts(procedure="Απευθείας ανάθεση", budget_net=Decimal(10000), bid_cost=Decimal(5000), margin_pct=Decimal(10)),
+        facts(access={"INVITATION":"CONFIRMED"}, procedure="Απευθείας ανάθεση", budget_net=Decimal(10000), bid_cost=Decimal(5000), margin_pct=Decimal(10)),
         signals("OPEN"),
     )
     assert result.decided_by == "GOOD_ODDS"
@@ -309,7 +309,7 @@ def request(**changes) -> TenderFacts:
 
 def test_small_request_says_to_ask_the_buyer_before_it_signs() -> None:
     result = decide(request(), signals("OPEN"))
-    assert (result.verdict, result.decided_by) == ("GO", "LIKELY_DIRECT_AWARD")
+    assert (result.verdict, result.decided_by) == ("CHECK_INVITATION", "LIKELY_DIRECT_AWARD")
     assert "απευθείας ανάθεση" in result.headline and "19/01/2027" in result.headline
     assert "9 στα 10" in result.headline and "να σας στείλει την πρόσκληση" in result.headline
 
@@ -322,8 +322,8 @@ def test_direct_award_odds_are_worded_for_awards_when_compared_with_awards() -> 
 
 
 def test_request_with_contested_odds_or_outside_the_region_is_only_worth_a_thought() -> None:
-    assert decide(request(), signals("CONTESTED")).verdict == "CONSIDER"
-    assert decide(request(region_match=False), signals("OPEN")).verdict == "CONSIDER"
+    assert decide(request(), signals("CONTESTED")).verdict == "CHECK_INVITATION"
+    assert decide(request(region_match=False), signals("OPEN")).verdict == "CHECK_INVITATION"
 
 
 def test_request_from_a_buyer_that_keeps_its_suppliers_is_still_a_skip() -> None:
@@ -332,12 +332,12 @@ def test_request_from_a_buyer_that_keeps_its_suppliers_is_still_a_skip() -> None
 
 def test_request_without_odds_still_says_what_to_do() -> None:
     result = decide(request(), unknown())
-    assert (result.verdict, result.decided_by, result.certainty) == ("CONSIDER", "LIKELY_DIRECT_AWARD", "LOW")
+    assert (result.verdict, result.decided_by, result.certainty) == ("CHECK_INVITATION", "LIKELY_DIRECT_AWARD", "LOW")
 
 
 def test_request_past_its_usual_window_may_already_be_given() -> None:
     result = decide(request(requested_on=date(2026, 10, 1)), signals("OPEN"))
-    assert (result.verdict, result.certainty) == ("CONSIDER", "LOW")
+    assert (result.verdict, result.certainty) == ("CHECK_INVITATION", "LOW")
     assert "μπορεί να έχει ήδη δοθεί" in result.headline
 
 
@@ -370,7 +370,7 @@ def test_call_off_under_a_framework_agreement_is_a_skip() -> None:
 
 def test_repeat_of_another_suppliers_contract_names_it_and_is_only_worth_a_thought() -> None:
     result = decide(request(repeat=REPEAT), signals("OPEN"))
-    assert (result.verdict, result.decided_by) == ("CONSIDER", "CURRENT_SUPPLIER")
+    assert (result.verdict, result.decided_by) == ("CHECK_INVITATION", "CURRENT_SUPPLIER")
     assert "ΒΗΤΑ ΑΕ" in result.headline and "03/02/2026" in result.headline
     assert "(CPV 72)" in result.headline and "περίπου 1 στις 10 φορές" in result.headline
 
@@ -381,15 +381,15 @@ def test_repeat_where_newcomers_almost_never_win_is_a_skip_and_open_ones_change_
     assert decide(request(repeat={**REPEAT, "new_supplier_pct": 31.4}), signals("OPEN")).decided_by == "LIKELY_DIRECT_AWARD"
 
 
-def test_repeat_of_the_companys_own_contract_is_a_go() -> None:
+def test_own_repeat_needs_invitation() -> None:
     result = decide(request(repeat={**REPEAT, "yours": True}), signals("LOCKED"))
-    assert (result.verdict, result.decided_by) == ("GO", "YOUR_REPEAT")
+    assert (result.verdict, result.decided_by) == ("CHECK_INVITATION", "YOUR_REPEAT")
     assert "από εσάς" in result.headline
 
 
 def test_repeat_past_its_signing_window_may_already_be_given() -> None:
     result = decide(request(repeat=REPEAT, requested_on=date(2026, 10, 1)), signals("OPEN"))
-    assert (result.verdict, result.decided_by, result.certainty) == ("CONSIDER", "LIKELY_DIRECT_AWARD", "LOW")
+    assert (result.verdict, result.decided_by, result.certainty) == ("CHECK_INVITATION", "LIKELY_DIRECT_AWARD", "LOW")
 
 
 def test_the_buyers_current_supplier_is_told_to_go_not_that_the_door_is_closed() -> None:
@@ -428,12 +428,13 @@ def test_terms_the_model_read_are_named_to_confirm_but_never_rule_out() -> None:
         {"kind": "CERTIFICATE", "requirement": "Πιστοποίηση ISO 27001:2022", "threshold": None,
          "company_status": "NOT_MET"},
         {"kind": "TURNOVER", "requirement": "Κύκλος εργασιών", "threshold": "≥ 200.000 €", "company_status": "UNKNOWN"},
-        {"kind": "REGISTRATION", "requirement": "Εγγραφή στο ΓΕΜΗ", "threshold": None, "company_status": "MET"},
+        {"kind": "REGISTRATION", "requirement": "Εγγραφή στο ΓΕΜΗ", "threshold": None, "company_status": "MET",
+         "document_id": "d", "page_number": 2, "quote": "ΓΕΜΗ", "quote_found": "EXACT"},
     ]})
     result = decide(facts(requirements=tuple(read)), signals("OPEN"))
     # The model's "not met" alone never makes it a Skip or a gap.
-    assert (result.verdict, result.decided_by) == ("GO", "GOOD_ODDS")
-    assert result.headline.endswith("επιβεβαιώστε ότι έχετε: Κύκλος εργασιών: ≥ 200.000 €, ISO 27001:2022.")
+    assert (result.verdict, result.decided_by) == ("CONSIDER", "REVIEW_REQUIREMENTS")
+    assert result.headline.endswith("Επιβεβαιώστε ότι έχετε: Κύκλος εργασιών: ≥ 200.000 €, ISO 27001:2022.")
     answers = {answer.key: answer for answer in result.answers}
     assert answers["can_bid"].answer.endswith(
         "Διαβάσαμε τους όρους της διακήρυξης. Επιβεβαιώστε ότι έχετε: Κύκλος εργασιών: ≥ 200.000 €, ISO 27001:2022."
@@ -466,3 +467,21 @@ def test_a_buyer_awarding_this_kind_of_work_for_the_first_time_is_never_a_skip_o
     # Open odds are unaffected.
     open_first = BidSignals(**{**signals("OPEN").__dict__, "first_purchase": True})
     assert decide(facts(), open_first).decided_by == "GOOD_ODDS"
+
+
+def test_incumbency_does_not_override_readiness():
+    from services.intelligence.requirement_reader import checklist_items
+
+    def existing(**kw):
+        return decide(facts(own_supplier_ids=frozenset({"alfa"}), **kw), signals("LOCKED"))
+
+    assert existing(deadline=NOW + timedelta(days=2)).decided_by == "LITTLE_TIME"
+    assert existing(requirements=(requirement("CERTIFICATE", "MISSING"),)).verdict == "GO_WITH_PARTNER"
+    assert existing(deadline=NOW).verdict == "SKIP"
+    assert existing(amount_max=1000, region_match=False).partner_for == ["μέγεθος σύμβασης", "τοπική παρουσία"]
+    for found in ("MISSING", "CLOSE", None):
+        terms = checklist_items({"requirements": [{
+            "kind": "REGISTRATION", "requirement": "ΓΕΜΗ", "company_status": "MET", "quote_found": found,
+            "document_id": "d", "page_number": 2, "quote": "ΓΕΜΗ", "reserved_to": "X",
+        }]})
+        assert existing(requirements=tuple(terms)).decided_by == "REVIEW_REQUIREMENTS"

@@ -349,6 +349,8 @@ async def generate_proposal(
     tenant_id = tenant_uuid(user)
     user_id = await ensure_workspace_user(conn, user)
     workspace = await _workspace(conn, process_id=process_id, tenant_id=tenant_id)
+    if workspace.decision!="BID":
+        raise HTTPException(409,"Επιβεβαιώστε την απόφαση BID πριν δημιουργήσετε προσχέδιο.")
     try:
         await consume_entitlement(
             conn,
@@ -552,6 +554,8 @@ async def update_proposal_section(
         raise HTTPException(status_code=422, detail="Unsupported proposal section status")
     values = body.model_dump(exclude_unset=True)
     change_summary = values.pop("change_summary", None)
+    if any(field in values and values[field] != getattr(current,field) for field in ("body","title")):
+        values["status"] = "IN_REVIEW"
     next_body = values.get("body", current.body)
     next_citations = list(current.citations or [])
     version = current.current_version + 1

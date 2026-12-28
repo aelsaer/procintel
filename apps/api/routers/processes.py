@@ -19,6 +19,8 @@ from services.analytics.unit_prices import benchmark_line
 from packages.schemas.responses import ProcessDetailResponse, ProcessTimelineResponse, TimelineNode
 from services.intelligence.tender_brief import load_tender_publication_bundle
 from services.product.what_changed import tender_changes
+from services.product.notices import notice_order
+from services.analytics.quality_gate import eligible_act_sql
 
 from ..db import get_conn
 from ..queries import load_identifiers, parse_uuid_or_422
@@ -67,11 +69,15 @@ async def get_process(process_id: str, conn: AsyncConnection = Depends(get_conn)
     # The process columns keep the amounts with VAT; every other figure in the
     # product is before VAT, so read the same acts' net amounts too.
     net = (await conn.execute(text(
-        """
-        SELECT
-          (SELECT a.amount_net FROM procurement_acts a
-            WHERE a.process_id = :pid AND a.is_current AND a.act_type IN ('NOTICE', 'REQUEST') AND a.amount_net IS NOT NULL
-            ORDER BY (a.act_type = 'NOTICE') DESC, a.publication_date DESC NULLS LAST, a.id LIMIT 1) AS estimated,
+        f"""
+        WITH estimate AS (
+          SELECT a.amount_net, a.amount_gross FROM procurement_acts a
+          WHERE a.process_id=:pid AND a.act_type IN ('NOTICE','TED_NOTICE','REQUEST','APPROVED_REQUEST')
+            AND {eligible_act_sql("a")}
+          ORDER BY {notice_order("a")} LIMIT 1
+        )
+        SELECT (SELECT amount_net FROM estimate) AS estimated,
+          (SELECT amount_gross FROM estimate) AS gross,
           (SELECT a.amount_net FROM procurement_acts a
             WHERE a.process_id = :pid AND a.is_current AND a.act_type = 'AWARD' AND a.amount_net IS NOT NULL
             ORDER BY COALESCE(a.decision_date, a.publication_date) DESC NULLS LAST, a.id LIMIT 1) AS awarded,
@@ -95,7 +101,7 @@ async def get_process(process_id: str, conn: AsyncConnection = Depends(get_conn)
         title=data["title"],
         lifecycle_status=data["lifecycle_status"],
         record_status=data["record_status"],
-        estimated_value=data["estimated_value"],
+        estimated_value=net["gross"] if net["gross"] is not None else data["estimated_value"],
         awarded_value=data["awarded_value"],
         current_contract_value=data["current_contract_value"],
         estimated_value_net=net["estimated"],

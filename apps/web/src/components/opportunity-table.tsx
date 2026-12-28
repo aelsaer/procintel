@@ -10,10 +10,12 @@ type VerdictFilter = "WORTH" | VerdictValue | "ALL";
 type SortKey = "match" | "deadline" | "amount";
 
 const FILTERS: Array<{ key: VerdictFilter; label: string; matches: (verdict: VerdictValue | null) => boolean }> = [
-  { key: "WORTH", label: "Αξίζουν", matches: (verdict) => verdict !== "SKIP" },
+  { key: "WORTH", label: "Για αξιολόγηση", matches: (verdict) => verdict !== "SKIP" && verdict !== "WATCH" && verdict !== "CHECK_INVITATION" },
   { key: "GO", label: "Ναι", matches: (verdict) => verdict === "GO" },
   { key: "GO_WITH_PARTNER", label: "Με συνεργάτη", matches: (verdict) => verdict === "GO_WITH_PARTNER" },
   { key: "CONSIDER", label: "Θέλει σκέψη", matches: (verdict) => verdict === "CONSIDER" },
+  { key: "WATCH", label: "Προς παρακολούθηση", matches: (v) => v === "WATCH" },
+  { key: "CHECK_INVITATION", label: "Πρόσκληση", matches: (v) => v === "CHECK_INVITATION" },
   { key: "SKIP", label: "Όχι", matches: (verdict) => verdict === "SKIP" },
   { key: "ALL", label: "Όλοι", matches: () => true },
 ];
@@ -31,13 +33,13 @@ function amountOf(item: OpportunityIntelligenceResponse): number | null {
   return value === null || Number.isNaN(value) ? null : value;
 }
 
-function money(value: number | null): string {
+function money(value: number | null, currency = "EUR"): string {
   if (value === null) return "—";
-  return new Intl.NumberFormat("el-GR", { style: "currency", currency: "EUR", maximumFractionDigits: 0 }).format(value);
+  return new Intl.NumberFormat("el-GR", { style: "currency", currency, maximumFractionDigits: 2 }).format(value);
 }
 
 function day(value: string): string {
-  return new Intl.DateTimeFormat("el-GR", { day: "numeric", month: "short", year: "numeric" }).format(new Date(value));
+  return new Intl.DateTimeFormat("el-GR", { timeZone:"Europe/Athens", day: "numeric", month: "short", year: "numeric" }).format(new Date(value));
 }
 
 /** The tenders worth a look as one table: the verdict first, then what it is, its value
@@ -75,7 +77,10 @@ export function OpportunityTable({
       });
     }
     if (sort === "amount") {
-      return [...kept].sort((left, right) => (amountOf(right) ?? -1) - (amountOf(left) ?? -1));
+      // Do not compare gross with net or assume an exchange rate.
+      const group = (item: OpportunityIntelligenceResponse) =>
+        amountOf(item) == null ? "3" : (item.amount_basis === "NET" ? "0" : item.amount_basis === "GROSS" ? "1" : "2") + (item.currency || "EUR");
+      return [...kept].sort((a, b) => group(a).localeCompare(group(b)) || (amountOf(b) ?? 0) - (amountOf(a) ?? 0));
     }
     return kept;
   }, [opportunities, filter, sort]);
@@ -83,6 +88,11 @@ export function OpportunityTable({
   return (
     <section className="opportunity-table-panel" aria-label="Διαγωνισμοί για την εταιρεία σας">
       <div className="opportunity-table-tools">
+        <label className="compact-verdict">Απόφαση
+          <select value={filter} onChange={event => { setFilter(event.target.value as VerdictFilter); setShown(PAGE); }}>
+            {FILTERS.map(({key,label}) => <option value={key} key={key}>{label} ({counts.get(key)})</option>)}
+          </select>
+        </label>
         <div className="verdict-filters" role="group" aria-label="Φίλτρο απόφασης">
           {FILTERS.filter(({ key }) => key === "WORTH" || key === "ALL" || (counts.get(key) ?? 0) > 0).map(({ key, label }) => (
             <button
@@ -104,10 +114,11 @@ export function OpportunityTable({
         </label>
       </div>
 
+      {sort === "amount" && <small>Καθαρή αξία πρώτα, μετά ποσά με ΦΠΑ και άγνωστης βάσης. Ξεχωριστή κατάταξη ανά νόμισμα.</small>}
       {rows.length === 0 ? (
         <p className="opportunity-list-note">
           {filter === "WORTH"
-            ? "Κανένας ανοιχτός διαγωνισμός δεν αξίζει τον χρόνο σας αυτή τη στιγμή."
+            ? "Δεν υπάρχουν ανοιχτοί διαγωνισμοί για αξιολόγηση με αυτά τα φίλτρα."
             : "Κανένας διαγωνισμός με αυτή την απόφαση."}
         </p>
       ) : (
@@ -136,8 +147,10 @@ export function OpportunityTable({
                     <Link className="opportunity-title" href={`/processes/${item.process_id}`}>{item.title ?? "Χωρίς τίτλο"}</Link>
                     <span className="opportunity-buyer">{item.buyer_name ?? "Άγνωστος φορέας"}</span>
                     {item.verdict_headline && <span className="opportunity-reason">{item.verdict_headline}</span>}
+                    {item.verdict_computed_at && <small>Αξιολόγηση {day(item.verdict_computed_at)}</small>}
                   </td>
-                  <td className="is-number" data-label="Αξία">{money(amountOf(item))}</td>
+                  <td className="is-number" data-label="Αξία">{money(amountOf(item), item.currency)}
+                    {amountOf(item) != null && <small className="amount-basis">{item.amount_basis === "NET" ? "χωρίς ΦΠΑ" : item.amount_basis === "GROSS" ? "με ΦΠΑ" : "άγνωστη βάση ΦΠΑ"}</small>}</td>
                   <td data-label="Λήξη">
                     {item.deadline
                       ? <span className={expired ? "deadline is-expired" : "deadline"}>{expired ? "Έληξε " : ""}{day(item.deadline)}</span>

@@ -34,6 +34,7 @@ from packages.domain.tables import (
     users,
 )
 
+from services.product.notices import scope_info
 from ..auth import get_current_user, require_role
 from ..db import get_tenant_scoped_conn
 from ..deps import get_http_client
@@ -593,14 +594,7 @@ async def ensure_bid_workspace(
         raise HTTPException(status_code=404, detail="procurement process not found")
     tenant_id = tenant_uuid(user)
     user_id = await ensure_workspace_user(conn, user)
-    default_deadline = (
-        await conn.execute(
-            sa.select(sa.func.min(procurement_acts.c.submission_deadline)).where(
-                procurement_acts.c.process_id == process_id,
-                procurement_acts.c.submission_deadline.is_not(None),
-            )
-        )
-    ).scalar_one_or_none()
+    default_deadline = (await scope_info(conn,dict(process=process_id,lot="ALL")))["deadline"]
     workspace_id = uuid.uuid4()
     actual_id = (
         await conn.execute(
