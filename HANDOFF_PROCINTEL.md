@@ -1,3 +1,110 @@
+## 28 December — the 27 December work is committed and pushed
+
+The decision desk and UX work from 27 December is commit `9073e1a` on
+`bid-intelligence-dec-2026`, pushed to GitHub as a backup. Before the commit,
+1,077 unit and contract tests, TypeScript and ESLint passed. Migrations 77–79
+are still **not** applied to the live database, and the running API, web app
+and worker still run `393ff38`. Rolling it out needs a separate approval.
+
+## Resume here · 27 December 2026 · after the UX review
+
+The ProcIntel working tree contains the local decision and UX changes on
+`bid-intelligence-dec-2026`. The [desk guide](docs/architecture/decision-desk.md)
+describes the workflow. On this workstation the
+[verification checklist](../reports/procintel-review-2026-12-27/ProcIntel-UX-verification.md)
+and [before and after views](../reports/procintel-review-2026-12-27/ProcIntel-UX-changes.pdf)
+record the results. No evaluator, live database, deployment or remote changes.
+
+Next, observe the team on the private 20-tender pilot and compare large
+supplier timings at representative load. The isolated test showed that query
+plans changed markedly after refreshing table statistics. Check the actual
+plan and statistics before proposing any production operation. Drafts live
+only on the current tender page. Save before closing it. The URL restores
+the tab and lot. Preserve the existing local changes and untracked files.
+
+## Resume here · 27 December 2026 · after the coverage audit
+
+The local branch is `bid-intelligence-dec-2026` over `393ff38`. Changes
+are in the working tree including untracked files. No push, serving database
+migration or live service restart took place. Grinding and the evaluator
+were left alone. Local testing remains the selected environment.
+
+The [updated desk guide](docs/architecture/decision-desk.md) covers migrations
+77–79, personal evidence, company history, scenario selection, partial awards,
+retractions, the reviewed network and the internal ZIP. On this workstation the
+[verification report](../reports/procintel-review-2026-12-27/ProcIntel-fix-verification.md)
+links the original audit, new synthetic observations and remaining work.
+
+**Final local checks** · 1,076 unit and contract tests, 48 selected database
+and API integration cases and two Playwright flows on desktop and mobile
+passed. Eight document and alert cases passed again after fixture isolation
+fixes. The web production build, TypeScript, ESLint, Ruff and diff checks
+passed. Bandit reported seven low-confidence B608 warnings in SQL composition
+in the new modules. The reviewed fragments use internal fixed aliases or
+explicit allowlists. User-supplied values use bound parameters.
+The temporary API, Next server and disposable PostGIS instance were stopped.
+
+**Next validation** · Use the private owner-reviewed pilot described in the
+guide. Check missed requirements and false exclusions on 20 representative
+lots, verify one municipality’s role and control paths against original
+records, measure source recovery and latency, and capture prospective
+company choices and receipts. The comparison script is
+`scripts/decision_pilot.py`. Real personal odds, causal political inferences,
+complete supplier coverage and a win-rate increase have not been established.
+The ZIP remains an internal review artifact. Original files, signature
+verification, ΕΕΕΣ and official submission still require a human.
+
+### Previous pilot checkpoint · 27 December 2026
+
+Branch `bid-intelligence-dec-2026`, local working tree. The eight-step pilot
+is in this repository. No deployment, push, change to Grinding or migration
+of a serving database was performed. Earlier handoff sections describe older
+snapshots. See [the decision desk guide](docs/architecture/decision-desk.md)
+for exact inputs, denominators, safeguards and test instructions.
+
+- The opportunity list separates early leads. Every positive decision path
+  checks preparation time, eligibility and gaps. Migrations 77–79 update
+  cached recommendations, store the private journal and invalidate advice.
+- Open **Προσφορά → Απόφαση ανά τμήμα** in a bid workspace with a company
+  ΑΦΜ. Record capabilities, reviews, published weights, price scenarios,
+  competitor observations, dated roles, public events, receipts and results.
+  Use the lot assessment for the current scenario. Follow network nodes to
+  the dated evidence. Names alone do not link people. Public events and
+  relationships are excluded from the company forecast.
+- Preflight checks the approved answers, cited requirements, pricing and
+  human confirmations. Download the internal DOCX and JSON review ZIP.
+  The actual annexes, signatures and official filing remain external.
+- The model code passed synthetic chronological validation and abstention
+  tests. There was no qualifying real company outcome history for training.
+  Do not advertise validated win rates or a measured lift. The default
+  minimum is 60 independent resolved processes with matching price and
+  partner scenarios saved before submission. Further validation gates apply.
+
+**Verified locally** on a disposable PostGIS 16 database with the tracked
+runner through migration 79. The database, temporary API and web server were
+stopped after testing. No new live-data checks were run.
+
+- 1,067 unit and contract tests passed with database environment variables
+  unset and local sockets available. The restricted sandbox run stalled on
+  local I/O and was terminated after the successful rerun.
+- 17 database tests passed across the desk, verdict, bid costs, signals,
+  head-to-head, rollups, reading, row-level security and unit price suites.
+  They include real API requests, role isolation, cache invalidation,
+  event windows, package download and stale approval rejection.
+- TypeScript, ESLint, production Next.js build using webpack, Ruff,
+  compile checks and Bandit on the new modules passed. Desktop and mobile
+  Playwright both saved a scenario, calculated an assessment, checked
+  preflight and traversed a sourced link using the isolated API.
+
+**Next pilot milestone** is a separately authorized rollout. Apply migrations
+77–79 with matching API, web and worker versions, then refresh scores.
+Validate coverage of the specific buyers, bidder records, registry snapshots
+and official signatures of interest. Record real decisions prospectively.
+The selected tests do not establish production data completeness, external
+service availability or forecast accuracy for an individual company.
+
+---
+
 # ProcIntel handoff — 1 December 2026
 
 ## Correction — which database is live (16 December, read first)
@@ -16,6 +123,30 @@ from the older `procintel`: 104 tenants, 2,015 documents, 260 ΓΕΜΗ records.
 Switching the app to that candidate would lose workspaces, users, documents and
 ΓΕΜΗ data. The 1 December measurements ("3% of contracts name a supplier")
 describe `procintel`; the live database has 13–15%.
+
+## 25 December — cleanup in the live database (approved)
+
+- The 18 "test rule" alert rules of the "Test Tenant" workspaces are switched
+  off (`is_active = false`). They wrote 265k of the 272k alerts of the last
+  four days. Their ids are in the session scratchpad (`cleanup/test_rule_ids.txt`);
+  turning them back on is one UPDATE. The other test rules stay on (about 4k
+  alerts in four days).
+- 43 revoked "E2E key …" API keys and 43 unanswered `e2e-…@example.test`
+  invitations are deleted from ITML's workspace (tenant …0101). Backups:
+  `cleanup/e2e_api_keys_backup.csv`, `cleanup/e2e_invitations_backup.csv`.
+- Left in ITML's workspace, not approved: 4 revoked "CI key" keys,
+  8 `@example.test` invitations (4 of them accepted) and 26 members with
+  `@example.test` addresses (22 of them owners).
+- `buyer_concentration`, `supplier_dependency` and `contract_modification_stats`
+  were rebuilt from `db/marts/analytics_marts.sql` (DROP + CREATE in one
+  transaction under the mart-refresh advisory lock, 97 s). Same row counts.
+  ITML's buyer dependency is now 170,378 € before VAT (was 211,268.72 € with
+  VAT). 859 contracts rise 50% or more (was 24,046).
+- The 25 Dec 02:30 cycle: ΚΗΜΔΗΣ 16–25 Dec failed at 04:40 Athens time with
+  "rate limited, retry_after=None", after it had stored 22 Dec 2,715, 23 Dec
+  1,498 and 24 Dec 711 acts. The cursor stays at 15 Dec, so the next cycle
+  redoes 16 Dec onward. The cycle then ran TED and grouping, and was in the
+  document/registry enrichment step at 09:50 Athens time.
 
 ## 23 December (night) — UI/UX review and the fixes that followed
 
