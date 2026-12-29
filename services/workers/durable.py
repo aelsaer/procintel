@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass
 
 import httpx
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
+from packages.observability.logs import RepeatedFailure
 from packages.tenancy import all_tenant_ids, tenant_session
 from services.alerts.digests import process_due_digests
 from services.alerts.factory import build_delivery_channel
@@ -17,6 +19,8 @@ from services.bids.reminders import deliver_due_reminders
 from services.exports.generate import process_pending_export_jobs
 from services.ingestion.on_demand import process_pending_fetch_requests
 from services.intelligence.requirement_jobs import run_reading_worker
+
+logger = logging.getLogger("procintel.worker")
 
 
 @dataclass(frozen=True)
@@ -89,22 +93,26 @@ async def run_durable_worker(
     # Tender readings take up to a minute each and must not wait behind a
     # workspace re-score, so they run in their own loop.
     readings = asyncio.create_task(run_reading_worker(engine, poll_interval_seconds=poll_interval_seconds))
+    failures = RepeatedFailure(logger, "durable worker cycle")
     try:
         while True:
             try:
                 result = await run_durable_jobs_once(engine, raw_root=raw_root)
-                if any(result.__dict__.values()):
-                    print(
-                        "durable jobs: "
-                        f"fetch={result.fetch_requests} "
-                        f"scoring={result.scoring_jobs} "
-                        f"exports={result.export_jobs} "
-                        f"digests={result.digests} "
-                        f"webhooks={result.webhook_retries} "
-                        f"reminders={result.reminders}"
-                    )
             except Exception as exc:  # noqa: BLE001 - unattended worker must recover next poll
-                print(f"durable worker cycle: FAILED -> {type(exc).__name__}: {exc}")
+                failures.failed(exc)
+            else:
+                failures.ok()
+                if any(result.__dict__.values()):
+                    logger.info(
+                        "durable jobs: fetch=%s scoring=%s exports=%s digests=%s webhooks=%s reminders=%s",
+                        result.fetch_requests,
+                        result.scoring_jobs,
+                        result.export_jobs,
+                        result.digests,
+                        result.webhook_retries,
+                        result.reminders,
+                        extra={"event": "durable_jobs", **result.__dict__},
+                    )
             await asyncio.sleep(poll_interval_seconds)
     finally:
         readings.cancel()

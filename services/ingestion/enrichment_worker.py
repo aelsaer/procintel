@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import uuid
 from dataclasses import dataclass
 from typing import Any
@@ -53,6 +54,7 @@ from services.ingestion.connectors.khmdhs.scheduled import (
 from services.ingestion.connectors.mef.client import MefClient, MefUpstreamUnavailableError
 from services.ingestion.connectors.mef.config import MefConnectorConfig
 from services.ingestion.connectors.mef.resolve import resolve_expenses_for_contractor
+from services.ingestion.orchestration.report import ProgressTicker
 from services.ingestion.enrichment_queue import (
     ClaimedEnrichmentJob,
     claim_enrichment_jobs,
@@ -415,8 +417,22 @@ async def run_pending_enrichment_jobs(
     )
     provider_cursor = 0
     exhausted_providers: set[str] = set()
+    label = "provider enrichment queue"
+    if providers is not None and len(providers) == 1:
+        label = f"enrichment queue {next(iter(providers))}"
+    progress = ProgressTicker(
+        label,
+        interval_seconds=float(os.environ.get("PROCINTEL_PROGRESS_LOG_SECONDS", "300")),
+    )
     try:
         for _ in range(limit):
+            progress.tick(
+                claimed=claimed,
+                succeeded=succeeded,
+                failed=failed,
+                blocked=blocked,
+                attempts=dict(sorted(attempts.items())),
+            )
             selected_provider: str | None = None
             for offset in range(len(provider_order)):
                 index = (provider_cursor + offset) % len(provider_order)

@@ -23,6 +23,7 @@ was, so the same window is retried next pass.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -33,6 +34,8 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from packages.domain.tables import connector_runs, source_cursors
 from packages.source_clients.pg_lock import advisory_unlock, try_advisory_lock
+
+logger = logging.getLogger("procintel.scheduler")
 
 RunWindow = Callable[[AsyncConnection, date, date], Awaitable[dict[str, Any]]]
 
@@ -186,6 +189,14 @@ async def run_due_jobs(
                 )
             await conn.commit()
 
+            label = f"{job.source_system}/{job.resource_type}/{job.partition_key}"
+            logger.info(
+                "%s: started %s..%s",
+                label,
+                date_from,
+                date_to,
+                extra={"event": "step_started", "step": label},
+            )
             try:
                 result = await job.run_window(conn, date_from, date_to)
             except Exception as exc:  # noqa: BLE001 — deliberately broad: any failure must not advance the watermark

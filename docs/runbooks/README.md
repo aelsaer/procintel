@@ -9,3 +9,5 @@ Operational runbooks:
   slice, and queue-drain gates.
 - [`platform-features.md`](platform-features.md): recurring feature workers,
   billing/CRM/email setup, historical backfill and support access.
+- [`logging-and-alerts.md`](logging-and-alerts.md): where the logs are, the
+  log format and events, and operator alerts by e-mail.

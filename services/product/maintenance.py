@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import dataclasses
 import hashlib
+import logging
 import os
 import uuid
 
@@ -18,14 +20,33 @@ from sqlalchemy.dialects.postgresql import JSONB, insert as pg_insert
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from packages.domain.tables import document_chunks, document_pages, procurement_acts, support_tickets
+from packages.observability.logs import RepeatedFailure, configure_logging
 from packages.tenancy import all_tenant_ids, tenant_session
 from services.alerts.frameworks import evaluate_framework_watches
 from services.alerts.digests import process_due_digests
 from services.alerts.factory import build_delivery_channel
+from services.alerts.ops_alerts import DatabaseWatch
 from services.bids.crm import sync_due_crm
 from services.documents.retrieval import chunk_text, embed_pending_chunks
 from services.documents.tables import delimited_tables, table_passages
 from services.ingestion.line_items import persist_lots_and_lines
+
+logger = logging.getLogger("procintel.maintenance")
+
+
+def _did_something(result) -> bool:
+    """False for results that only report zeros, so idle cycles log at DEBUG."""
+    if dataclasses.is_dataclass(result) and not isinstance(result, type):
+        result = dataclasses.asdict(result)
+    if isinstance(result, dict):
+        return any(_did_something(value) for value in result.values())
+    if isinstance(result, (list, tuple, set)):
+        return any(_did_something(value) for value in result)
+    if isinstance(result, bool):
+        return result
+    if isinstance(result, (int, float)):
+        return result != 0
+    return result is not None
 
 
 async def backfill(conn, limit: int) -> dict:
@@ -96,19 +117,44 @@ async def run(database_url: str, command: str, limit: int):
                 ('support', lambda: escalate_overdue(conn)),
             ]:
                 try:
-                    print(name, await operation())
+                    result = await operation()
                 except Exception as exc:  # noqa: BLE001
                     await conn.rollback()
-                    print(f'{name}: FAILED ({type(exc).__name__})')
+                    logger.error('%s: FAILED (%s)', name, type(exc).__name__,
+                                 extra={'event': 'step_failed', 'step': name})
+                else:
+                    logger.log(logging.INFO if _did_something(result) else logging.DEBUG, '%s: %s', name, result,
+                               extra={'event': 'step_finished', 'step': name})
             for tenant in await all_tenant_ids(conn):
                 async with tenant_session(conn, tenant):
                     try:
-                        print('digests', await process_due_digests(conn, delivery_channel=build_delivery_channel(client)))
+                        result = await process_due_digests(conn, delivery_channel=build_delivery_channel(client))
                     except Exception as exc:  # noqa: BLE001
                         await conn.rollback()
-                        print(f'digests: FAILED ({type(exc).__name__})')
+                        logger.error('digests: FAILED (%s)', type(exc).__name__,
+                                     extra={'event': 'step_failed', 'step': 'digests', 'tenant_id': str(tenant)})
+                    else:
+                        level = logging.INFO if getattr(result, 'digests_created', 0) else logging.DEBUG
+                        logger.log(level, 'digests: %s', result,
+                                   extra={'event': 'step_finished', 'step': 'digests', 'tenant_id': str(tenant)})
     finally:
         await engine.dispose()
+
+
+async def run_watched_cycle(database_url: str, command: str, limit: int, *,
+                            watch: DatabaseWatch, failures: RepeatedFailure) -> bool:
+    """One unattended cycle. A cycle that can't run at all (in practice: the
+    database is unreachable) is logged and counted; after a few in a row the
+    operator gets one alert, and the all-clear when it works again."""
+    try:
+        await run(database_url, command, limit)
+    except Exception as exc:  # noqa: BLE001 - the service must outlive a database outage
+        failures.failed(exc)
+        await watch.failed(exc)
+        return False
+    failures.ok()
+    await watch.ok()
+    return True
 
 
 def main():
@@ -119,11 +165,18 @@ def main():
     args = parser.parse_args()
     if not os.getenv('DATABASE_URL') or not 1 <= args.limit <= 1000:
         parser.error('Set DATABASE_URL and use a limit between 1 and 1000')
+    configure_logging('maintenance')
+
     async def execute():
-        while True:
+        if args.command != 'run-forever':
             await run(os.environ['DATABASE_URL'], args.command, args.limit)
-            if args.command != 'run-forever':
-                return
+            return
+        watch = DatabaseWatch(service='platform-maintenance',
+                              threshold=int(os.environ.get('PROCINTEL_DB_DOWN_ALERT_AFTER_CYCLES', '3')))
+        failures = RepeatedFailure(logger, 'maintenance cycle')
+        while True:
+            await run_watched_cycle(os.environ['DATABASE_URL'], args.command, args.limit,
+                                    watch=watch, failures=failures)
             await asyncio.sleep(max(30, args.interval))
     asyncio.run(execute())
 

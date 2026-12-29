@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import uuid
 from datetime import date, datetime, timedelta, timezone
@@ -30,6 +31,7 @@ import httpx
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from packages.observability.logs import RepeatedFailure
 from packages.source_clients.rate_limit import TokenBucket
 from packages.tenancy import all_tenant_ids, tenant_session
 from services.ingestion.connectors.khmdhs.documents import process_khmdhs_attachment
@@ -393,6 +395,8 @@ async def run_reading_worker(engine: AsyncEngine, *, poll_interval_seconds: floa
     """Read queued tenders one at a time; when idle, queue read-ahead ones."""
     limiter = TokenBucket(DOWNLOADS_PER_MINUTE)
     last_recommended: datetime | None = None
+    log = logging.getLogger("procintel.worker.readings")
+    failures = RepeatedFailure(log, "requirement reading worker")
     async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=10.0)) as client:
         while True:
             status: str | None = None
@@ -406,10 +410,11 @@ async def run_reading_worker(engine: AsyncEngine, *, poll_interval_seconds: floa
                         last_recommended = now
                         queued = await queue_recommended_everywhere(conn, now=now, per_day=recommended_per_day())
                         if queued:
-                            print(f"requirement readings: queued {queued} to read ahead")
+                            log.info("requirement readings: queued %d to read ahead", queued)
+                failures.ok()
                 if status is not None:
-                    print(f"requirement reading: {status}")
+                    log.info("requirement reading: %s", status, extra={"event": "reading_done"})
             except Exception as exc:  # noqa: BLE001 - unattended worker must recover next poll
-                print(f"requirement reading worker: FAILED -> {type(exc).__name__}: {exc}")
+                failures.failed(exc)
             if status is None:
                 await asyncio.sleep(poll_interval_seconds)

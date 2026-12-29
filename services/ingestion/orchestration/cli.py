@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
 import os
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
@@ -30,6 +31,8 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 import httpx
 
+from packages.observability.logs import configure_logging
+from services.alerts.ops_alerts import default_alerter
 from services.alerts.webhook_delivery import retry_pending_deliveries
 from services.analytics.opportunity_scoring import (
     score_opportunities_for_tenant,
@@ -80,12 +83,15 @@ from services.workers.durable import run_durable_worker
 from packages.tenancy import all_tenant_ids, tenant_session
 
 from .jobs import DEFAULT_DAILY_GEMI_MAX_LOOKUPS, default_jobs
+from .report import CycleReport
 from .scheduler import run_due_jobs
 
 DEFAULT_DAILY_AT = "02:30"
 DEFAULT_DAILY_TIMEZONE = "Europe/Athens"
 DEFAULT_DAILY_MAX_SLEEP_SECONDS = 300.0
 DEFAULT_DAILY_GEOSPATIAL_MAX_JOBS = 40000
+
+logger = logging.getLogger("procintel.scheduler")
 
 
 @dataclass(frozen=True)
@@ -170,10 +176,11 @@ async def _run_once(
     *,
     with_web_intel: bool = False,
     with_recalibration: bool = False,
-) -> None:
+) -> CycleReport:
+    report = CycleReport()
     jobs, skip_reasons = default_jobs(raw_root=raw_root)
     for reason in skip_reasons:
-        print(reason)
+        report.note(reason)
 
     engine = create_async_engine(_to_asyncpg_url(database_url))
     try:
@@ -184,24 +191,26 @@ async def _run_once(
                     job = outcome.job
                     label = f"{job.source_system}/{job.resource_type}/{job.partition_key}"
                     if outcome.ran:
-                        print(f"{label}: ran {outcome.date_from}..{outcome.date_to} -> {outcome.result}")
+                        report.ok(label, f"ran {outcome.date_from}..{outcome.date_to} -> {outcome.result}")
                     elif outcome.error:
-                        print(f"{label}: FAILED on {outcome.date_from}..{outcome.date_to} -> {outcome.error}")
+                        report.failed(label, f"on {outcome.date_from}..{outcome.date_to}: {outcome.error}")
                     else:
-                        print(f"{label}: skipped ({outcome.skipped_reason})")
+                        report.skipped(label, str(outcome.skipped_reason))
             else:
-                print("no ingestion jobs configured")
+                report.note("no ingestion jobs configured")
 
             # Before everything that reads tenders: an act without a process
             # is invisible to the analytics.
             try:
+                report.start("acts grouped from their references")
                 link_totals = await link_acts(conn)
-                print(f"acts grouped from their references: {dict(link_totals)}")
+                report.ok("acts grouped from their references", str(dict(link_totals)))
             except Exception as exc:  # noqa: BLE001 - downstream stages must still run
                 await conn.rollback()
-                print(f"acts grouped from their references: FAILED -> {type(exc).__name__}: {exc}")
+                report.failed("acts grouped from their references", exc)
 
             try:
+                report.start("provider enrichment queue")
                 enrichment_limit = int(
                     os.environ.get("DAILY_ENRICHMENT_MAX_JOBS", "30000")
                 )
@@ -262,7 +271,7 @@ async def _run_once(
                         },
                     },
                 )
-                print(
+                report.note(
                     "adamChain enrichment queue: "
                     f"claimed={adamchain_result.claimed} "
                     f"succeeded={adamchain_result.succeeded} "
@@ -271,8 +280,8 @@ async def _run_once(
                     "process Διαύγεια searches queued="
                     f"{diavgeia_search_jobs}"
                 )
-                print(
-                    "provider enrichment queue: "
+                report.ok(
+                    "provider enrichment queue",
                     f"claimed={enrichment_result.claimed} "
                     f"succeeded={enrichment_result.succeeded} "
                     f"failed={enrichment_result.failed} "
@@ -283,29 +292,27 @@ async def _run_once(
                 )
             except Exception as exc:  # noqa: BLE001 - downstream stages must still run
                 await conn.rollback()
-                print(
-                    "provider enrichment queue: FAILED -> "
-                    f"{type(exc).__name__}: {exc}"
-                )
+                report.failed("provider enrichment queue", exc)
 
             if with_ckan_refresh:
                 try:
+                    report.start("CKAN refresh sweep")
                     onboarded = await onboard_default_ckan_datasets(
                         conn, database_url=database_url, raw_root=raw_root
                     )
                     for dataset_id in onboarded:
-                        print(f"CKAN/default/{dataset_id}: onboarded and validated")
+                        report.note(f"CKAN/default/{dataset_id}: onboarded and validated")
                     ckan_outcomes = await refresh_due_ckan_datasets(
                         conn, database_url=database_url, raw_root=raw_root
                     )
                     for ckan_outcome in ckan_outcomes:
                         label = f"CKAN/{ckan_outcome.adapter_name}/{ckan_outcome.catalog_dataset_id}"
                         if ckan_outcome.ran:
-                            print(f"{label}: refreshed")
+                            report.ok(label, "refreshed")
                         elif ckan_outcome.error:
-                            print(f"{label}: FAILED -> {ckan_outcome.error}")
+                            report.failed(label, str(ckan_outcome.error))
                         else:
-                            print(f"{label}: skipped ({ckan_outcome.skipped_reason})")
+                            report.skipped(label, str(ckan_outcome.skipped_reason))
                     catalog_outcomes = await refresh_curated_catalog(
                         conn,
                         raw_root=raw_root,
@@ -313,20 +320,25 @@ async def _run_once(
                     for catalog_outcome in catalog_outcomes:
                         label = f"DATA_GOV_GR/catalog/{catalog_outcome.dataset_id}"
                         if catalog_outcome.error:
-                            print(f"{label}: FAILED -> {catalog_outcome.error}")
+                            report.failed(label, str(catalog_outcome.error))
                         else:
-                            print(f"{label}: {catalog_outcome.status.lower()}")
+                            report.ok(label, catalog_outcome.status.lower())
+                    report.ok(
+                        "CKAN refresh sweep",
+                        f"datasets={len(ckan_outcomes)} catalog entries={len(catalog_outcomes)}",
+                    )
                 except Exception as exc:  # noqa: BLE001 - downstream stages must still run
                     await conn.rollback()
-                    print(f"CKAN refresh sweep: FAILED -> {type(exc).__name__}: {exc}")
+                    report.failed("CKAN refresh sweep", exc)
 
             try:
+                report.start("INSPIRE references")
                 inspire_result = await refresh_inspire_reference_sources(
                     conn,
                     raw_root=raw_root,
                 )
-                print(
-                    "INSPIRE references: "
+                report.ok(
+                    "INSPIRE references",
                     f"ktimatologio={inspire_result.ktimatologio.status} "
                     f"http={inspire_result.ktimatologio.http_status} "
                     f"layers={inspire_result.ktimatologio.layer_count} "
@@ -339,24 +351,27 @@ async def _run_once(
                 )
             except Exception as exc:  # noqa: BLE001 - downstream stages must still run
                 await conn.rollback()
-                print(f"INSPIRE reference sweep: FAILED -> {type(exc).__name__}: {exc}")
+                report.failed("INSPIRE references", exc)
 
             if with_competition:
                 try:
+                    report.start("competition facts")
                     winner_seen, winner_inserted = await backfill_winner_participations(conn)
-                    print(f"competition facts: considered={winner_seen} inserted={winner_inserted}")
+                    report.ok("competition facts", f"considered={winner_seen} inserted={winner_inserted}")
                 except Exception as exc:  # noqa: BLE001 - downstream stages must still run
                     await conn.rollback()
-                    print(f"competition facts: FAILED -> {type(exc).__name__}: {exc}")
+                    report.failed("competition facts", exc)
                 try:
+                    report.start("bidder lists in award decisions")
                     bidder_totals = await scan_documents(conn, limit=int(os.environ.get("DAILY_BIDDER_SCAN_DOCUMENTS", "20000")))
-                    print(f"bidder lists in award decisions: {dict(bidder_totals)}")
+                    report.ok("bidder lists in award decisions", str(dict(bidder_totals)))
                 except Exception as exc:  # noqa: BLE001 - downstream stages must still run
                     await conn.rollback()
-                    print(f"bidder lists in award decisions: FAILED -> {type(exc).__name__}: {exc}")
+                    report.failed("bidder lists in award decisions", exc)
 
             if with_geospatial:
                 try:
+                    report.start("geospatial queue")
                     geocoder_config = GeocoderConfig.from_env()
                     geo_outcomes = await run_pending_jobs(
                         conn,
@@ -366,12 +381,13 @@ async def _run_once(
                     geo_counts: dict[str, int] = {}
                     for outcome in geo_outcomes:
                         geo_counts[outcome.status] = geo_counts.get(outcome.status, 0) + 1
-                    print(f"geospatial queue: processed={len(geo_outcomes)} statuses={geo_counts}")
+                    report.ok("geospatial queue", f"processed={len(geo_outcomes)} statuses={geo_counts}")
                 except Exception as exc:  # noqa: BLE001 - downstream stages must still run
                     await conn.rollback()
-                    print(f"geospatial queue: FAILED -> {type(exc).__name__}: {exc}")
+                    report.failed("geospatial queue", exc)
 
             try:
+                report.start("data quality")
                 quality_result = await run_data_quality_checks(
                     conn,
                     date_from=(
@@ -380,8 +396,8 @@ async def _run_once(
                     ),
                     date_to=datetime.now(ZoneInfo(logical_timezone)).date(),
                 )
-                print(
-                    "data quality: "
+                report.ok(
+                    "data quality",
                     f"opened={quality_result.issues_opened} "
                     f"resolved={quality_result.issues_resolved} "
                     f"invalid_dates_repaired={quality_result.invalid_dates_repaired} "
@@ -390,46 +406,51 @@ async def _run_once(
                 )
             except Exception as exc:  # noqa: BLE001 - marts can still refresh from existing data
                 await conn.rollback()
-                print(f"data quality: FAILED -> {type(exc).__name__}: {exc}")
+                report.failed("data quality", exc)
 
             try:
+                report.start("source completeness")
                 completeness = await persist_source_completeness_snapshots(conn)
                 statuses = {
                     assessment.source_system: assessment.status
                     for assessment in completeness
                 }
-                print(f"source completeness: {statuses}")
+                report.ok("source completeness", str(statuses))
             except Exception as exc:  # noqa: BLE001 - marts can still refresh from existing data
                 await conn.rollback()
-                print(f"source completeness: FAILED -> {type(exc).__name__}: {exc}")
+                report.failed("source completeness", exc)
 
             try:
+                report.start("buyer stakeholders")
                 stakeholder_counts = await refresh_decision_makers(conn)
-                print(f"buyer stakeholders: {stakeholder_counts}")
+                report.ok("buyer stakeholders", str(stakeholder_counts))
             except Exception as exc:  # noqa: BLE001 - marts can still refresh from existing data
                 await conn.rollback()
-                print(f"buyer stakeholders: FAILED -> {type(exc).__name__}: {exc}")
+                report.failed("buyer stakeholders", exc)
 
             try:
+                report.start("framework memberships")
                 framework_memberships = await refresh_framework_memberships(conn)
-                print(f"framework memberships: upserted={framework_memberships}")
+                report.ok("framework memberships", f"upserted={framework_memberships}")
             except Exception as exc:  # noqa: BLE001 - marts can still refresh from existing data
                 await conn.rollback()
-                print(f"framework memberships: FAILED -> {type(exc).__name__}: {exc}")
+                report.failed("framework memberships", exc)
 
             try:
+                report.start("document phrase monitors")
                 phrase_results: dict[str, int] = {}
                 for tenant_id in await all_tenant_ids(conn):
                     async with tenant_session(conn, tenant_id):
                         tenant_results = await evaluate_all_phrase_monitors(conn)
                     for key, value in tenant_results.items():
                         phrase_results[key] = phrase_results.get(key, 0) + value
-                print(f"document phrase monitors: {phrase_results}")
+                report.ok("document phrase monitors", str(phrase_results))
             except Exception as exc:  # noqa: BLE001 - marts can still refresh from existing data
                 await conn.rollback()
-                print(f"document phrase monitors: FAILED -> {type(exc).__name__}: {exc}")
+                report.failed("document phrase monitors", exc)
 
             try:
+                report.start("European intelligence")
                 benchmark_days = int(os.environ.get("TED_BENCHMARK_LOOKBACK_DAYS", "365"))
                 today = datetime.now(ZoneInfo(logical_timezone)).date()
                 benchmark_count = await refresh_eu_benchmark_snapshots(
@@ -444,41 +465,49 @@ async def _run_once(
                         cross_border_runs.extend(
                             await refresh_all_cross_border_matches(conn, as_of=today)
                         )
-                print(
-                    "European intelligence: "
+                report.ok(
+                    "European intelligence",
                     f"cohorts={benchmark_count} "
                     f"tenants={len(cross_border_runs)} "
                     f"matches={sum(run.matches_written for run in cross_border_runs)}"
                 )
             except Exception as exc:  # noqa: BLE001 - marts can still refresh from existing data
                 await conn.rollback()
-                print(f"European intelligence: FAILED -> {type(exc).__name__}: {exc}")
+                report.failed("European intelligence", exc)
 
             if with_marts:
                 try:
+                    report.start("mart refresh")
                     mart_outcomes = await refresh_all_marts(conn)
                     if not mart_outcomes:
-                        print("mart refresh already in progress elsewhere — skipped")
+                        report.skipped("mart refresh", "already in progress elsewhere")
                     for outcome in mart_outcomes:
-                        status = "OK" if outcome.succeeded else f"FAILED: {outcome.error}"
-                        print(f"mart {outcome.mart_name}: {status}")
+                        if outcome.succeeded:
+                            report.note(f"mart {outcome.mart_name}: OK")
+                        else:
+                            report.failed(f"mart {outcome.mart_name}", str(outcome.error))
+                    if mart_outcomes:
+                        refreshed = sum(1 for outcome in mart_outcomes if outcome.succeeded)
+                        report.ok("mart refresh", f"refreshed={refreshed} of {len(mart_outcomes)}")
                 except Exception as exc:  # noqa: BLE001 - scoring and delivery must still run
                     await conn.rollback()
-                    print(f"mart refresh: FAILED -> {type(exc).__name__}: {exc}")
+                    report.failed("mart refresh", exc)
 
             try:
+                report.start("pre-tender signals")
                 signal_result = await refresh_derived_procurement_signals(conn)
-                print(
-                    "pre-tender signals: "
+                report.ok(
+                    "pre-tender signals",
                     f"early={signal_result.early_requests} "
                     f"expiring={signal_result.expiring_contracts}"
                 )
             except Exception as exc:  # noqa: BLE001 - scoring and delivery must still run
                 await conn.rollback()
-                print(f"pre-tender signals: FAILED -> {type(exc).__name__}: {exc}")
+                report.failed("pre-tender signals", exc)
 
             if with_opportunity_scoring:
                 try:
+                    report.start("tenant opportunity scoring")
                     tenant_ids = await all_tenant_ids(conn)
                     total_scores = 0
                     total_verdicts = 0
@@ -496,17 +525,18 @@ async def _run_once(
                             total_verdicts += await refresh_verdicts(conn, tenant_id)
                         total_scores += score_result.scores_written
                         scored_tenants += 1
-                    print(f"tenant opportunity scoring: tenants={scored_tenants} scores={total_scores} verdicts={total_verdicts}")
+                    report.ok("tenant opportunity scoring", f"tenants={scored_tenants} scores={total_scores} verdicts={total_verdicts}")
                 except Exception as exc:  # noqa: BLE001 - delivery must still run
                     await conn.rollback()
-                    print(f"tenant opportunity scoring: FAILED -> {type(exc).__name__}: {exc}")
+                    report.failed("tenant opportunity scoring", exc)
 
             try:
                 search_config = OpenSearchConfig.from_env()
             except RuntimeError as exc:
-                print(f"search catalog refresh: inactive -> {exc}")
+                report.skipped("search catalog refresh", f"inactive: {exc}")
             else:
                 try:
+                    report.start("search catalog refresh")
                     async with httpx.AsyncClient(
                         timeout=search_config.request_timeout_seconds
                     ) as search_client:
@@ -515,26 +545,25 @@ async def _run_once(
                             search_client,
                             search_config,
                         )
-                    print(f"search catalogs: indexed={catalog_result.counts}")
+                    report.ok("search catalog refresh", f"indexed={catalog_result.counts}")
                 except Exception as exc:  # noqa: BLE001 - delivery must still run
                     await conn.rollback()
-                    print(
-                        "search catalog refresh: FAILED -> "
-                        f"{type(exc).__name__}: {exc}"
-                    )
+                    report.failed("search catalog refresh", exc)
 
             if with_webhook_retries:
                 try:
+                    report.start("document embeddings")
                     async with httpx.AsyncClient(timeout=30.0) as embedding_client:
-                        print(f'document embeddings: {await embed_pending_chunks(conn, embedding_client)}')
+                        report.ok("document embeddings", str(await embed_pending_chunks(conn, embedding_client)))
                 except Exception as exc:  # noqa: BLE001
                     await conn.rollback()
-                    print(f'document embeddings: FAILED -> {type(exc).__name__}')
+                    report.failed("document embeddings", type(exc).__name__)
                 try:
+                    report.start("webhook delivery retries")
                     retried = 0
                     reminder_counts: dict[str, int] = {}
                     async with httpx.AsyncClient(timeout=10.0) as client:
-                        print(f"framework alerts: {await evaluate_framework_watches(conn)}")
+                        report.note(f"framework alerts: {await evaluate_framework_watches(conn)}")
                         for tenant_id in await all_tenant_ids(conn):
                             async with tenant_session(conn, tenant_id):
                                 retried += await retry_pending_deliveries(conn, client)
@@ -543,42 +572,51 @@ async def _run_once(
                         # Running it inside the loop above repeats all work once
                         # for every tenant and can overcount failed deliveries.
                         reminder_counts = await deliver_due_reminders(conn, client)
-                        print(f'CRM synchronization: {await sync_due_crm(conn, client)}')
-                    print(f"webhook delivery retries: processed={retried}")
-                    print(f"bid reminders: {reminder_counts}")
+                        report.note(f"CRM synchronization: {await sync_due_crm(conn, client)}")
+                    report.ok("webhook delivery retries", f"processed={retried}")
+                    report.note(f"bid reminders: {reminder_counts}")
                 except Exception as exc:  # noqa: BLE001 - report without hiding the completed ingestion
                     await conn.rollback()
-                    print(f"webhook delivery retries: FAILED -> {type(exc).__name__}: {exc}")
+                    report.failed("webhook delivery retries", exc)
 
             try:
+                report.start("expired exports")
                 expired_exports = 0
                 for tenant_id in await all_tenant_ids(conn):
                     async with tenant_session(conn, tenant_id):
                         expired_exports += await cleanup_expired_exports(conn)
-                print(f"expired exports: cleaned={expired_exports}")
+                report.ok("expired exports", f"cleaned={expired_exports}")
             except Exception as exc:  # noqa: BLE001 - maintenance must not hide completed ingestion
                 await conn.rollback()
-                print(f"expired exports: FAILED -> {type(exc).__name__}: {exc}")
+                report.failed("expired exports", exc)
 
         # After delivery, so a long measurement never holds up alerts; after
         # the marts, because the periods come from process_rollups. The
         # verdicts stored tonight used the figures in use; pages opened from
         # now on use the new ones.
         if with_recalibration:
+            report.start("recalibration")
             try:
                 await recalibrate_due(engine)
             except Exception as exc:  # noqa: BLE001 - keep the cycle's outcome
-                print(f"recalibration: FAILED -> {type(exc).__name__}: {exc}")
+                report.failed("recalibration", exc)
+            else:
+                report.ok("recalibration")
 
         # Last, so slow public websites never hold up alerts and delivery;
         # after the marts, because the companies come from process_rollups.
         if with_web_intel:
+            report.start("web intel")
             try:
                 await run_daily_web_intel(engine, DailyWebIntelBudgets.from_env())
             except Exception as exc:  # noqa: BLE001 - keep the cycle's outcome
-                print(f"web intel: FAILED -> {type(exc).__name__}: {exc}")
+                report.failed("web intel", exc)
+            else:
+                report.ok("web intel")
     finally:
         await engine.dispose()
+    report.finish()
+    return report
 
 
 async def _run_forever(
@@ -602,6 +640,42 @@ async def _run_forever(
         await asyncio.sleep(poll_interval_seconds)
 
 
+async def _report_cycle(report: CycleReport | None) -> None:
+    """E-mail the operator when steps failed (see services/alerts/ops_alerts.py)."""
+    if report is None or not report.failures:
+        return
+    subject, body = report.alert_text()
+    await default_alerter().send_async(subject, body, key="nightly-steps-failed")
+
+
+async def _run_scheduled_cycle(*args, **kwargs) -> CycleReport | None:
+    """One unattended cycle. A crash is logged and alerted, never raised, so
+    the scheduler stays alive for the next day."""
+    try:
+        report = await _run_once(*args, **kwargs)
+    except Exception as exc:  # noqa: BLE001 - keep the unattended scheduler alive for the next day
+        logger.exception(
+            "daily ingestion cycle: FAILED -> %s: %s",
+            type(exc).__name__,
+            exc,
+            extra={"event": "cycle_crashed"},
+        )
+        await default_alerter().send_async(
+            "ProcIntel nightly update stopped",
+            (
+                f"The nightly update stopped at {datetime.now().astimezone().isoformat(timespec='minutes')}"
+                f" with {type(exc).__name__}: {exc}\n\n"
+                "It runs again at the next scheduled time. If the database was down, start\n"
+                "docker-postgres-1 first.\n"
+                "Details: docker logs docker-ingestion-scheduler-1"
+            ),
+            key="nightly-cycle-stopped",
+        )
+        return None
+    await _report_cycle(report)
+    return report
+
+
 async def _run_daily(
     database_url: str,
     raw_root: str,
@@ -621,7 +695,7 @@ async def _run_daily(
     with_recalibration: bool = True,
 ) -> None:
     if run_immediately:
-        await _run_once(
+        await _run_scheduled_cycle(
             database_url,
             raw_root,
             with_marts,
@@ -641,29 +715,31 @@ async def _run_daily(
         now = datetime.now(schedule.timezone)
         next_run = next_daily_run(now, schedule)
         delay_seconds = max(0.0, (next_run - now).total_seconds())
-        print(f"next daily ingestion: {next_run.isoformat()} ({delay_seconds:.0f}s)")
+        logger.info(
+            "next daily ingestion: %s (%.0fs)",
+            next_run.isoformat(),
+            delay_seconds,
+            extra={"event": "next_run", "next_run": next_run.isoformat()},
+        )
         await _sleep_until(
             next_run,
             max_sleep_seconds=max_sleep_seconds,
         )
-        try:
-            await _run_once(
-                database_url,
-                raw_root,
-                with_marts,
-                with_webhook_retries,
-                with_ckan_refresh,
-                with_geospatial,
-                with_competition,
-                with_opportunity_scoring,
-                geospatial_max_jobs,
-                scoring_lookback_days,
-                str(schedule.timezone),
-                with_web_intel=with_web_intel,
-                with_recalibration=with_recalibration,
-            )
-        except Exception as exc:  # noqa: BLE001 - keep the unattended scheduler alive for the next day
-            print(f"daily ingestion cycle: FAILED -> {type(exc).__name__}: {exc}")
+        await _run_scheduled_cycle(
+            database_url,
+            raw_root,
+            with_marts,
+            with_webhook_retries,
+            with_ckan_refresh,
+            with_geospatial,
+            with_competition,
+            with_opportunity_scoring,
+            geospatial_max_jobs,
+            scoring_lookback_days,
+            str(schedule.timezone),
+            with_web_intel=with_web_intel,
+            with_recalibration=with_recalibration,
+        )
 
 
 def main() -> None:
@@ -744,6 +820,7 @@ def main() -> None:
             sub.add_argument("--poll-interval-seconds", type=float, default=300.0)
 
     args = parser.parse_args()
+    configure_logging("worker" if args.command == "run-worker" else "scheduler")
     if not args.database_url:
         parser.error("--database-url or $DATABASE_URL is required")
     if args.geospatial_max_jobs <= 0:

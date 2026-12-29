@@ -1,6 +1,39 @@
+# Docker keeps at most DOCKER_LOG_MAX_FILES x DOCKER_LOG_MAX_SIZE of log per
+# container (5 x 20 MB by default) and deletes the oldest part beyond that.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "${DOCKER_LOG_MAX_SIZE:-20m}"
+    max-file: "${DOCKER_LOG_MAX_FILES:-5}"
+
+# One log format for the Python services (packages/observability/logs.py).
+x-log-env: &log-env
+  PROCINTEL_LOG_LEVEL: ${PROCINTEL_LOG_LEVEL:-INFO}
+  PROCINTEL_LOG_FORMAT: ${PROCINTEL_LOG_FORMAT:-json}
+  PROCINTEL_SLOW_REQUEST_SECONDS: ${PROCINTEL_SLOW_REQUEST_SECONDS:-10}
+  PROCINTEL_PROGRESS_LOG_SECONDS: ${PROCINTEL_PROGRESS_LOG_SECONDS:-300}
+
+# Operator alerts: failed nightly steps and database outages
+# (services/alerts/ops_alerts.py). Logged always; e-mailed when
+# PROCINTEL_OPS_ALERT_EMAIL and SMTP_HOST are set.
+x-ops-alert-env: &ops-alert-env
+  PROCINTEL_LOG_LEVEL: ${PROCINTEL_LOG_LEVEL:-INFO}
+  PROCINTEL_LOG_FORMAT: ${PROCINTEL_LOG_FORMAT:-json}
+  PROCINTEL_SLOW_REQUEST_SECONDS: ${PROCINTEL_SLOW_REQUEST_SECONDS:-10}
+  PROCINTEL_PROGRESS_LOG_SECONDS: ${PROCINTEL_PROGRESS_LOG_SECONDS:-300}
+  PROCINTEL_DB_DOWN_ALERT_AFTER_CYCLES: ${PROCINTEL_DB_DOWN_ALERT_AFTER_CYCLES:-3}
+  PROCINTEL_OPS_ALERT_EMAIL: ${PROCINTEL_OPS_ALERT_EMAIL:-}
+  PROCINTEL_OPS_ALERT_COOLDOWN_SECONDS: ${PROCINTEL_OPS_ALERT_COOLDOWN_SECONDS:-21600}
+  SMTP_HOST: ${SMTP_HOST:-}
+  SMTP_PORT: ${SMTP_PORT:-587}
+  SMTP_USERNAME: ${SMTP_USERNAME:-}
+  SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+  SMTP_FROM_ADDRESS: ${SMTP_FROM_ADDRESS:-alerts@procintel.example}
+  SMTP_USE_TLS: ${SMTP_USE_TLS:-true}
 
 services:
   postgres:
+    logging: *default-logging
     image: postgis/postgis:16-3.4
     # Analytical aggregates and concurrent tenant scoring use PostgreSQL
     # dynamic shared memory. Docker's 64 MiB default is too small for the
@@ -21,6 +54,7 @@ services:
       retries: 10
 
   keycloak-postgres:
+    logging: *default-logging
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: ${KEYCLOAK_DB_USER:-keycloak}
@@ -35,12 +69,14 @@ services:
       retries: 15
 
   mailpit:
+    logging: *default-logging
     image: axllent/mailpit:v1.27.8
     restart: unless-stopped
     ports:
       - "127.0.0.1:${MAILPIT_PORT:-8025}:8025"
 
   keycloak-workspace-bootstrap:
+    logging: *default-logging
     image: postgres:16-alpine
     depends_on:
       postgres:
@@ -62,6 +98,7 @@ services:
     restart: "no"
 
   keycloak:
+    logging: *default-logging
     image: quay.io/keycloak/keycloak:26.7.0
     depends_on:
       keycloak-postgres:
@@ -96,6 +133,7 @@ services:
     mem_limit: 1g
 
   opensearch:
+    logging: *default-logging
     image: opensearchproject/opensearch:2
     environment:
       discovery.type: single-node
@@ -116,6 +154,7 @@ services:
       retries: 10
 
   api:
+    logging: *default-logging
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile.api
@@ -129,6 +168,7 @@ services:
       keycloak:
         condition: service_started
     environment:
+      <<: *log-env
       DATABASE_URL: postgresql://${POSTGRES_USER:-procintel}:${POSTGRES_PASSWORD:-procintel}@postgres:5432/${POSTGRES_DB:-procintel}
       OPENSEARCH_URL: ${API_OPENSEARCH_URL:-http://opensearch:9200}
       PROCINTEL_DEV_AUTH: ${PROCINTEL_DEV_AUTH:-true}
@@ -175,6 +215,7 @@ services:
       start_period: 30s
 
   platform-maintenance:
+    logging: *default-logging
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile.scheduler
@@ -185,19 +226,15 @@ services:
         condition: service_healthy
     command: ["python", "-m", "services.product.maintenance", "run-forever", "--interval", "300"]
     environment:
+      <<: *ops-alert-env
       DATABASE_URL: postgresql://${POSTGRES_USER:-procintel}:${POSTGRES_PASSWORD:-procintel}@postgres:5432/${POSTGRES_DB:-procintel}
       PROCINTEL_CRM_ENCRYPTION_KEY: ${PROCINTEL_CRM_ENCRYPTION_KEY:-}
       PROCINTEL_EMBEDDING_MODEL: ${PROCINTEL_EMBEDDING_MODEL:-}
       PROCINTEL_EMBEDDING_API_KEY: ${PROCINTEL_EMBEDDING_API_KEY:-}
       PROCINTEL_EMBEDDING_ENDPOINT: ${PROCINTEL_EMBEDDING_ENDPOINT:-https://api.openai.com/v1/embeddings}
-      SMTP_HOST: ${SMTP_HOST:-}
-      SMTP_PORT: ${SMTP_PORT:-587}
-      SMTP_USERNAME: ${SMTP_USERNAME:-}
-      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
-      SMTP_FROM_ADDRESS: ${SMTP_FROM_ADDRESS:-alerts@procintel.example}
-      SMTP_USE_TLS: ${SMTP_USE_TLS:-true}
 
   job-worker:
+    logging: *default-logging
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile.scheduler
@@ -214,6 +251,7 @@ services:
       - --poll-interval-seconds
       - ${JOB_WORKER_POLL_SECONDS:-5}
     environment:
+      <<: *ops-alert-env
       DATABASE_URL: postgresql://${POSTGRES_USER:-procintel}:${POSTGRES_PASSWORD:-procintel}@postgres:5432/${POSTGRES_DB:-procintel}
       RAW_STORE_ROOT: /var/lib/procintel/raw
       EXPORT_ROOT: /var/lib/procintel/exports
@@ -231,6 +269,7 @@ services:
       - procintel_document_data:/var/lib/procintel/documents
 
   web:
+    logging: *default-logging
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile.web
@@ -253,6 +292,7 @@ services:
       - "${WEB_PORT:-3000}:3000"
 
   ingestion-scheduler:
+    logging: *default-logging
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile.scheduler
@@ -273,6 +313,7 @@ services:
       - --timezone
       - ${DAILY_INGEST_TIMEZONE:-Europe/Athens}
     environment:
+      <<: *ops-alert-env
       DATABASE_URL: postgresql://${POSTGRES_USER:-procintel}:${POSTGRES_PASSWORD:-procintel}@postgres:5432/${POSTGRES_DB:-procintel}
       RAW_STORE_ROOT: /var/lib/procintel/raw
       DOCUMENT_STORE_ROOT: /var/lib/procintel/documents

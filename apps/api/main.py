@@ -13,6 +13,7 @@ import hashlib
 import ipaddress
 import logging
 import os
+import re
 import time
 import uuid
 from collections import defaultdict, deque
@@ -27,6 +28,7 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 
 from .db import get_engine
 from packages.domain.tables import audit_log, users
+from packages.observability.logs import configure_logging, request_id_var
 from packages.request_rate_limit import consume_request_quota, prune_request_quota
 
 from .routers import (
@@ -66,6 +68,11 @@ from .routers import (
 )
 
 logger = logging.getLogger(__name__)
+request_logger = logging.getLogger("procintel.api.requests")
+
+# Health checks and metrics are polled every few seconds; they are not logged.
+_UNLOGGED_PATHS = frozenset({"/health", "/health/ready", "/metrics"})
+_REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
 
 @asynccontextmanager
@@ -74,6 +81,7 @@ async def lifespan(_: FastAPI):
     a request for the coverage summary that arrives first waits for this one
     instead of starting its own. Waiting here took up to four minutes during
     the history load, longer than the health check allows."""
+    configure_logging("api")
     warming: asyncio.Task[None] | None = None
     if os.environ.get("DATABASE_URL"):
         warming = asyncio.create_task(_warm_data_coverage())
@@ -291,38 +299,118 @@ async def _record_request_audit(
                         "role": user.role,
                         "auth_method": user.auth_method,
                     },
-                    ip_address=_client_ip(request),
+                    ip_address=_audit_ip(request),
                     request_id=request_id,
                     outcome="SUCCESS" if response_status < 400 else "DENIED",
                 )
             )
     except Exception:
-        # Audit failures are reflected in metrics without replacing an already
-        # completed business response; production monitoring alerts on 5xx/DB.
+        # The business response is already complete, so it stands; the
+        # failure is counted in /metrics and written to the log.
         global _request_errors
         _request_errors += 1
+        logger.exception(
+            "could not write the request audit entry for %s %s",
+            request.method,
+            route_path,
+            extra={"event": "audit_write_failed", "method": request.method, "path": request.url.path},
+        )
+
+
+def _audit_ip(request: Request) -> str | None:
+    """audit_log.ip_address is INET: store a real address or nothing."""
+    try:
+        return str(ipaddress.ip_address(_client_ip(request)))
+    except ValueError:
+        return None
+
+
+def _slow_request_seconds() -> float:
+    try:
+        return float(os.environ.get("PROCINTEL_SLOW_REQUEST_SECONDS", "10"))
+    except ValueError:
+        return 10.0
+
+
+def _log_request(request: Request, *, status_code: int, duration: float, request_id: str) -> None:
+    path = request.url.path
+    if path in _UNLOGGED_PATHS:
+        return
+    user = getattr(request.state, "auth_user", None)
+    fields = {
+        "event": "request",
+        "method": request.method,
+        "path": path,
+        "status": status_code,
+        "duration_ms": round(duration * 1000, 1),
+        "request_id": request_id,
+    }
+    if user is not None and user.tenant_id:
+        fields["tenant_id"] = str(user.tenant_id)
+    if status_code >= 500:
+        level = logging.ERROR
+    elif duration >= _slow_request_seconds():
+        level = logging.WARNING
+        fields["slow"] = True
+    else:
+        level = logging.INFO
+    request_logger.log(
+        level,
+        "%s %s -> %d in %.0f ms",
+        request.method,
+        path,
+        status_code,
+        duration * 1000,
+        extra=fields,
+    )
 
 
 @app.middleware("http")
 async def record_request_metrics(request: Request, call_next):
     global _request_count, _request_errors, _request_duration_seconds
     started = time.perf_counter()
-    request_id = request.headers.get("x-request-id") or str(uuid.uuid4())
-    response = await call_next(request)
-    _request_count += 1
-    _request_duration_seconds += time.perf_counter() - started
-    if response.status_code >= 500:
-        _request_errors += 1
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["X-Frame-Options"] = "DENY"
-    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    response.headers["X-Request-ID"] = request_id
-    await _record_request_audit(
-        request,
-        request_id=request_id,
-        response_status=response.status_code,
-    )
-    return response
+    # A caller's ID is kept only if it is short and plain, so it can't forge log lines.
+    supplied = request.headers.get("x-request-id", "")
+    request_id = supplied if _REQUEST_ID_PATTERN.fullmatch(supplied) else str(uuid.uuid4())
+    token = request_id_var.set(request_id)
+    try:
+        try:
+            response = await call_next(request)
+        except Exception:
+            user = getattr(request.state, "auth_user", None)
+            logger.exception(
+                "unhandled error in %s %s",
+                request.method,
+                request.url.path,
+                extra={
+                    "event": "request_failed",
+                    "method": request.method,
+                    "path": request.url.path,
+                    "tenant_id": str(user.tenant_id) if user is not None and user.tenant_id else None,
+                },
+            )
+            response = JSONResponse(
+                status_code=500,
+                content={"detail": "Internal server error", "request_id": request_id},
+            )
+        duration = time.perf_counter() - started
+        _request_count += 1
+        _request_duration_seconds += duration
+        if response.status_code >= 500:
+            _request_errors += 1
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["X-Request-ID"] = request_id
+        _log_request(request, status_code=response.status_code, duration=duration, request_id=request_id)
+        await _record_request_audit(
+            request,
+            request_id=request_id,
+            response_status=response.status_code,
+        )
+        return response
+    finally:
+        request_id_var.reset(token)
 
 app.include_router(contracts.router)
 app.include_router(account.router)
@@ -365,17 +453,37 @@ async def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
+_database_ready: bool | None = None
+
+
+def _note_database_state(ready: bool, error: BaseException | None = None) -> None:
+    """Log when the database goes away or comes back, not on every poll."""
+    global _database_ready
+    previous, _database_ready = _database_ready, ready
+    if ready and previous is False:
+        logger.info("database reachable again", extra={"event": "database_ready"})
+    elif not ready and previous is not False:
+        logger.error(
+            "database unreachable: %s: %s",
+            type(error).__name__ if error else "unknown",
+            error,
+            extra={"event": "database_unavailable"},
+        )
+
+
 @app.get("/health/ready", tags=["health"])
 async def readiness() -> dict[str, str]:
     try:
         async with get_engine().connect() as conn:
             await conn.execute(sa.text("SELECT 1"))
     except Exception as exc:  # noqa: BLE001 - readiness must map any dependency failure to 503
+        _note_database_state(False, exc)
         return Response(
             content=f'{{"status":"unavailable","database":"{type(exc).__name__}"}}',
             status_code=503,
             media_type="application/json",
         )
+    _note_database_state(True)
     return {"status": "ready", "database": "ok"}
 
 

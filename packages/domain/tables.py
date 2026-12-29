@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import sqlalchemy as sa
 from geoalchemy2 import Geometry
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.dialects.postgresql import INET, JSONB, UUID
 
 metadata = sa.MetaData()
 
@@ -1218,8 +1218,11 @@ audit_log = sa.Table(
     sa.Column("object_type", sa.Text),
     sa.Column("object_id", UUID(as_uuid=True)),
     sa.Column("details", JSONB),
-    sa.Column("ip_address", sa.Text),
+    sa.Column("ip_address", INET),
     sa.Column("created_at", sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.func.now()),
+    # Added by db/migrations/30_platform_completion.sql.
+    sa.Column("request_id", sa.Text),
+    sa.Column("outcome", sa.Text, nullable=False, server_default="SUCCESS"),
 )
 
 saved_searches = sa.Table(

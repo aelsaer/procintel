@@ -1,5 +1,39 @@
+# Docker keeps at most DOCKER_LOG_MAX_FILES x DOCKER_LOG_MAX_SIZE of log per
+# container (5 x 20 MB by default) and deletes the oldest part beyond that.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "${DOCKER_LOG_MAX_SIZE:-20m}"
+    max-file: "${DOCKER_LOG_MAX_FILES:-5}"
+
+# One log format for the Python services (packages/observability/logs.py).
+x-log-env: &log-env
+  PROCINTEL_LOG_LEVEL: ${PROCINTEL_LOG_LEVEL:-INFO}
+  PROCINTEL_LOG_FORMAT: ${PROCINTEL_LOG_FORMAT:-json}
+  PROCINTEL_SLOW_REQUEST_SECONDS: ${PROCINTEL_SLOW_REQUEST_SECONDS:-10}
+  PROCINTEL_PROGRESS_LOG_SECONDS: ${PROCINTEL_PROGRESS_LOG_SECONDS:-300}
+
+# Operator alerts: failed nightly steps and database outages
+# (services/alerts/ops_alerts.py). Logged always; e-mailed when
+# PROCINTEL_OPS_ALERT_EMAIL and SMTP_HOST are set.
+x-ops-alert-env: &ops-alert-env
+  PROCINTEL_LOG_LEVEL: ${PROCINTEL_LOG_LEVEL:-INFO}
+  PROCINTEL_LOG_FORMAT: ${PROCINTEL_LOG_FORMAT:-json}
+  PROCINTEL_SLOW_REQUEST_SECONDS: ${PROCINTEL_SLOW_REQUEST_SECONDS:-10}
+  PROCINTEL_PROGRESS_LOG_SECONDS: ${PROCINTEL_PROGRESS_LOG_SECONDS:-300}
+  PROCINTEL_DB_DOWN_ALERT_AFTER_CYCLES: ${PROCINTEL_DB_DOWN_ALERT_AFTER_CYCLES:-3}
+  PROCINTEL_OPS_ALERT_EMAIL: ${PROCINTEL_OPS_ALERT_EMAIL:-}
+  PROCINTEL_OPS_ALERT_COOLDOWN_SECONDS: ${PROCINTEL_OPS_ALERT_COOLDOWN_SECONDS:-21600}
+  SMTP_HOST: ${SMTP_HOST:-}
+  SMTP_PORT: ${SMTP_PORT:-587}
+  SMTP_USERNAME: ${SMTP_USERNAME:-}
+  SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+  SMTP_FROM_ADDRESS: ${SMTP_FROM_ADDRESS:-alerts@procintel.example}
+  SMTP_USE_TLS: ${SMTP_USE_TLS:-true}
+
 services:
   postgres:
+    logging: *default-logging
     image: postgis/postgis:16-3.4
     restart: unless-stopped
     environment:
@@ -16,6 +50,7 @@ services:
     networks: [private]
 
   migrate:
+    logging: *default-logging
     image: postgis/postgis:16-3.4
     depends_on:
       postgres:
@@ -36,6 +71,7 @@ services:
     restart: "no"
 
   api:
+    logging: *default-logging
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile.api
@@ -49,6 +85,7 @@ services:
       - path: .env.production
         required: false
     environment:
+      <<: *log-env
       DATABASE_URL: postgresql://procintel_app:${APP_DB_PASSWORD:?set APP_DB_PASSWORD}@postgres:5432/${POSTGRES_DB:-procintel}
       PROCINTEL_ENV: production
       PROCINTEL_DEV_AUTH: "false"
@@ -83,6 +120,7 @@ services:
     networks: [private]
 
   web:
+    logging: *default-logging
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile.web
@@ -101,6 +139,7 @@ services:
     networks: [private]
 
   scheduler:
+    logging: *default-logging
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile.scheduler
@@ -115,6 +154,7 @@ services:
       - path: .env.production
         required: false
     environment:
+      <<: *ops-alert-env
       DATABASE_URL: postgresql://procintel_app:${APP_DB_PASSWORD:?set APP_DB_PASSWORD}@postgres:5432/${POSTGRES_DB:-procintel}
       PROCINTEL_ENV: production
       CLAMD_HOST: clamav
@@ -130,6 +170,7 @@ services:
     networks: [private]
 
   worker:
+    logging: *default-logging
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile.scheduler
@@ -144,6 +185,7 @@ services:
       - path: .env.production
         required: false
     environment:
+      <<: *ops-alert-env
       DATABASE_URL: postgresql://procintel_app:${APP_DB_PASSWORD:?set APP_DB_PASSWORD}@postgres:5432/${POSTGRES_DB:-procintel}
       PROCINTEL_ENV: production
       CLAMD_HOST: clamav
@@ -163,6 +205,7 @@ services:
     networks: [private]
 
   platform-maintenance:
+    logging: *default-logging
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile.scheduler
@@ -176,16 +219,19 @@ services:
       - path: .env.production
         required: false
     environment:
+      <<: *ops-alert-env
       DATABASE_URL: postgresql://procintel_app:${APP_DB_PASSWORD:?set APP_DB_PASSWORD}@postgres:5432/${POSTGRES_DB:-procintel}
       PROCINTEL_ENV: production
     networks: [private]
 
   clamav:
+    logging: *default-logging
     image: clamav/clamav:1.4
     restart: unless-stopped
     networks: [private]
 
   caddy:
+    logging: *default-logging
     image: caddy:2.8-alpine
     restart: unless-stopped
     depends_on: [web]
@@ -199,6 +245,7 @@ services:
     networks: [private]
 
   prometheus:
+    logging: *default-logging
     image: prom/prometheus:v3.0.1
     restart: unless-stopped
     command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=30d"]

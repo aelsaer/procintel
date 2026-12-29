@@ -1,3 +1,44 @@
+## 28 December — logging and operator alerts (built, not deployed)
+
+Asked for: "a proper logging mechanism". Before this, the Python services had
+no log setup: there were 116 `print` calls, no levels, and errors weren't tied
+to requests. Docker logs had no size limit, and nothing told anyone when a
+nightly step failed or the database was down. The guide is
+[docs/runbooks/logging-and-alerts.md](docs/runbooks/logging-and-alerts.md).
+
+- **One format:** [packages/observability/logs.py](packages/observability/logs.py)
+  writes one JSON line per record, with time, level, service, logger, request
+  ID, tenant and fields. Secrets are hidden. The API, scheduler, worker and
+  maintenance service all use it.
+- **API:** each request writes one line with its request ID (health checks and
+  metrics are not logged). An unhandled error is logged with its traceback,
+  and the caller gets a 500 with the request ID. Readiness logs only when the
+  database goes down or comes back.
+- **Audit bug fixed:** the request-level audit in `apps/api/main.py` had never
+  stored a row since 31 July. The `audit_log` table definition in
+  `packages/domain/tables.py` lacked `request_id` and `outcome`, and its
+  `ip_address` was typed as text instead of INET. Every insert failed, and the
+  error was swallowed. Failures are logged now.
+- **Scheduler:** each step and each source download writes start and finish
+  lines with durations. Enrichment writes a progress line every 5 minutes.
+  The cycle ends with a summary line, and failed steps are e-mailed to the
+  operator ([services/alerts/ops_alerts.py](services/alerts/ops_alerts.py)).
+- **Worker and maintenance:** repeated loop failures are throttled to one line
+  per 10 minutes. Maintenance no longer crash-loops when Postgres is down. It
+  alerts after 3 failed cycles and sends the all-clear when the database is
+  back.
+- **Compose:** both files cap Docker logs at 5 × 20 MB per container and pass
+  the new log and alert settings. These take effect only when the containers
+  are recreated.
+- **E-mail:** not configured here, because `SMTP_HOST` is empty. Alerts are
+  logged only until `PROCINTEL_OPS_ALERT_EMAIL` and the `SMTP_*` settings are
+  filled in.
+
+**Not deployed.** The running containers still run `393ff38`. Deploying needs
+new images and a restart of api, job-worker, platform-maintenance and the
+scheduler (between cycles). The branch also contains the 27 December decision
+desk, so the rollout includes migrations 77–79.
+
 ## 28 December — the 27 December work is committed and pushed
 
 The decision desk and UX work from 27 December is commit `9073e1a` on
