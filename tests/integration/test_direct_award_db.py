@@ -197,7 +197,7 @@ async def test_small_requests_in_the_field_are_listed_until_invited_or_too_old(m
 
             assert (await decided("ΣΥΜΦΩΝΙΑ ΠΛΑΙΣΙΟ 01/26 κοπή χόρτων"))["decided_by"] == "FRAMEWORK_CALL_OFF"
             park_verdict = await decided("Συντήρηση πρασίνου πάρκων")
-            assert (park_verdict["verdict"], park_verdict["decided_by"]) == ("CONSIDER", "CURRENT_SUPPLIER")
+            assert (park_verdict["verdict"], park_verdict["decided_by"]) == ("CHECK_INVITATION", "CURRENT_SUPPLIER")
             assert f"ΠΡΑΣΙΝΟ {token}" in park_verdict["headline"]
             # The same buyer gave the workspace's company the cemetery contract.
             can_win = next(answer for answer in park_verdict["answers"] if answer["key"] == "can_win")

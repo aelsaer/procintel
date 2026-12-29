@@ -11,3 +11,5 @@ Operational runbooks:
   billing/CRM/email setup, historical backfill and support access.
 - [`logging-and-alerts.md`](logging-and-alerts.md): where the logs are, the
   log format and events, and operator alerts by e-mail.
+- [`move-to-server.md`](move-to-server.md): moving ProcIntel from the PC to
+  the `procintel` server (plan, 29 Dec 2026; not started).
