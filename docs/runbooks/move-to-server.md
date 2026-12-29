@@ -1,7 +1,8 @@
 # Moving ProcIntel from the PC to the `procintel` server
 
-Written 29 December 2026. Nothing in this plan has been done yet. Each phase
-starts only after the owner approves it.
+Written 29 December 2026. Each phase starts only after the owner approves it.
+Phase 0 (preparation) was approved and carried out on 29 December 2026, except
+step 7, which is done just before the switch-over. Phase 1 has not started.
 
 ## Where things stand
 
@@ -26,7 +27,7 @@ straight from Docker to the server and never stages a file on the PC.
 | Database roles and passwords | tiny | `pg_dumpall --globals-only` |
 | Keycloak database (logins) | small | `pg_dump` of keycloak-postgres |
 | Document PDFs in the documents volume | 31,373 files, about 16–23 GB | tar stream, copied ahead of time |
-| Document PDFs in two stopped drain containers | 39,016 files, about 18 GB | tar stream with `docker cp`, copied ahead of time |
+| Document PDFs in seven stopped drain containers | 39,016 files, about 18 GB (most of them in two containers) | tar stream with `docker cp`, copied ahead of time |
 | Raw source files in the raw volume | about 3.5 million files, about 18 GB (about 4 GB compressed) | tar + zstd stream, copied ahead of time |
 | Raw source files in 11 stopped drain containers | 121,974 files, a few GB | tar stream with `docker cp` |
 | Search index (OpenSearch) | 1.4 GB | rebuilt on the server from the database, not copied |
@@ -57,19 +58,21 @@ their database paths are rewritten.
 
 ## Phase 0: prepare (the PC keeps running)
 
-1. **Code.** Recommended: add a read-only deploy key from the server to the
-   GitHub repository, so the server can `git pull` future releases. The owner
-   adds the key on GitHub. Alternative: send the code as a `git bundle` through
-   Teleport.
+1. **Code.** Done on 29 Dec as a `git bundle` sent through Teleport, cloned
+   into `~/procintel` at a7edb3a. Updates can come the same way: send a new
+   bundle, then `git fetch ~/procintel.bundle`. Alternatively, add a read-only
+   deploy key from the server to the GitHub repository, so the server can
+   `git pull`. The owner would add that key on GitHub.
 2. **Folder** `~/procintel` on the server, no admin rights needed. Docker keeps
    its volumes in `/var/lib/docker` on the 688 GB disk.
 3. **Secrets.** Copy `infra/docker/.env` with `tsh scp` and set its mode to 600.
    On the server, add:
-   - `POSTGRES_PORT=127.0.0.1:5432`, `OPENSEARCH_PORT=127.0.0.1:9200`,
-     `API_PORT=127.0.0.1:8000`, `WEB_PORT=127.0.0.1:3000`. Docker opens
-     published ports past the Ubuntu firewall, so every port must listen on the
-     server itself only. Keycloak, mailpit and the rest are already bound to
-     127.0.0.1.
+   - `COMPOSE_FILE=docker-compose.yml:docker-compose.server.yml`. The overlay
+     binds Postgres, OpenSearch, the API and the web app to 127.0.0.1. Docker
+     opens published ports past the Ubuntu firewall, so every port must listen
+     on the server itself only. Keycloak and mailpit are already bound to
+     127.0.0.1. Don't put `127.0.0.1:` into `WEB_PORT`: it is also part of the
+     sign-in return address.
    - `PROCINTEL_OPS_ALERT_EMAIL` and the SMTP settings, once the owner chooses
      an address and a mail server.
 4. **Build the images** on the server with `docker compose build`, about 20–30
@@ -81,11 +84,33 @@ their database paths are rewritten.
    - the two document drain containers:
      `docker cp procintel-khmdhs-doc-drain-v1:/app/data/documents - | tsh ssh … 'tar -x …'`,
      and the same for `-v2`;
+   - five more containers also hold documents in `/app/data/documents`:
+     `procintel-diavgeia-drain-v1` (136, found only there) and
+     `procintel-v7-khmdhs-drain-v3`…`v6` (2,164, copies of files already
+     sent). Copy them with `--skip-old-files`;
    - raw volume and the 11 raw drain containers, the same way with zstd
      compression.
    - Write down the time this starts. Phase 1 copies only what arrived after it.
-6. **Check the copies.** Count the files on each side. For documents, check that
-   every file's SHA-256 matches its name.
+6. **Check the copies.** Fingerprint every file on the server, compare each
+   SHA-256 with its name, and check that every document and source record in
+   the database has its file. Run long checks on the server with
+   `setsid nohup`, because a Teleport session times out.
+
+   Done on 29 Dec 2026: 70,391 of 70,392 documents are present and correct.
+   - Two were 0-byte files on the PC since 25 Dec (the disk was full). They were
+     downloaded again on the server, and both hashes match the database.
+   - The two under `/home/projects/...` were copied to the normal
+     `xx/<sha256>.pdf` place.
+   - One `/tmp/pytest-…` leftover from July (678 bytes) no longer exists.
+
+   Raw files: 3,657,114 of the 3,657,137 database file records have their file
+   on the server, and their SHA-256 matches the database.
+   - 64 are 0-byte files and 23 are missing. They are the same on the PC, so
+     they were lost to the full disk before the copy, not in it. Almost all
+     are ΚΗΜΔΗΣ payment payloads from 19 Dec; the parsed records are in the
+     database.
+   - The server also holds 223,658 raw files the database doesn't refer to,
+     and 54 provider-limit state files.
 7. **Record 20 verdicts** for ITML tenders on the PC, to compare after the move.
 
 ## Phase 1: switch over (ProcIntel down for about 3 hours)
@@ -112,20 +137,24 @@ the scheduler in the middle of a cycle.
    - `data/documents/…` → `/var/lib/procintel/documents/…`;
    - relative `raw/…` → `/var/lib/procintel/raw/…`.
 
+   - the two `/home/projects/…` documents → `/var/lib/procintel/documents/xx/<sha256>.pdf`
+     (the files are already there).
+
    Then check that every path in the database points to an existing file. The
-   3 leftover test paths (two under `/home/projects/...`, one under
-   `/tmp/pytest-…`) are reported, not guessed at.
+   one `/tmp/pytest-…` leftover is reported, not guessed at.
 7. Restore Keycloak, start OpenSearch, and rebuild the search index:
    `python -m services.search_index.cli reindex-all`.
 8. Start the API, web, worker and maintenance. Check `/health/ready`.
 9. **Open it from the PC** through a Teleport tunnel:
 
    ```
-   tsh ssh -N -L 127.0.0.1:3000:127.0.0.1:3000 -L 127.0.0.1:8080:127.0.0.1:8080 andreas@procintel
+   tsh ssh -N -L 127.0.0.1:3000:127.0.0.1:3000 -L 127.0.0.1:8081:127.0.0.1:8081 andreas@procintel
    ```
 
    Then open http://localhost:3000. The ports stay the same because the
-   Keycloak sign-in returns to `localhost:3000` and `localhost:8080`.
+   Keycloak sign-in returns to `localhost:3000` and `localhost:8081`
+   (`KEYCLOAK_PORT`). Stop the PC's web and Keycloak first, because they use the
+   same ports.
 10. Sign in as ITML and compare the 20 recorded verdicts. Open a few documents
     that used to live only in the drain containers.
 11. **Start the scheduler on the server.** From now on only the server crawls.
@@ -162,7 +191,8 @@ next cycle.
 
 ## Decisions the owner needs to make
 
-1. Code: a GitHub deploy key (recommended) or a git bundle.
+1. Code updates: keep sending git bundles (in use now), or add a GitHub
+   deploy key.
 2. When to stop the PC for about 3 hours (a morning after the nightly cycle).
 3. The address and mail server for operator alerts. Without them, alerts are
    only logged.

@@ -1,0 +1,20 @@
+# Server overlay for docker-compose.yml: the same services, with every
+# published port bound to the server itself (127.0.0.1). Docker opens
+# published ports past the host firewall (ufw), so without this the database,
+# search, API and web would be reachable from the local network.
+# Reach them through a Teleport tunnel (docs/runbooks/move-to-server.md).
+#
+# Use with: COMPOSE_FILE=docker-compose.yml:docker-compose.server.yml in .env
+services:
+  postgres:
+    ports: !override
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+  opensearch:
+    ports: !override
+      - "127.0.0.1:${OPENSEARCH_PORT:-9200}:9200"
+  api:
+    ports: !override
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+  web:
+    ports: !override
+      - "127.0.0.1:${WEB_PORT:-3000}:3000"
