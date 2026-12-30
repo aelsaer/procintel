@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from itertools import repeat
 from typing import Any, Literal
 
 import sqlalchemy as sa
@@ -17,6 +18,8 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from packages.auth.jwt_verifier import AuthenticatedUser
 from services.intelligence.requirement_jobs import load_reading, request_reading
+from services.intelligence.requirement_reader import checklist_items
+from services.product.tender_decision import load_requirements
 
 from ..auth import get_current_user
 from ..db import get_tenant_scoped_conn
@@ -25,6 +28,22 @@ from ..workspace import tenant_uuid
 router = APIRouter(prefix="/v1/requirement-readings", tags=["requirement-readings"])
 
 ReadingStatus = Literal["NONE", "QUEUED", "RUNNING", "READ", "NO_DOCUMENTS", "NO_MODEL", "FAILED"]
+
+
+class TermCheck(BaseModel):
+    """The term as the verdict counts it: confirmed by a review on the
+    decision desk, settled by the company facts register, or still to confirm."""
+
+    status: Literal["MET", "MISSING", "PARTIAL", "NOT_APPLICABLE", "UNREVIEWED"]
+    by: Literal["REVIEW", "FACTS"] | None = None
+    reason: str | None = None
+    action: str | None = None
+    facts: list[int] = []
+    # The model thought the company meets it; a person has not confirmed it.
+    suggested: str | None = None
+
+
+_STATUSES = {"MET", "MISSING", "PARTIAL", "NOT_APPLICABLE", "UNREVIEWED"}
 
 
 class ReadingRequirement(BaseModel):
@@ -41,6 +60,7 @@ class ReadingRequirement(BaseModel):
     company_reason: str
     # Only one named company or product's holder can meet the term.
     reserved_to: str | None = None
+    check: TermCheck | None = None
 
 
 class RequirementReadingResponse(BaseModel):
@@ -84,7 +104,39 @@ async def _can_read(conn: AsyncConnection, process_id: uuid.UUID) -> bool:
     return bool((await conn.execute(_READABLE, {"process_id": str(process_id)})).scalar())
 
 
-def reading_response(process_id: uuid.UUID, reading: dict[str, Any] | None, *, can_read: bool) -> RequirementReadingResponse:
+def term_checks(result: dict[str, Any], terms: list[dict[str, Any]]) -> list[TermCheck | None]:
+    """Each read term's status in the verdict's checklist, in reading order.
+    A term the workspace also entered by hand counts as that entry."""
+    by_id = {str(term.get("id")): term for term in terms}
+    by_place = {(term.get("title"), str(term.get("evidence_document_id")), term.get("evidence_page")): term
+                for term in terms}
+    checks: list[TermCheck | None] = []
+    for item in checklist_items(result):
+        term = by_id.get(item["id"]) or by_place.get(
+            (item["title"], str(item["evidence_document_id"]), item["evidence_page"]))
+        if term is None:
+            checks.append(None)
+            continue
+        found = term.get("fact_check") or {}
+        # A review whose proof no longer holds leaves the term open, with why.
+        by = ("REVIEW" if term.get("review") and not term.get("problem")
+              else "FACTS" if found and term["status"] != "UNREVIEWED" else None)
+        checks.append(TermCheck(
+            status=term["status"] if term["status"] in _STATUSES else "UNREVIEWED",
+            by=by,
+            reason=(term.get("review_reason") if by == "REVIEW"
+                    else term.get("problem") or found.get("reason")),
+            action=None if by == "REVIEW" else found.get("action"),
+            facts=list(term.get("proof_ids") or found.get("facts") or []),
+            suggested=term.get("suggested"),
+        ))
+    return checks
+
+
+def reading_response(
+    process_id: uuid.UUID, reading: dict[str, Any] | None, *, can_read: bool,
+    terms: list[dict[str, Any]] | None = None,
+) -> RequirementReadingResponse:
     if reading is None:
         return RequirementReadingResponse(process_id=str(process_id), status="NONE", can_read=can_read)
     result = reading.get("result") or {}
@@ -96,8 +148,22 @@ def reading_response(process_id: uuid.UUID, reading: dict[str, Any] | None, *, c
         **{key: result.get(key) for key in (
             "deadline", "award_criterion", "lots", "joint_bids", "participation_guarantee", "turnover",
         )},
-        requirements=[ReadingRequirement(**item) for item in result.get("requirements") or []],
+        requirements=[
+            ReadingRequirement(**item, check=check)
+            for item, check in zip(
+                result.get("requirements") or [],
+                term_checks(result, terms) if terms is not None else repeat(None),
+            )
+        ],
     )
+
+
+async def _terms(conn: AsyncConnection, tenant_id: uuid.UUID, process_id: uuid.UUID,
+                 reading: dict[str, Any] | None) -> list[dict[str, Any]] | None:
+    """The checklist the verdict uses, when there is a reading to match it to."""
+    if not reading or reading["status"] != "READ" or not (reading.get("result") or {}).get("requirements"):
+        return None
+    return await load_requirements(conn, process_id=process_id, tenant_id=tenant_id)
 
 
 @router.get("/{process_id}", response_model=RequirementReadingResponse)
@@ -106,8 +172,10 @@ async def get_requirement_reading(
     conn: AsyncConnection = Depends(get_tenant_scoped_conn),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> RequirementReadingResponse:
-    reading = await load_reading(conn, tenant_id=tenant_uuid(user), process_id=process_id)
-    return reading_response(process_id, reading, can_read=await _can_read(conn, process_id))
+    tenant_id = tenant_uuid(user)
+    reading = await load_reading(conn, tenant_id=tenant_id, process_id=process_id)
+    return reading_response(process_id, reading, can_read=await _can_read(conn, process_id),
+                            terms=await _terms(conn, tenant_id, process_id, reading))
 
 
 @router.post("/{process_id}", response_model=RequirementReadingResponse)
@@ -121,7 +189,10 @@ async def ask_for_requirement_reading(
     can_read = await _can_read(conn, process_id)
     if not can_read:
         reading = await load_reading(conn, tenant_id=tenant_id, process_id=process_id)
-        return reading_response(process_id, reading, can_read=False)
+        return reading_response(process_id, reading, can_read=False,
+                                terms=await _terms(conn, tenant_id, process_id, reading))
     reading = await request_reading(conn, tenant_id=tenant_id, process_id=process_id)
+    # Before the commit: the workspace scope lasts for the transaction.
+    terms = await _terms(conn, tenant_id, process_id, reading)
     await conn.commit()
-    return reading_response(process_id, reading, can_read=True)
+    return reading_response(process_id, reading, can_read=True, terms=terms)

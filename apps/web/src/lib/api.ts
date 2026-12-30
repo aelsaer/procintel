@@ -275,6 +275,55 @@ export interface ReadingRequirement {
   company_reason: string;
   /** Only the holder of this company or product can meet the term. */
   reserved_to?: string | null;
+  /** The term as the verdict counts it; absent when there is no checklist to match. */
+  check?: TermCheck | null;
+}
+
+/** A read term in the verdict's checklist: confirmed by a review, settled by the company facts, or still open. */
+export interface TermCheck {
+  status: "MET" | "MISSING" | "PARTIAL" | "NOT_APPLICABLE" | "UNREVIEWED";
+  by: "REVIEW" | "FACTS" | null;
+  reason: string | null;
+  action: string | null;
+  facts: number[];
+  /** What the model thought, before anyone confirmed it. */
+  suggested: string | null;
+}
+
+export type CompanyFactCategory =
+  | "CERTIFICATE" | "TURNOVER" | "STAFF" | "REFERENCE" | "GUARANTEE" | "INSURANCE"
+  | "REGISTRATION" | "EQUIPMENT" | "DECLARATION" | "OTHER";
+
+/** One fact of the company facts register. Decimals arrive as strings. */
+export interface CompanyFact {
+  seq: number;
+  category: CompanyFactCategory;
+  title: string;
+  value: string;
+  amount_eur: string | number | null;
+  period_year: number | null;
+  valid_from: string;
+  expires: string | null;
+  available_hours: number | null;
+  completed_on: string | null;
+  role: string | null;
+  status: "SUGGESTED" | "CONFIRMED" | "RETIRED";
+  source: "MANUAL" | "GEMI_REGISTRY" | "GEMI_FINANCIALS" | "KHMDHS_CONTRACT" | "CERTIFICATE_LIBRARY";
+  source_ref: string | null;
+  source_url: string | null;
+  note: string | null;
+  created_at: string;
+  confirmed_at: string | null;
+  retired_at: string | null;
+  in_force: boolean;
+}
+
+/** GET /v1/company-facts — what the company has, for the checks of every tender. */
+export interface CompanyFactsRegister {
+  company_afm: string;
+  suggested: number;
+  confirmed: number;
+  facts: CompanyFact[];
 }
 
 /** GET/POST /v1/requirement-readings/{id} — the tender's terms as the AI model read them. */

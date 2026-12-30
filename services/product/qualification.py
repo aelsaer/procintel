@@ -11,6 +11,7 @@ import sqlalchemy as sa
 from pydantic import Field, model_validator
 
 from .bid_journal import Entry, Text, Money
+from .fact_check import AI_READING, Context, check_term, numbers_on_page
 from .proof import proof_ids, proof_problem
 from .notices import notice_order, eligible_act_sql
 
@@ -87,9 +88,12 @@ def term_key(term):
     return sha256(json.dumps(values).encode()).hexdigest()[:20]
 
 
-def matrix(terms, reviews, capabilities):
+def matrix(terms, reviews, capabilities, context: Context | None = None):
+    """Each term with its status. A manual review decides; without one, the
+    company facts register may (`context`); otherwise the term stays to confirm."""
     checks = {r["payload"]["term"]: r for r in reviews if r["kind"] == "REVIEW"}
     valid = {c["seq"]: c for c in capabilities if c["valid"]}
+    categories = {f["seq"]: f["category"] for f in context.facts} if context else {}
     result = []
     for term in terms:
         item = dict(term, term=term_key(term))
@@ -126,30 +130,61 @@ def matrix(terms, reviews, capabilities):
                     )
             if review["status"] == "NOT_APPLICABLE":
                 item["mandatory"] = False
+        elif context is not None and item["status"] == "UNREVIEWED":
+            # Nobody has reviewed it: the confirmed company facts may settle it.
+            found = check_term(term, context)
+            if found is not None:
+                item["fact_check"] = found.as_dict()
+                if found.decided:
+                    item["status"] = found.status
+                if found.status == "MET":
+                    item.update(
+                        proof=found.facts[0],
+                        proof_ids=list(found.facts),
+                        has_certificate=categories.get(found.facts[0]) == "CERTIFICATE",
+                    )
         result.append(item)
     return result
 
 
-async def evidence(conn, key):
+_HORIZON = f"""
+    SELECT GREATEST(CAST(:today AS date),
+        (SELECT (submission_due_at AT TIME ZONE 'Europe/Athens')::date
+         FROM bid_workspaces WHERE tenant_id=:tenant AND process_id=:process),
+        (SELECT (a.submission_deadline AT TIME ZONE 'Europe/Athens')::date
+         FROM procurement_acts a WHERE a.process_id=:process AND a.act_type IN ('NOTICE','TED_NOTICE')
+         AND {eligible_act_sql("a")} ORDER BY {notice_order("a")} LIMIT 1))
+"""
+
+
+async def horizon(conn, key):
+    """Evidence must hold through the submission deadline, even when the
+    workspace has an earlier manual date."""
     today = datetime.now(ATHENS).date()
-    # Check through the submission deadline, even when the workspace has
-    # an earlier manual date. A renewed fact supersedes the earlier one.
+    return (await conn.execute(sa.text(_HORIZON), dict(key, today=today))).scalar() or today
+
+
+def _iso(value):
+    return value.isoformat() if value else None
+
+
+async def evidence(conn, key, until=None):
+    """The company's evidence: capabilities entered on a decision desk and the
+    confirmed facts of the register (`register`). Each is `valid` when it holds
+    from today through the deadline. A renewed fact supersedes the earlier one."""
+    today = datetime.now(ATHENS).date()
+    until = until or await horizon(conn, key)
     rows = (
         await conn.execute(
-            sa.text(f"""
-        SELECT DISTINCT ON (payload->>'category', lower(payload->>'title'),payload->>'partner_id',payload->>'period_year') seq,payload,
-        GREATEST(:today, (SELECT (submission_due_at AT TIME ZONE 'Europe/Athens')::date
-                     FROM bid_workspaces WHERE tenant_id=:tenant AND process_id=:process),
-                     (SELECT (a.submission_deadline AT TIME ZONE 'Europe/Athens')::date
-                      FROM procurement_acts a WHERE a.process_id=:process AND a.act_type IN ('NOTICE','TED_NOTICE')
-                      AND {eligible_act_sql("a")} ORDER BY {notice_order("a")} LIMIT 1)) AS horizon
+            sa.text("""
+        SELECT DISTINCT ON (payload->>'category', lower(payload->>'title'),payload->>'partner_id',payload->>'period_year') seq,payload
         FROM bid_journal WHERE tenant_id=:tenant AND company_afm=:afm AND kind='CAPABILITY'
         ORDER BY payload->>'category', lower(payload->>'title'),payload->>'partner_id',payload->>'period_year', seq DESC
     """),
-            dict(key, today=today),
+            key,
         )
     ).mappings()
-    return [
+    journal = [
         dict(
             r["payload"],
             seq=r["seq"],
@@ -157,12 +192,77 @@ async def evidence(conn, key):
                 date.fromisoformat(r["payload"]["valid_from"]) <= today
                 and (
                     not r["payload"]["expires"]
-                    or date.fromisoformat(r["payload"]["expires"]) >= r["horizon"]
+                    or date.fromisoformat(r["payload"]["expires"]) >= until
                 )
             ),
         )
         for r in rows
     ]
+    facts = (
+        await conn.execute(
+            sa.text("""
+        SELECT DISTINCT ON (category, lower(title), period_year)
+            seq, category, title, value, amount_eur, period_year, valid_from, expires, available_hours,
+            completed_on, role, source, source_ref, source_url
+        FROM company_facts WHERE tenant_id=:tenant AND company_afm=:afm AND status='CONFIRMED'
+        ORDER BY category, lower(title), period_year, seq DESC
+    """),
+            key,
+        )
+    ).mappings()
+    register = [
+        dict(
+            kind="CAPABILITY",
+            category=f["category"],
+            title=f["title"],
+            value=f["value"],
+            amount_eur=None if f["amount_eur"] is None else str(f["amount_eur"]),
+            period_year=f["period_year"],
+            valid_from=_iso(f["valid_from"]),
+            expires=_iso(f["expires"]),
+            available_hours=f["available_hours"],
+            completed_on=_iso(f["completed_on"]),
+            role=f["role"],
+            partner_id=None,
+            # Where it is written: two facts from one source are one proof.
+            source=f["source_url"] or f["source_ref"] or f"Στοιχεία εταιρείας #{f['seq']}",
+            origin=f["source"],
+            register=True,
+            seq=f["seq"],
+            valid=f["valid_from"] <= today and (f["expires"] is None or f["expires"] >= until),
+        )
+        for f in facts
+    ]
+    return journal + register
+
+
+# Only amounts are checked against the page; the other checks read the term alone.
+_AMOUNT_KINDS = {"TURNOVER", "GUARANTEE", "INSURANCE", None}
+
+
+async def page_numbers(conn, terms):
+    """The numbers printed on each page the read terms with an amount cite."""
+    wanted = {
+        (str(t["evidence_document_id"]), int(t["evidence_page"]))
+        for t in terms
+        if t.get("source") == AI_READING
+        and t.get("kind") in _AMOUNT_KINDS
+        and t.get("evidence_document_id")
+        and t.get("evidence_page")
+    }
+    if not wanted:
+        return {}
+    documents, pages = zip(*sorted(wanted))
+    rows = await conn.execute(
+        sa.text("""
+        SELECT page.document_id::text AS document_id, page.page_number, page.text
+        FROM document_pages page
+        JOIN unnest(CAST(:documents AS uuid[]), CAST(:pages AS integer[])) AS wanted(document_id, page_number)
+          ON wanted.document_id = page.document_id AND wanted.page_number = page.page_number
+    """),
+        dict(documents=list(documents), pages=list(pages)),
+    )
+    return {(r.document_id, r.page_number): numbers_on_page(r.text) for r in rows}
 
 
 async def qualify(conn, terms, tenant, process, lot):
@@ -190,4 +290,13 @@ async def qualify(conn, terms, tenant, process, lot):
         .mappings()
         .all()
     )
-    return matrix(terms, reviews, await evidence(conn, key) if reviews else [])
+    until = await horizon(conn, key)
+    library = await evidence(conn, key, until)
+    # The automatic check uses the register only. Capabilities entered on a
+    # desk count when a reviewer cites them.
+    context = Context(
+        facts=[f for f in library if f.get("register")],
+        horizon=until,
+        page_numbers=await page_numbers(conn, terms),
+    )
+    return matrix(terms, reviews, library, context)

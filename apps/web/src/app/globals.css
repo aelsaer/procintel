@@ -10460,6 +10460,16 @@ a.competition-person:hover {
   line-height: 1.4;
 }
 
+.reading-check {
+  color: var(--foreground);
+  line-height: 1.4;
+}
+
+.reading-check a {
+  color: var(--blue);
+  white-space: nowrap;
+}
+
 .reading-source summary {
   color: var(--blue);
   font-size: var(--fs-small);
@@ -10502,6 +10512,130 @@ a.competition-person:hover {
 .reading-error {
   margin: 8px 0 0;
   color: var(--red);
+}
+
+/* The company facts register, on the company profile. */
+.company-facts {
+  margin-top: 18px;
+  scroll-margin-top: 80px;
+}
+
+.company-facts > .reading-footnote:first-of-type {
+  margin-top: 6px;
+}
+
+.fact-group h3 {
+  margin: 16px 0 6px;
+  font-size: var(--fs-small);
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.fact-category h4 {
+  margin: 10px 0 6px;
+  font-size: var(--fs-small);
+}
+
+.fact-category-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.fact-category ul {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fact-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px 12px;
+  align-items: center;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--amber);
+  border-radius: 6px;
+}
+
+.fact-item.is-confirmed {
+  border-left-color: var(--green);
+}
+
+.fact-item.is-lapsed {
+  border-left-color: var(--red);
+}
+
+.fact-line {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  line-height: 1.4;
+}
+
+.fact-line small {
+  color: var(--muted);
+}
+
+.fact-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.fact-extra {
+  grid-column: 1 / -1;
+}
+
+.fact-extra summary,
+.fact-add summary {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--blue);
+  font-size: var(--fs-small);
+  cursor: pointer;
+}
+
+.fact-extra form,
+.fact-add form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 8px 12px;
+  align-items: end;
+  margin-top: 8px;
+}
+
+.fact-tools {
+  margin: 14px 0 8px;
+}
+
+.fact-add select {
+  width: 100%;
+  min-height: 2.55rem;
+  border: 1px solid #c8d3de;
+  border-radius: 8px;
+  background: #fbfcfd;
+  color: var(--foreground);
+  padding: 0 0.5rem;
+}
+
+@media (max-width: 640px) {
+  .fact-item {
+    grid-template-columns: 1fr;
+  }
+
+  .fact-actions {
+    justify-content: flex-start;
+  }
 }
 
 .changes-summary {

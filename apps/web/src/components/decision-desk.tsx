@@ -299,6 +299,11 @@ const forms: Record<string, Form> = {
 };
 const evidence: Field = ["source", "Πηγή / αριθμός εγγράφου ή απόδειξης"];
 const show = (v: unknown) => (v == null ? "—" : String(v));
+/** The register's reading of a term, when the review has not overridden it. */
+const factCheck = (t: Values) => {
+  const check = (t as unknown as { fact_check?: { reason?: string; action?: string | null } }).fact_check;
+  return !check?.reason || t.review ? "" : [check.reason, check.action].filter(Boolean).join(" ");
+};
 
 export type LotContext = {
   active: boolean;
@@ -786,6 +791,7 @@ function LotDesk({
                 <div>
                   {show(t.source_excerpt)} · σελ. {show(t.evidence_page)} · τεκμήριο {show(t.proof)}
                 </div>
+                {factCheck(t) && <div>Στοιχεία εταιρείας · {factCheck(t)}</div>}
               </article>
             ))}
             {data.capabilities.map((c) => (

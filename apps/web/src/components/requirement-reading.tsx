@@ -1,10 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useCustom } from "@refinedev/core";
 import { AlertTriangle, FileSearch, Loader2, RefreshCw } from "lucide-react";
+import { viewHref } from "@/components/app-sidebar";
 import { Badge, getErrorMessage } from "@/components/procurement-ui";
-import { apiFetch, type ReadingRequirement, type RequirementReading } from "@/lib/api";
+import { apiFetch, type ReadingRequirement, type RequirementReading, type TermCheck } from "@/lib/api";
 import { formatDate } from "@/lib/format";
 
 const KIND_LABEL: Record<ReadingRequirement["kind"], string> = {
@@ -24,6 +26,35 @@ const COMPANY_STATUS: Record<ReadingRequirement["company_status"], { label: stri
   UNKNOWN: { label: "Επιβεβαιώστε", tone: "amber" },
   NOT_MET: { label: "Μάλλον όχι", tone: "red" },
 };
+
+type Shown = { label: string; tone: "green" | "amber" | "red" | "neutral"; css: string };
+
+// The verdict's own status for the term. Still open: the model's view, as a hint.
+const CHECK_STATUS: Record<Exclude<TermCheck["status"], "UNREVIEWED">, Shown> = {
+  MET: { label: "Το καλύπτετε", tone: "green", css: "met" },
+  MISSING: { label: "Δεν το καλύπτετε", tone: "red", css: "not_met" },
+  PARTIAL: { label: "Εν μέρει", tone: "red", css: "not_met" },
+  NOT_APPLICABLE: { label: "Δεν σας αφορά", tone: "neutral", css: "met" },
+};
+const OPEN_STATUS: Record<ReadingRequirement["company_status"], Shown> = {
+  MET: { label: "Μάλλον ναι · επιβεβαιώστε", tone: "amber", css: "unknown" },
+  UNKNOWN: { label: "Επιβεβαιώστε", tone: "amber", css: "unknown" },
+  NOT_MET: { label: "Μάλλον όχι · επιβεβαιώστε", tone: "red", css: "not_met" },
+};
+const FACTS_HREF = `${viewHref("home")}#company-facts`;
+
+function shown(item: ReadingRequirement): Shown {
+  if (!item.check) {
+    const status = COMPANY_STATUS[item.company_status];
+    return { ...status, css: item.company_status.toLowerCase() };
+  }
+  return item.check.status === "UNREVIEWED" ? OPEN_STATUS[item.company_status] : CHECK_STATUS[item.check.status];
+}
+
+/** Still for the owner to confirm, counted as the verdict counts it. */
+function isOpen(item: ReadingRequirement): boolean {
+  return item.check ? item.check.status === "UNREVIEWED" : item.company_status !== "MET";
+}
 
 const PENDING = new Set(["QUEUED", "RUNNING"]);
 const POLL_MS = 4_000;
@@ -50,24 +81,45 @@ function KeyFacts({ reading }: { reading: RequirementReading }) {
   );
 }
 
+function CheckReason({ check }: { check: TermCheck }) {
+  if (check.by === "REVIEW") {
+    return (
+      <small className="reading-check">
+        Ελέγχθηκε στην απόφαση ανά τμήμα{check.reason ? `: ${check.reason}` : "."}
+      </small>
+    );
+  }
+  if (!check.reason) return null;
+  return (
+    <small className="reading-check">
+      {check.by === "FACTS" ? "Από τα στοιχεία της εταιρείας: " : ""}
+      {check.reason}
+      {check.action && <> {check.action}</>}{" "}
+      {check.status !== "MET" && <Link href={FACTS_HREF}>Στοιχεία εταιρείας</Link>}
+    </small>
+  );
+}
+
 function Term({ item }: { item: ReadingRequirement }) {
-  const status = COMPANY_STATUS[item.company_status];
+  const status = shown(item);
   const where = [item.document_title ? `«${item.document_title}»` : null, item.page_number ? `σελ. ${item.page_number}` : null]
     .filter(Boolean)
     .join(", ");
+  const settled = item.check && item.check.status !== "UNREVIEWED";
   return (
-    <li className={`reading-term is-${item.company_status.toLowerCase()}`}>
+    <li className={`reading-term is-${status.css}`}>
       <div className="reading-term-head">
         <Badge tone={status.tone}>{status.label}</Badge>
         <span>{item.requirement}</span>
       </div>
       {item.threshold && <strong className="reading-threshold">{item.threshold}</strong>}
-      {item.reserved_to && item.company_status !== "MET" && (
+      {item.reserved_to && !settled && item.company_status !== "MET" && (
         <strong className="reading-reserved">
           <AlertTriangle size={13} aria-hidden="true" /> Μάλλον μόνο για «{item.reserved_to}»: ο όρος ταιριάζει σε μία εταιρεία.
         </strong>
       )}
-      <small className="reading-reason">{item.company_reason}</small>
+      {item.check && <CheckReason check={item.check} />}
+      {!settled && <small className="reading-reason">{item.company_reason}</small>}
       <details className="reading-source">
         <summary>
           {where || "Πηγή"}
@@ -86,13 +138,15 @@ function Term({ item }: { item: ReadingRequirement }) {
 function ReadTerms({ reading }: { reading: RequirementReading }) {
   const groups = KIND_ORDER.map((kind) => [kind, reading.requirements.filter((item) => item.kind === kind)] as const)
     .filter(([, items]) => items.length > 0);
-  const toConfirm = reading.requirements.filter((item) => item.company_status !== "MET").length;
+  const toConfirm = reading.requirements.filter(isOpen).length;
+  const fromFacts = reading.requirements.filter((item) => item.check?.by === "FACTS").length;
   return (
     <>
       <p className="reading-summary">
         {reading.requirements.length === 0
           ? "Δεν βρέθηκαν όροι συμμετοχής στα έγγραφα που διαβάσαμε."
           : `${reading.requirements.length === 1 ? "1 όρος συμμετοχής" : `${reading.requirements.length} όροι συμμετοχής`}· ${toConfirm === 0 ? "κανένας δεν θέλει" : toConfirm === 1 ? "1 θέλει" : `${toConfirm} θέλουν`} επιβεβαίωση από εσάς.`}
+        {fromFacts > 0 && ` ${fromFacts === 1 ? "1 κρίθηκε" : `${fromFacts} κρίθηκαν`} από τα στοιχεία της εταιρείας.`}
       </p>
       <KeyFacts reading={reading} />
       {groups.map(([kind, items]) => (

@@ -5,8 +5,13 @@
 # Reach them through a Teleport tunnel (docs/runbooks/move-to-server.md).
 #
 # Use with: COMPOSE_FILE=docker-compose.yml:docker-compose.server.yml in .env
+#
+# The base file starts the database, search and sign-in by hand (on a PC they
+# should not start with Docker). On the server they come back after a reboot:
+# on 30 Dec the VM restarted and the app came up without its database.
 services:
   postgres:
+    restart: unless-stopped
     # The nightly summary-table refresh runs parallel workers that need more
     # than 256 MB of shared memory (cycle_time_metrics failed with "could not
     # resize shared memory segment" on 29 Dec). The server has 19 GB.
@@ -15,7 +20,12 @@ services:
     stop_grace_period: 2m
     ports: !override
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+  keycloak-postgres:
+    restart: unless-stopped
+  keycloak:
+    restart: unless-stopped
   opensearch:
+    restart: unless-stopped
     ports: !override
       - "127.0.0.1:${OPENSEARCH_PORT:-9200}:9200"
   api:

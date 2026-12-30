@@ -51,6 +51,7 @@ import { EntityReviewWorkspace } from "@/components/entity-review-workspace";
 import { EuropeanIntelligence } from "@/components/european-intelligence";
 import { MetricMethodologyDrawer } from "@/components/evidence-drawer";
 import { DataCoveragePanel } from "@/components/data-coverage-panel";
+import { CompanyFacts } from "@/components/company-facts";
 import { OnboardingExperience } from "@/components/onboarding-experience";
 import { FrameworksWorkspace } from "@/components/frameworks-workspace";
 import { SectorProfilePicker } from "@/components/sector-profile-picker";
@@ -945,6 +946,8 @@ function ProfileHome({
           </label>
         </div>
       </details>
+
+      <CompanyFacts afm={appliedProfile.companyAfm} />
 
       <DataCoveragePanel compact onOpen={onOpenSources} />
 

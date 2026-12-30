@@ -202,6 +202,17 @@ small, but everything in Phases 3–4 depends on them.
 ## Phase 1 — Better answers to "Can I bid?" and "Can I win?"
 
 **1.1 Company facts register (M)**
+- *Status, 30 Dec 2026: built.* Table `company_facts` (migration 80),
+  "Στοιχεία εταιρείας" on the company profile, `/v1/company-facts`.
+  ΓΕΜΗ, the filed accounts, ΚΗΜΔΗΣ contracts and the certificate library
+  suggest facts; only confirmed ones count. The checks run on the verdict's
+  checklist (`services/product/fact_check.py`), not in the reader, and
+  decide only when every reading of the term agrees: registration, turnover
+  with a stated amount, ISO certificates, guarantee limit and insurance.
+  Only turnover can be "not met"; a lapsing certificate or a low bank limit
+  stays open with the action. Not built yet: staff by role, what the
+  company does not undertake, evidence documents, suggestions from uploaded
+  documents.
 - *Gap.* The reader says turnover, staff and insurance are unknown, so most
   terms come back "confirm". Hermix's qualification uses saved company facts.
 - *Build.*

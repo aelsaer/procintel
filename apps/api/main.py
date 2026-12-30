@@ -41,6 +41,7 @@ from .routers import (
     business_profiles,
     buyers,
     companies,
+    company_facts,
     competitors,
     commercial,
     crm,
@@ -441,6 +442,7 @@ app.include_router(decision_makers.router)
 app.include_router(frameworks.router)
 app.include_router(proposals.router)
 app.include_router(requirement_readings.router)
+app.include_router(company_facts.router)
 app.include_router(commercial.router)
 app.include_router(crm.router)
 app.include_router(support.router)

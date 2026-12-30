@@ -523,6 +523,7 @@ def checklist_items(result: dict[str, Any]) -> list[dict[str, Any]]:
             "requirement_type": item.get("requirement_type") or REQUIREMENT_TYPE.get(item.get("kind"), "ELIGIBILITY"),
             "title": short_title(item),
             "description": item.get("requirement"),
+            "threshold": item.get("threshold"),
             "status": "MET" if sourced and item.get("company_status") == "MET" else "UNREVIEWED",
             "mandatory": True,
             "evidence_document_id": item.get("document_id"),
