@@ -2241,6 +2241,10 @@ export default function IntelligencePage() {
                 feedback={relevanceByProcess}
                 onSave={(item) => void saveOpportunity(item)}
                 onFeedback={(item, label) => void setOpportunityFeedback(item, label)}
+                onInvitation={async (item, status) => {
+                  await api.markInvitation(item.process_id, status);
+                  await opportunityResults.query.refetch();
+                }}
               />
             )}
             {opportunityMode === "direct" && (

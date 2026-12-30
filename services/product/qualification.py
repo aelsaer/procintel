@@ -14,6 +14,7 @@ from .bid_journal import Entry, Text, Money
 from decimal import Decimal
 
 from .fact_check import AI_READING, Budget, Context, check_term, numbers_on_page
+from . import lots as lot_plans
 from .proof import proof_ids, proof_problem
 from .notices import notice_order, eligible_act_sql
 
@@ -90,13 +91,22 @@ def term_key(term):
     return sha256(json.dumps(values).encode()).hexdigest()[:20]
 
 
+class Checklist(list):
+    """The checklist; for a tender in lots, also which lots the company's
+    confirmed facts let it bid for (services/product/lots.py)."""
+
+    lot_plan: lot_plans.LotPlan | None = None
+
+
 def matrix(terms, reviews, capabilities, context: Context | None = None):
     """Each term with its status. A manual review decides; without one, the
-    company facts register may (`context`); otherwise the term stays to confirm."""
+    company facts register may (`context`); otherwise the term stays to confirm.
+    A money term that follows the lots chosen is checked for every combination."""
     checks = {r["payload"]["term"]: r for r in reviews if r["kind"] == "REVIEW"}
     valid = {c["seq"]: c for c in capabilities if c["valid"]}
     categories = {f["seq"]: f["category"] for f in context.facts} if context else {}
-    result = []
+    result = Checklist()
+    unreviewed = []
     for term in terms:
         item = dict(term, term=term_key(term))
         check = checks.get(item["term"])
@@ -133,19 +143,29 @@ def matrix(terms, reviews, capabilities, context: Context | None = None):
             if review["status"] == "NOT_APPLICABLE":
                 item["mandatory"] = False
         elif context is not None and item["status"] == "UNREVIEWED":
-            # Nobody has reviewed it: the confirmed company facts may settle it.
-            found = check_term(item, context)
-            if found is not None:
-                item["fact_check"] = found.as_dict()
-                if found.decided:
-                    item["status"] = found.status
-                if found.status == "MET":
-                    item.update(
-                        proof=found.facts[0],
-                        proof_ids=list(found.facts),
-                        has_certificate=categories.get(found.facts[0]) == "CERTIFICATE",
-                    )
+            unreviewed.append(item)
         result.append(item)
+    if context is None:
+        return result
+    # Nobody has reviewed them: the confirmed company facts may settle them.
+    result.lot_plan = lot_plans.plan(unreviewed, context) if context.lots else None
+    by_lots = result.lot_plan.term_checks if result.lot_plan else {}
+    for item in unreviewed:
+        found = by_lots.get(item["term"]) or check_term(item, context)
+        if found is None:
+            continue
+        item["fact_check"] = found.as_dict()
+        if found.decided:
+            item["status"] = found.status
+        if found.status == "NOT_APPLICABLE":
+            # As a review that says so: it does not concern the bid.
+            item["mandatory"] = False
+        if found.status == "MET" and found.facts:
+            item.update(
+                proof=found.facts[0],
+                proof_ids=list(found.facts),
+                has_certificate=categories.get(found.facts[0]) == "CERTIFICATE",
+            )
     return result
 
 
@@ -309,9 +329,28 @@ async def confirmed_matches(conn, key):
     return [dict(r, subject=list(r["subject"]), facts=list(r["facts"])) for r in rows.mappings()]
 
 
+_LOTS = """
+    SELECT result->'lot_list' AS lot_list, result->'max_lots' AS max_lots FROM tender_requirement_readings
+    WHERE tenant_id=:tenant AND process_id=:process AND status='READ' AND result IS NOT NULL
+"""
+
+
+async def read_lots(conn, key):
+    """The tender's lots and the most one bidder may offer for, as the
+    reading found them; nothing for one lot's own view."""
+    if key["lot"] != "ALL":
+        return (), None
+    row = (await conn.execute(sa.text(_LOTS), key)).mappings().first()
+    if not row:
+        return (), None
+    lots = lot_plans.lots_of(row["lot_list"] if isinstance(row["lot_list"], list) else None)
+    most = row["max_lots"]
+    return lots, most if lots and isinstance(most, int) and not isinstance(most, bool) and most >= 1 else None
+
+
 async def qualify(conn, terms, tenant, process, lot):
     if not terms:
-        return []
+        return Checklist()
     key = dict(tenant=tenant, process=process, lot=lot)
     key["afm"] = (
         await conn.execute(
@@ -336,6 +375,7 @@ async def qualify(conn, terms, tenant, process, lot):
     )
     until = await horizon(conn, key)
     library = await evidence(conn, key, until)
+    lots, max_lots = await read_lots(conn, key)
     # The automatic check uses the register only. Capabilities entered on a
     # desk count when a reviewer cites them.
     context = Context(
@@ -345,5 +385,7 @@ async def qualify(conn, terms, tenant, process, lot):
         budget=await budget(conn, key),
         matches=await confirmed_matches(conn, key),
         scope=await scope(conn, process),
+        lots=lots,
+        max_lots=max_lots,
     )
     return matrix(terms, reviews, library, context)

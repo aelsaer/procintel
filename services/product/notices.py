@@ -118,21 +118,31 @@ async def scope_info(conn, key):
 
 
 async def access_checks(conn, key, version):
+    """The owner's answers for this version of the notice: the decision desk's
+    access reviews and the invitation marked on the tender page or the list
+    (services/product/tender_marks.py). Both are numbered from the journal's
+    sequence, so the later one wins."""
     data = (
         (
             await conn.execute(
                 sa.text("""
-      SELECT DISTINCT ON (payload->>'check') payload FROM bid_journal
-      WHERE tenant_id=:tenant AND company_afm=:afm AND process_id=:process AND lot=:lot
-        AND kind='ACCESS' AND payload->>'version'=:version ORDER BY payload->>'check',seq DESC
+      SELECT DISTINCT ON (access_check) access_check, status FROM (
+        SELECT payload->>'check' AS access_check, payload->>'status' AS status, seq FROM bid_journal
+        WHERE tenant_id=:tenant AND company_afm=:afm AND process_id=:process AND lot=:lot
+          AND kind='ACCESS' AND payload->>'version'=:version
+        UNION ALL
+        SELECT 'INVITATION', status, seq FROM tender_marks
+        WHERE tenant_id=:tenant AND company_afm=:afm AND process_id=:process AND lot=:lot
+          AND kind='INVITATION' AND version=:version
+      ) answers ORDER BY access_check, seq DESC
     """),
                 dict(key, version=version),
             )
         )
-        .scalars()
+        .mappings()
         .all()
     )
-    return {d["check"]: d["status"] for d in data}
+    return {d["access_check"]: d["status"] for d in data}
 
 
 def open_lot_sql(alias):

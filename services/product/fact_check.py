@@ -75,6 +75,10 @@ class Context:
     # and this tender's buyer and CPV, for terms that point at its object.
     matches: list[dict[str, Any]] = field(default_factory=list)
     scope: tuple[str, ...] = ()
+    # The tender's lots as the reading lists them (lots.Lot), and the most
+    # one bidder may offer for: money terms may follow the lots chosen.
+    lots: tuple[Any, ...] = ()
+    max_lots: int | None = None
 
 
 @dataclass(frozen=True)
@@ -377,6 +381,12 @@ def _turnover(term: dict[str, Any], text: str, context: Context) -> FactCheck:
     limit, why = _limit_of(term, text, context)
     if limit is None:
         return FactCheck(OPEN, why or "")
+    return turnover_against(term, text, context, limit)
+
+
+def turnover_against(term: dict[str, Any], text: str, context: Context, limit: Limit) -> FactCheck:
+    """The confirmed turnover against an amount already worked out (also one
+    lot or a combination of lots, services/product/lots.py)."""
     years = _window(text, context.horizon)
     by_year: dict[int, list[dict[str, Any]]] = {}
     for fact in _facts(context, "TURNOVER"):
@@ -469,10 +479,16 @@ _LIMIT_NAMES = {
 
 def _limit(term: dict[str, Any], text: str, context: Context, category: str) -> FactCheck:
     """A guarantee or insurance: the bank limit or the cover against the stated amount."""
-    object_name, subject = _LIMIT_NAMES[category]
     limit, why = _limit_of(term, text, context)
     if limit is None:
         return FactCheck(OPEN, why or "")
+    return capacity_against(context, category, limit)
+
+
+def capacity_against(context: Context, category: str, limit: Limit) -> FactCheck:
+    """The bank's guarantee limit or the insurance cover against an amount
+    already worked out. Never "not met": the owner can raise either."""
+    object_name, subject = _LIMIT_NAMES[category]
     amount = limit.high
     facts = [fact for fact in _facts(context, category) if fact.get("amount_eur") is not None]
     if not facts:

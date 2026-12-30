@@ -72,6 +72,8 @@ type Desk = {
     win_pct: number | null;
     profit_per_hour: number | null;
   };
+  /** Bids where the owner set aside a Skip on the odds, and how they turned out. */
+  against_the_odds?: { overrides: number; submitted: number; resolved: number; won: number; win_pct: number | null };
 };
 type Field = [name: string, label: string, type?: string | string[], optional?: boolean];
 type Form = { title: string; fields: Field[] };
@@ -615,6 +617,13 @@ function LotDesk({
               <p>
                 Σύνολο εταιρείας · {p.submitted} υποβολές · {p.resolved} κρίθηκαν · {p.won} νίκες ({show(p.win_pct)}
                 %) · {p.rejected} αποκλεισμοί · {show(p.profit_per_hour)} €/ώρα
+              </p>
+            )}
+            {data.against_the_odds && data.against_the_odds.overrides > 0 && (
+              <p>
+                Παρά την εκτίμηση · {data.against_the_odds.overrides} παρακάμψεις · {data.against_the_odds.submitted}{" "}
+                υποβολές · {data.against_the_odds.won} νίκες από {data.against_the_odds.resolved} (
+                {show(data.against_the_odds.win_pct)}%)
               </p>
             )}
             {data.official.acts.map((a) => (

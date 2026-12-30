@@ -211,7 +211,7 @@ small, but everything in Phases 3–4 depends on them.
   with a stated amount, ISO certificates, guarantee limit and insurance.
   Only turnover can be "not met"; a lapsing certificate or a low bank limit
   stays open with the action.
-- *Status, 30 Dec 2026 evening: built, not deployed.*
+- *Status, 30 Dec 2026 evening: built; deployed 30 Dec 19:05 UTC (57e1462).*
   - Thresholds set as a share of the contract value ("200% της εκτιμώμενης
     αξίας", "το διπλάσιο") are worked out from the notice's budget, before and
     after VAT. "Met" uses the highest reading. "Not met" needs the document to
@@ -312,6 +312,54 @@ small, but everything in Phases 3–4 depends on them.
   with both dates. A second, identical run produces none.
 
 **1.5 Which combination of lots can we bid for? (M, needs 1.1)**
+- *Status, 30 Dec 2026 night: built, not deployed.*
+  - The reader lists the lots with their values, kept only when the cited
+    page prints them, and the most lots one bidder may offer for. For each
+    turnover, guarantee and insurance term it says how the amount follows
+    the lots chosen: the same amount, a share of the chosen lots' value, or
+    an amount per lot (added up, or nothing said). It also says which lots a
+    term is about.
+  - `services/product/lots.py` checks every combination (all of them up to
+    10 lots; with more, each lot alone and all together) with the same
+    turnover and bank-limit checks as 1.1. It decides only when every reading
+    agrees. Per-lot amounts count as added up for "not met" only when the
+    term says so ("αθροιστικά"). A share without a VAT basis is checked
+    against both values.
+  - For the tender as a whole, a money term is met when some combination
+    meets every such term. It is not met only when it fails for each lot on
+    its own; otherwise it stays to confirm.
+  - Shown on the tender page under the reading as "Τμήματα": the sentence
+    ("Μπορείτε να διεκδικήσετε: Τμήμα 1 ή Τμήμα 2, όχι και τα δύο") and a
+    table of the combinations with why each fails. The sentence is also in
+    the "Can I bid?" answer.
+  - Differences from the plan:
+    - The guarantee never fails a combination. As in 1.1, a low bank limit
+      stays open with the action (raise the limit). In the fixture, A+B fails
+      on turnover, and the guarantee is open.
+    - A tender with one lot shows no lot table.
+    - The table is on the tender page, not on the decision desk.
+  - Not built: whether a combined guarantee is allowed; staff hours per lot.
+  - Readings from before this change have no lot list. A reading whose own
+    summary says the tender has several lots is read once more the next time
+    the tender is opened or read ahead. On 30 Dec that was 10 of 82 readings,
+    about $0.03 each.
+  - Checked on the 10 real multi-lot tenders (30 Dec, read-only, about $0.60
+    for two passes). The first pass showed four causes, all fixed before the
+    second:
+    - the model often writes one term per lot; such terms are now taken
+      together per kind;
+    - it labels "100% του προϋπολογισμού του τμήματος" as no rule; the wording
+      now sets the rule;
+    - lot values printed on another page than the one cited were dropped; any
+      page read now counts;
+    - "150% της αξίας … ήτοι τουλάχιστον 240.000 €": a printed figure below the
+      share now counts as the lenient reading, so it never gives a wrong "not
+      met".
+  - Second pass: the relation was read correctly in 9 of 10. The tenth listed
+    no lots. Amounts could be worked out for every money term in 5 of the 9.
+    In 2 others the lot values are not on the pages read (about 30 of 230–260),
+    so those terms stay "confirm". One tender has no money terms. In 4750ad65 the
+    two lots' guarantee comes to 264.624 €, the total the document prints.
 - *Gap.* Many multi-lot tenders set thresholds against the lots a company
   chooses. An example is the Municipality of Patras Microsoft 365 tender (Oct
   2026): average turnover of at least twice the net value of the selected
@@ -338,6 +386,18 @@ small, but everything in Phases 3–4 depends on them.
   multi-lot tenders, checked by hand against the documents.
 
 **1.6 Invitation status where the owner sees it (S)**
+- *Status, 30 Dec 2026 night: built, not deployed.*
+  - Table `tender_marks` (migration 83): the owner's answer per tender and
+    workspace, insert-only, bound to the notice version like the desk's access
+    review. It needs no bid workspace. The later answer wins between the desk
+    and the marks (shared sequence). A new document makes the answer lapse,
+    and the page asks again.
+  - "Σας ζήτησε ο φορέας προσφορά;" on the tender page and in the tender list
+    (Ναι / Όχι / Δεν ξέρω ακόμη), with a "Πρόσκληση" filter in the list.
+    `/v1/tender-marks/{id}/invitation`.
+  - Invited: a likely direct award becomes Go (`INVITED`), subject to the
+    readiness checks. Not invited: Skip (`NOT_INVITED`). The stored verdict is
+    decided again at once, so the list changes without waiting for the night.
 - *Gap.* On 30 Dec, 158 of ITML's 300 verdicts were "Check the invitation".
   Their reasons were `LIKELY_DIRECT_AWARD` (131), `CURRENT_SUPPLIER` (20)
   and `VERIFY_INVITATION` (7).
@@ -360,6 +420,18 @@ small, but everything in Phases 3–4 depends on them.
   - A second workspace does not see the first one's status.
 
 **1.7 Four assessments on the tender page, and an override for "closed" (S)**
+- *Status, 30 Dec 2026 night: the override and the wording are built, not
+  deployed. The four lines are not built.*
+  - The owner chose to keep the Skip with an override (decision 9).
+  - A Skip measured on the odds (`CLOSED_TO_NEWCOMERS`, `SAME_WINNER`,
+    `CURRENT_SUPPLIER`) can be overridden on the tender page with a reason of
+    10–500 characters ("Έχω σαφές πλεονέκτημα"). The verdict becomes Go with
+    low certainty (`OWNER_OVERRIDE`), and still asks for the invitation on a
+    direct award. A Skip based on facts (deadline, cancelled, not invited,
+    cost) cannot be overridden. The override can be withdrawn.
+  - Overrides are kept in `tender_marks`. The decision desk counts the bids
+    and wins made against the odds ("Παρά την εκτίμηση").
+  - The odds sentences say "εταιρείες νέες για τον φορέα, όλες μαζί".
 - *Why.* The review points out that newcomer odds are a rate for newcomers as
   a group, not the company's own chance. The code already treats them that
   way (`services/analytics/odds.py`), and own odds wait for 60 outcomes. The
@@ -771,7 +843,8 @@ companies and sectors.
 8. Buyers' own websites: fetch the files of tracked tenders, within robots.txt
    and site terms (5.2)?
 9. The "closed to newcomers" Skip: keep it with an override, as 1.7
-   proposes, or show it as Consider.
+   proposes, or show it as Consider. *Decided 30 Dec 2026: keep it, with the
+   override.*
 
 ## What we deliberately do not copy
 

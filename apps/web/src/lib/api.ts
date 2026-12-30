@@ -275,8 +275,36 @@ export interface ReadingRequirement {
   company_reason: string;
   /** Only the holder of this company or product can meet the term. */
   reserved_to?: string | null;
+  /** A tender in lots: the lots the term is about (none: all), and how its amount follows the lots chosen. */
+  lots?: string[];
+  lot_rule?: LotRule;
   /** The term as the verdict counts it; absent when there is no checklist to match. */
   check?: TermCheck | null;
+}
+
+export type LotRule = "NONE" | "SAME" | "SHARE" | "PER_LOT_SUM" | "PER_LOT";
+
+/** One lot as the reading lists it; a value only when its page prints it. */
+export interface ReadLot {
+  id: string;
+  title: string | null;
+  value_net: number | null;
+  value_gross: number | null;
+  document_id: string | null;
+  page_number: number | null;
+}
+
+/** Every combination of lots against the money terms that follow the lots chosen. */
+export interface LotPlan {
+  max_lots: number | null;
+  combinations: Array<{
+    lots: string[];
+    status: "MET" | "NOT_MET" | "OPEN";
+    reasons: string[];
+    net: number | null;
+    gross: number | null;
+  }>;
+  sentence: string;
 }
 
 /** A read term in the verdict's checklist: confirmed by a review, settled by the company facts, or still open. */
@@ -367,6 +395,9 @@ export interface RequirementReading {
   joint_bids: string | null;
   participation_guarantee: string | null;
   turnover: string | null;
+  lot_list?: ReadLot[];
+  max_lots?: number | null;
+  lot_plan?: LotPlan | null;
   requirements: ReadingRequirement[];
   error: string | null;
 }
@@ -380,6 +411,25 @@ export interface TenderVerdict {
   certainty: VerdictCertainty;
   answers: Array<{ key: string; question: string; answer: string; tone: VerdictTone }>;
   partner_for: string[];
+  /** A direct award: whether the buyer asked the company for an offer, and the answer in effect. */
+  asks_invitation?: boolean;
+  invitation?: InvitationStatus | null;
+  /** The rule the owner may set aside with a reason. */
+  overridable?: string | null;
+  marks?: TenderMarks | null;
+}
+
+export type InvitationStatus = "CONFIRMED" | "REFUSED" | "UNKNOWN";
+
+/** What the owner said about one tender (tender_marks). */
+export interface TenderMarks {
+  invitation: InvitationStatus | null;
+  invitation_at: string | null;
+  /** False: given before the notice last changed, so it no longer counts. */
+  invitation_current: boolean;
+  override: string | null;
+  override_rule: string | null;
+  override_at: string | null;
 }
 
 export interface BidReportResponse {
@@ -1714,6 +1764,8 @@ export interface OpportunityIntelligenceResponse {
   verdict_headline: string | null;
   verdict_certainty: VerdictCertainty | null;
   verdict_computed_at?: string | null;
+  asks_invitation?: boolean;
+  invitation?: InvitationStatus | null;
 }
 
 export interface SimilarContractResponse {
@@ -2018,6 +2070,26 @@ export const api = {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ process_id: processId, label, reason: reason || null }),
+    }),
+  /** The owner's answer: did the buyer ask the company for an offer? Returns the tender's new verdict. */
+  markInvitation: (processId: string, status: InvitationStatus, lot = "ALL") =>
+    apiFetch<TenderVerdict>(`/v1/tender-marks/${encodeURIComponent(processId)}/invitation`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ lot, status }),
+    }),
+  /** Bid although the odds say Skip, with the reason. */
+  overrideVerdict: (processId: string, reason: string, lot = "ALL") =>
+    apiFetch<TenderVerdict>(`/v1/tender-marks/${encodeURIComponent(processId)}/override`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ lot, reason }),
+    }),
+  withdrawOverride: (processId: string, lot = "ALL") =>
+    apiFetch<TenderVerdict>(`/v1/tender-marks/${encodeURIComponent(processId)}/override/withdraw`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ lot }),
     }),
   deleteRelevanceFeedback: (processId: string) =>
     apiFetch<void>(`/v1/business-profile/relevance-feedback/${encodeURIComponent(processId)}`, { method: "DELETE" }),

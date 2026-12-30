@@ -48,6 +48,8 @@ _TERMS: tuple[tuple[str, int], ...] = (
     ("ΣΤΗΡΙΞΗ ΣΤΗΝ ΙΚΑΝΟΤΗΤΑ", 3), ("ΕΝΩΣΕΙΣ ΟΙΚΟΝΟΜΙΚΩΝ ΦΟΡΕΩΝ", 2), ("ΕΠΑΓΓΕΛΜΑΤΙΚΟ ΜΗΤΡΩΟ", 3),
     ("ΕΠΑΓΓΕΛΜΑΤΙΚΩΝ Η ΕΜΠΟΡΙΚΩΝ ΜΗΤΡΩΩΝ", 3), ("ΟΜΑΔΑ ΕΡΓΟΥ", 3), ("ΑΣΦΑΛΙΣΗ ΕΠΑΓΓΕΛΜΑΤΙΚΗΣ", 2),
     ("ΚΑΤΑΛΗΚΤΙΚΗ ΗΜΕΡΟΜΗΝΙΑ", 2), ("ΚΡΙΤΗΡΙΟ ΑΝΑΘΕΣΗΣ", 2), ("ΑΠΟΔΕΙΚΤΙΚΑ ΜΕΣΑ", 2), ("ΕΜΠΕΙΡΙΑ", 1),
+    # The lots and their values, which money terms may follow.
+    ("ΑΝΑ ΤΜΗΜΑ", 3), ("ΤΜΗΜΑΤΑ", 1),
 )
 
 # What the company facts can rule out: its registry record (status, ΚΑΔ, years).
@@ -62,16 +64,36 @@ REQUIREMENT_TYPE = {
     "EXPERIENCE": "TECHNICAL", "STAFF": "TECHNICAL", "CERTIFICATE": "CERTIFICATE", "OTHER": "ELIGIBILITY",
 }
 
+# How a money term's amount follows the lots a bidder chooses (services/product/lots.py).
+LOT_RULES = ("NONE", "SAME", "SHARE", "PER_LOT_SUM", "PER_LOT")
+
 SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
     "required": [
-        "deadline", "award_criterion", "lots", "joint_bids", "participation_guarantee", "turnover", "requirements",
+        "deadline", "award_criterion", "lots", "lot_list", "max_lots", "joint_bids", "participation_guarantee",
+        "turnover", "requirements",
     ],
     "properties": {
         "deadline": {"type": ["string", "null"]},
         "award_criterion": {"type": ["string", "null"]},
         "lots": {"type": ["string", "null"]},
+        "lot_list": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["id", "title", "value_net", "value_gross", "source"],
+                "properties": {
+                    "id": {"type": "string"},
+                    "title": {"type": ["string", "null"]},
+                    "value_net": {"type": ["number", "null"]},
+                    "value_gross": {"type": ["number", "null"]},
+                    "source": {"type": "integer"},
+                },
+            },
+        },
+        "max_lots": {"type": ["integer", "null"]},
         "joint_bids": {"type": ["string", "null"]},
         "participation_guarantee": {"type": ["string", "null"]},
         "turnover": {"type": ["string", "null"]},
@@ -82,7 +104,7 @@ SCHEMA: dict[str, Any] = {
                 "additionalProperties": False,
                 "required": [
                     "kind", "requirement", "threshold", "source", "quote", "company_status", "company_reason",
-                    "reserved_to",
+                    "reserved_to", "lots", "lot_rule", "lot_amounts",
                 ],
                 "properties": {
                     "kind": {"type": "string", "enum": list(KINDS)},
@@ -93,6 +115,17 @@ SCHEMA: dict[str, Any] = {
                     "company_status": {"type": "string", "enum": ["MET", "NOT_MET", "UNKNOWN"]},
                     "company_reason": {"type": "string"},
                     "reserved_to": {"type": ["string", "null"]},
+                    "lots": {"type": "array", "items": {"type": "string"}},
+                    "lot_rule": {"type": "string", "enum": list(LOT_RULES)},
+                    "lot_amounts": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "required": ["lot", "amount"],
+                            "properties": {"lot": {"type": "string"}, "amount": {"type": "number"}},
+                        },
+                    },
                 },
             },
         },
@@ -128,6 +161,14 @@ INSTRUCTIONS = """\
 Γράψε μόνο όρους που υπάρχουν στα αποσπάσματα. Μην επινοείς όρια ή αριθμούς.
 deadline (ημερομηνία και ώρα λήξης προσφορών), award_criterion, lots (τμήματα), joint_bids (αν επιτρέπονται ενώσεις ή στήριξη σε ικανότητες τρίτων): από τα αποσπάσματα, αλλιώς null.
 participation_guarantee: το ποσό ή το ποσοστό της εγγύησης συμμετοχής· turnover: ο ελάχιστος κύκλος εργασιών με τα έτη. Ψάξε τα πάντα στα αποσπάσματα· null μόνο αν δεν ζητούνται. Αν ζητούνται, γράψε τα και στους όρους.
+
+Τμήματα (ή ομάδες, παρτίδες):
+- lot_list: αν ο διαγωνισμός χωρίζεται σε δύο ή περισσότερα τμήματα, ένα στοιχείο για καθένα: id ο αριθμός ή το γράμμα του όπως γράφεται (π.χ. «1», «Α»), title ο τίτλος του, value_net και value_gross η εκτιμώμενη αξία του χωρίς και με ΦΠΑ σε ευρώ, ακριβώς όπως γράφονται (null όποια δεν γράφεται· ψάξε σε όλα τα αποσπάσματα, συχνά σε πίνακα τμημάτων ή στον προϋπολογισμό), source ο αριθμός Σ όπου γράφεται η αξία. Κενό αν δεν υπάρχουν τμήματα ή υπάρχει μόνο ένα.
+- max_lots: ο μέγιστος αριθμός τμημάτων για τα οποία ένας προσφέρων μπορεί να δώσει προσφορά, αν γράφεται· αλλιώς null.
+Σε κάθε όρο:
+- lots: τα id των τμημάτων στα οποία ισχύει ο όρος· κενό αν ισχύει για όλα ή δεν υπάρχουν τμήματα.
+- lot_rule: μόνο για κύκλο εργασιών (TURNOVER), εγγύηση συμμετοχής (GUARANTEE) και ασφάλιση (INSURANCE) όταν υπάρχουν τμήματα, πώς αλλάζει το όριο με τα τμήματα που επιλέγει ο προσφέρων: SAME (το ίδιο ποσό όσα τμήματα κι αν επιλέξει), SHARE (ποσοστό ή πολλαπλάσιο της αξίας του τμήματος ή των τμημάτων που επιλέγει, π.χ. «100% του προϋπολογισμού του τμήματος», «2% της εκτιμώμενης αξίας του/των τμήματος/ων»), PER_LOT_SUM (ποσό για κάθε τμήμα που προστίθεται όταν επιλέγει περισσότερα), PER_LOT (ποσό για κάθε τμήμα, χωρίς να λέει τι ισχύει για περισσότερα). NONE για κάθε άλλο όρο ή όταν δεν υπάρχουν τμήματα.
+- lot_amounts: για PER_LOT_SUM και PER_LOT, το ποσό κάθε τμήματος (lot το id του, amount σε ευρώ όπως γράφεται)· αλλιώς κενό. Όταν ο ίδιος όρος δίνει διαφορετικό ποσό ανά τμήμα, γράψε έναν όρο με όλα τα ποσά στο lot_amounts και quote που τα περιέχει, όχι έναν όρο για κάθε τμήμα.
 Γράψε στα ελληνικά."""
 
 
@@ -154,6 +195,11 @@ class ReadRequirement:
     # The one company or product only whose holder can meet the term; kept
     # only when the quote was found on its page.
     reserved_to: str | None = None
+    # The lots it applies to (none: all), and for a money term how its amount
+    # follows the lots chosen, with each lot's amount when printed on its page.
+    lots: list[str] = field(default_factory=list)
+    lot_rule: str = "NONE"
+    lot_amounts: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def requirement_type(self) -> str:
@@ -170,6 +216,10 @@ class ReadResult:
     deadline: str | None = None
     award_criterion: str | None = None
     lots: str | None = None
+    # Two or more lots: id, title, value_net, value_gross (None unless printed
+    # on the page the model cited), document_id, page_number.
+    lot_list: list[dict[str, Any]] = field(default_factory=list)
+    max_lots: int | None = None
     joint_bids: str | None = None
     participation_guarantee: str | None = None
     turnover: str | None = None
@@ -451,6 +501,9 @@ async def read_requirements(
     result.input_tokens, result.output_tokens, result.model = answer.input_tokens, answer.output_tokens, answer.model
     for key in ("deadline", "award_criterion", "lots", "joint_bids", "participation_guarantee", "turnover"):
         setattr(result, key, data.get(key))
+    result.lot_list = _checked_lots(data.get("lot_list") or [], chosen)
+    max_lots = data.get("max_lots")
+    result.max_lots = max_lots if isinstance(max_lots, int) and max_lots >= 1 and result.lot_list else None
     for item in data.get("requirements") or []:
         source = item.get("source")
         index = source - 1 if isinstance(source, int) and 1 <= source <= len(chosen) else None
@@ -462,6 +515,10 @@ async def read_requirements(
         if found != "EXACT":
             status = "UNKNOWN"
         reserved = (item.get("reserved_to") or "").strip() or None
+        rule = item.get("lot_rule") if item.get("lot_rule") in LOT_RULES else "NONE"
+        if not result.lot_list or item["kind"] not in LOT_KINDS:
+            rule = "NONE"
+        shown = _with_next_page(chosen, index) if index is not None else ""
         result.requirements.append(ReadRequirement(
             kind=item["kind"], requirement=item["requirement"], threshold=item.get("threshold"),
             document_id=page.document_id if page else None, page_number=page.page_number if page else None,
@@ -469,8 +526,69 @@ async def read_requirements(
             company_status=status, company_reason=item["company_reason"],
             document_title=page.document_title if page else None,
             reserved_to=reserved if found == "EXACT" else None,
+            lots=[str(lot).strip() for lot in item.get("lots") or [] if str(lot).strip()] if result.lot_list else [],
+            lot_rule=rule,
+            # An amount counts only when the cited page prints it.
+            lot_amounts=[
+                {"lot": str(entry["lot"]).strip(), "amount": entry["amount"]}
+                for entry in item.get("lot_amounts") or []
+                if rule in ("PER_LOT_SUM", "PER_LOT") and found == "EXACT" and _printed(entry.get("amount"), shown)
+            ],
         ))
     return result
+
+
+# The money terms whose amount may follow the lots chosen.
+LOT_KINDS = frozenset({"TURNOVER", "GUARANTEE", "INSURANCE"})
+
+
+def _printed(amount: Any, text: str) -> bool:
+    """The amount appears on the page, up to its cents."""
+    from services.product.fact_check import numbers_on_page
+
+    if not isinstance(amount, (int, float)) or isinstance(amount, bool) or amount <= 0:
+        return False
+    value = round(float(amount), 2)
+    return any(abs(float(number) - value) < 0.01 for number in numbers_on_page(text))
+
+
+def _checked_lots(lots: list[dict[str, Any]], chosen: list[Page]) -> list[dict[str, Any]]:
+    """The lots as the model listed them, each value kept only when a page it
+    read prints it: the page it cites, else another one (a table of lots is
+    often pages away from where the lots are named). One lot is no choice: an
+    empty list."""
+    from services.product.fact_check import numbers_on_page
+
+    numbers: dict[int, frozenset] = {}
+
+    def page_with(amount: Any, cited: int | None) -> int | None:
+        if not isinstance(amount, (int, float)) or isinstance(amount, bool) or amount <= 0:
+            return None
+        order = ([cited] + ([cited + 1] if cited + 1 < len(chosen) else []) if cited is not None else [])
+        for index in order + [i for i in range(len(chosen)) if i not in order]:
+            if index not in numbers:
+                numbers[index] = numbers_on_page(chosen[index].text)
+            if any(abs(float(number) - round(float(amount), 2)) < 0.01 for number in numbers[index]):
+                return index
+        return None
+
+    checked = []
+    for lot in lots:
+        source = lot.get("source")
+        cited = source - 1 if isinstance(source, int) and 1 <= source <= len(chosen) else None
+        lot_id = str(lot.get("id") or "").strip()
+        if not lot_id:
+            continue
+        net_page, gross_page = page_with(lot.get("value_net"), cited), page_with(lot.get("value_gross"), cited)
+        found = next((index for index in (net_page, gross_page, cited) if index is not None), None)
+        checked.append({
+            "id": lot_id, "title": (lot.get("title") or "").strip() or None,
+            "value_net": lot.get("value_net") if net_page is not None else None,
+            "value_gross": lot.get("value_gross") if gross_page is not None else None,
+            "document_id": chosen[found].document_id if found is not None else None,
+            "page_number": chosen[found].page_number if found is not None else None,
+        })
+    return checked if len(checked) >= 2 else []
 
 
 def _with_next_page(chosen: list[Page], index: int) -> str:
@@ -532,6 +650,9 @@ def checklist_items(result: dict[str, Any]) -> list[dict[str, Any]]:
             "has_certificate": False,
             "source": AI_READING,
             "reserved_to": item.get("reserved_to") if sourced else None,
+            "lots": list(item.get("lots") or []),
+            "lot_rule": item.get("lot_rule") or "NONE",
+            "lot_amounts": list(item.get("lot_amounts") or []),
         })
     return items
 

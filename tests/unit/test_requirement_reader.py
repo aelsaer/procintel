@@ -219,3 +219,125 @@ def test_read_terms_become_short_checklist_titles() -> None:
                     for title in ("Πιστοποιημένη επαγγελματική μεθοδολογία για τη διασφάλιση της ποιότητας",
                                   "ISO 9001:2015")]
     assert to_confirm(certificates)[0] == "ISO 9001:2015"
+
+
+LOTS_PAGE = ("Ο διαγωνισμός χωρίζεται σε δύο τμήματα. Τμήμα 1: Λογισμικό, εκτιμώμενη αξία 30.000,00 € "
+             "χωρίς ΦΠΑ. Τμήμα 2: Υποστήριξη, εκτιμώμενη αξία 10.000,00 € χωρίς ΦΠΑ. "
+             "Προσφορές για ένα ή περισσότερα τμήματα, έως δύο.")
+LOT_TERMS_PAGE = ("Ελάχιστος ετήσιος κύκλος εργασιών ανά τμήμα: Τμήμα 1 60.000 €, Τμήμα 2 20.000 €. "
+                  "Τουλάχιστον δύο (2) παρόμοιες συμβάσεις.")
+
+
+async def _read(monkeypatch, answer: dict, *texts: str):
+    read = pages(*texts)
+
+    async def fake_pages(conn, process_id):
+        return read
+
+    async def fake_facts(conn, own_ids, *, today, certificates=None):
+        return "Εταιρεία: ΔΟΚΙΜΗ ΙΚΕ"
+
+    monkeypatch.setattr(requirement_reader, "load_pages", fake_pages)
+    monkeypatch.setattr(requirement_reader, "company_facts", fake_facts)
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={
+            "model": "test-model", "usage": {"input_tokens": 10, "output_tokens": 10},
+            "output": [{"content": [{"type": "output_text", "text": json.dumps(answer, ensure_ascii=False)}]}],
+        })
+
+    config = LlmConfig(api_key="k", model="test-model", endpoint="https://llm.test/v1/responses")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        return await read_requirements(None, client, process_id=uuid.uuid4(), title="Δοκιμή", own_ids=["x"],
+                                       today=date(2026, 12, 19), config=config)
+
+
+def _lot_answer(lot_list: list, max_lots=2) -> dict:
+    return {
+        "deadline": None, "award_criterion": None, "lots": "2 τμήματα", "lot_list": lot_list, "max_lots": max_lots,
+        "joint_bids": None, "participation_guarantee": None, "turnover": None,
+        "requirements": [
+            {"kind": "TURNOVER", "requirement": "Κύκλος εργασιών ανά τμήμα", "threshold": None, "source": 2,
+             "quote": "Ελάχιστος ετήσιος κύκλος εργασιών ανά τμήμα", "company_status": "UNKNOWN",
+             "company_reason": "-", "reserved_to": None, "lots": [], "lot_rule": "PER_LOT",
+             # 25.000 is not on the page: left out.
+             "lot_amounts": [{"lot": "1", "amount": 60000}, {"lot": "2", "amount": 25000}]},
+            # Only money terms follow the lots chosen.
+            {"kind": "EXPERIENCE", "requirement": "Δύο συμβάσεις", "threshold": None, "source": 2,
+             "quote": "Τουλάχιστον δύο (2) παρόμοιες συμβάσεις", "company_status": "UNKNOWN",
+             "company_reason": "-", "reserved_to": None, "lots": ["1"], "lot_rule": "SHARE", "lot_amounts": []},
+            # A quote not on its page: no per-lot amounts from it.
+            {"kind": "GUARANTEE", "requirement": "Εγγύηση", "threshold": None, "source": 2,
+             "quote": "εγγύηση 2% ανά τμήμα", "company_status": "UNKNOWN", "company_reason": "-",
+             "reserved_to": None, "lots": [], "lot_rule": "PER_LOT", "lot_amounts": [{"lot": "1", "amount": 60000}]},
+        ],
+    }
+
+
+async def test_lots_keep_only_the_values_a_read_page_prints(monkeypatch) -> None:
+    result = await _read(monkeypatch, _lot_answer([
+        {"id": "1", "title": "Λογισμικό", "value_net": 30000, "value_gross": 37200, "source": 1},
+        {"id": "2", "title": "Υποστήριξη", "value_net": 10000, "value_gross": None, "source": 1},
+    ]), LOTS_PAGE, LOT_TERMS_PAGE)
+
+    first, second = result.lot_list
+    # 37.200 is not printed on page 1: only the value without VAT stays.
+    assert (first["id"], first["value_net"], first["value_gross"], first["page_number"]) == ("1", 30000, None, 1)
+    assert (second["value_net"], second["value_gross"]) == (10000, None)
+    assert result.max_lots == 2
+    turnover, experience, guarantee = result.requirements
+    assert (turnover.lot_rule, turnover.lot_amounts) == ("PER_LOT", [{"lot": "1", "amount": 60000}])
+    assert (experience.lot_rule, experience.lots) == ("NONE", ["1"])
+    assert (guarantee.quote_found, guarantee.lot_rule, guarantee.lot_amounts) == ("MISSING", "PER_LOT", [])
+    # The checklist carries them to the facts check.
+    items = requirement_reader.checklist_items(result.as_dict())
+    assert (items[0]["lot_rule"], items[0]["lot_amounts"]) == ("PER_LOT", [{"lot": "1", "amount": 60000}])
+
+
+async def test_one_lot_is_no_choice_of_lots(monkeypatch) -> None:
+    result = await _read(monkeypatch, _lot_answer([
+        {"id": "1", "title": "Όλο το έργο", "value_net": 30000, "value_gross": None, "source": 1},
+    ]), LOTS_PAGE, LOT_TERMS_PAGE)
+
+    assert result.lot_list == [] and result.max_lots is None
+    assert [item.lot_rule for item in result.requirements] == ["NONE", "NONE", "NONE"]
+    assert all(item.lots == [] for item in result.requirements)
+
+
+# How readings from before the reader listed lots describe them (live wordings, 30 Dec 2026).
+SEVERAL_LOTS = [
+    "2 τμήματα: Τμήμα 1 και Τμήμα 2", "2 τμήματα: Τμήμα Α και Τμήμα Β.",
+    "3 τμήματα· επιτρέπεται προσφορά σε 1 μόνο τμήμα", "9 ομάδες/παρτίδες",
+    "4 τμήματα: 1) Τεχνική Υπηρεσία, 2) Τμήμα Αποχέτευσης, 3) Τμήμα Ηλεκτρομηχανολογικού",
+    "Μέγιστος αριθµός παρτίδων για τις οποίες ένας προσφέρων µπορεί να υποβάλει προσφορές: 3",
+    "Ναι, 3 τμήματα: ΤΜΗΜΑ 1, ΤΜΗΜΑ 2, ΤΜΗΜΑ 3.", "ΤΜΗΜΑ 1 (Δράσεις 4, 5, 9) και ΤΜΗΜΑ 2 (Δράσεις 15, 16)",
+]
+ONE_OR_NO_LOT = [
+    "1 τμήμα", "1 τμήμα (LOT-0001).", "1 τμήμα: LOT-0001 (Δ8503).", "LOT-0001", "LOT-0001 / ΤΜΗΜΑ 1", "ΟΧΙ",
+    "Ένα τμήμα / LOT-0001: Παροχή Υπηρεσιών", "Δεν υποδιαιρείται σε τμήματα.",
+    "Η σύμβαση δεν υποδιαιρείται σε τμήματα και θα πραγματοποιηθεί ενιαία και όχι κατά τμήματα.",
+    "Τμήμα Α: «Υπολογιστικός και Δικτυακός Εξοπλισμός»",
+]
+
+
+def test_a_tender_in_lots_read_before_lots_were_listed_is_read_once_more() -> None:
+    from services.intelligence.requirement_jobs import read_before_lots
+
+    assert all(read_before_lots({"status": "READ", "result": {"lots": text}}) for text in SEVERAL_LOTS)
+    assert not any(read_before_lots({"status": "READ", "result": {"lots": text}}) for text in ONE_OR_NO_LOT)
+    # Read with lots listed (even none), or not read: nothing to do.
+    assert not read_before_lots({"status": "READ", "result": {"lots": "2 τμήματα", "lot_list": []}})
+    assert not read_before_lots({"status": "FAILED", "result": {"lots": "2 τμήματα"}})
+    assert not read_before_lots({"status": "READ", "result": None})
+
+
+
+def test_a_lot_value_printed_on_another_read_page_counts() -> None:
+    read = pages("Τμήμα 1: Λογισμικό. Τμήμα 2: Υποστήριξη.", "Όροι συμμετοχής.",
+                 "Προϋπολογισμός: Τμήμα 1 30.000,00 €, Τμήμα 2 10.000,00 €.")
+    lots = requirement_reader._checked_lots([
+        {"id": "1", "title": "Λογισμικό", "value_net": 30000, "value_gross": None, "source": 1},
+        {"id": "2", "title": "Υποστήριξη", "value_net": 10000, "value_gross": 12345, "source": 1},
+    ], read)
+    assert [(lot["value_net"], lot["value_gross"], lot["page_number"]) for lot in lots] == [
+        (30000, None, 3), (10000, None, 3)]  # 12.345 is printed nowhere

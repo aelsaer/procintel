@@ -318,7 +318,7 @@ def test_direct_award_odds_are_worded_for_awards_when_compared_with_awards() -> 
     compared = signals("OPEN")
     compared = BidSignals(**{**compared.__dict__, "group_procedures": "DIRECT"})
     result = decide(request(), compared)
-    assert "απευθείας αναθέσεις, εταιρείες νέες για τον φορέα πήραν περίπου τις μισές" in result.headline
+    assert "απευθείας αναθέσεις, εταιρείες νέες για τον φορέα, όλες μαζί, πήραν περίπου τις μισές" in result.headline
 
 
 def test_request_with_contested_odds_or_outside_the_region_is_only_worth_a_thought() -> None:
@@ -485,3 +485,87 @@ def test_incumbency_does_not_override_readiness():
             "document_id": "d", "page_number": 2, "quote": "ΓΕΜΗ", "reserved_to": "X",
         }]})
         assert existing(requirements=tuple(terms)).decided_by == "REVIEW_REQUIREMENTS"
+
+
+# --- the owner's answers: invited or not, and bidding against the odds ------
+
+DIRECT = "Απευθείας ανάθεση"
+
+
+def test_a_request_asks_whether_the_buyer_invited_the_company() -> None:
+    for access in ({}, {"INVITATION": "UNKNOWN"}):
+        result = decide(request(access=access), signals("OPEN"))
+        assert (result.verdict, result.decided_by) == ("CHECK_INVITATION", "LIKELY_DIRECT_AWARD")
+        assert result.asks_invitation and result.invitation == access.get("INVITATION")
+    # An open tender has nothing to ask.
+    assert not decide(facts(), signals("OPEN")).asks_invitation
+
+
+def test_not_invited_is_a_skip_for_a_request_and_for_an_announced_direct_award() -> None:
+    for tender in (request(access={"INVITATION": "REFUSED"}),
+                   facts(procedure=DIRECT, access={"INVITATION": "REFUSED"})):
+        result = decide(tender, signals("OPEN"))
+        assert (result.verdict, result.decided_by, result.certainty) == ("SKIP", "NOT_INVITED", "HIGH")
+        assert result.invitation == "REFUSED"
+
+
+def test_an_invitation_lets_a_request_go_on_to_the_other_checks() -> None:
+    invited = {"INVITATION": "CONFIRMED"}
+    result = decide(request(access=invited, deadline=OPEN_DEADLINE, requirements=(MET,)), signals("OPEN"))
+    assert (result.verdict, result.decided_by) == ("GO", "INVITED")
+    assert "σας ζήτησε προσφορά" in result.headline and "όλες μαζί" in result.headline
+    # The invitation's deadline is not in the records: the owner is asked for it.
+    assert decide(request(access=invited), signals("OPEN")).decided_by == "NO_DEADLINE"
+    # Invited, so not signed yet, even past the usual signing window.
+    late = decide(request(access=invited, requested_on=date(2026, 10, 1)), signals("OPEN"))
+    assert "μπορεί να έχει ήδη δοθεί" not in late.headline
+    # The current supplier still decides; the answer only stops asking for the invitation.
+    repeat = decide(request(access=invited, repeat=REPEAT), signals("OPEN"))
+    assert (repeat.verdict, repeat.decided_by) == ("CONSIDER", "CURRENT_SUPPLIER")
+    # An announced direct award without the answer asks for it.
+    asked = decide(facts(procedure=DIRECT), signals("OPEN"))
+    assert (asked.verdict, asked.decided_by) == ("CHECK_INVITATION", "VERIFY_INVITATION")
+
+
+def test_a_skip_on_measured_odds_can_be_set_aside_with_a_reason() -> None:
+    reason = "Έχουμε το μόνο πιστοποιημένο προϊόν στην περιοχή"
+    for odds, rule in ((signals("LOCKED"), "CLOSED_TO_NEWCOMERS"), (signals("LOCKED", streak=5), "SAME_WINNER")):
+        skipped = decide(facts(), odds)
+        assert (skipped.verdict, skipped.overridable) == ("SKIP", rule)
+        result = decide(facts(override=reason), odds)
+        assert (result.verdict, result.decided_by, result.certainty) == ("GO", "OWNER_OVERRIDE", "LOW")
+        assert reason in result.headline and "η μέτρηση λέει όχι" in result.headline
+        assert "όλες μαζί" in result.headline and result.overridable is None
+    # The readiness checks still apply.
+    unread = decide(facts(override=reason, requirements=(requirement("TECHNICAL", "UNREVIEWED"),)), signals("LOCKED"))
+    assert unread.decided_by == "REVIEW_REQUIREMENTS"
+
+
+def test_the_current_suppliers_skip_can_be_set_aside_and_the_invitation_is_still_needed() -> None:
+    locked = {**REPEAT, "new_supplier_pct": 3.1}
+    assert decide(request(repeat=locked), signals("OPEN")).overridable == "CURRENT_SUPPLIER"
+    result = decide(request(repeat=locked, override="Ο φορέας αλλάζει σύστημα"), signals("OPEN"))
+    assert (result.verdict, result.decided_by) == ("CHECK_INVITATION", "OWNER_OVERRIDE")
+    assert "Ζητήστε από τον φορέα πρόσκληση" in result.headline
+    # A Consider from a repeat is not a Skip: there is nothing to set aside.
+    assert decide(request(repeat=REPEAT), signals("OPEN")).overridable is None
+
+
+def test_an_override_never_reopens_a_skip_that_rests_on_a_fact() -> None:
+    reason = "Θέλουμε να μπούμε στον φορέα"
+    past = decide(facts(override=reason, deadline=NOW - timedelta(days=1)), signals("LOCKED"))
+    assert (past.verdict, past.decided_by, past.overridable) == ("SKIP", "DEADLINE_PASSED", None)
+    refused = decide(request(override=reason, access={"INVITATION": "REFUSED"}), signals("LOCKED"))
+    assert (refused.verdict, refused.decided_by) == ("SKIP", "NOT_INVITED")
+    costly = decide(facts(override=reason, budget_net=Decimal(10000), bid_cost=Decimal(5000), margin_pct=Decimal(10)),
+                    signals("LOCKED"))
+    assert (costly.verdict, costly.decided_by) == ("SKIP", "COSTS_MORE_THAN_IT_EARNS")
+
+
+def test_a_tender_in_lots_says_which_lots_to_bid_for() -> None:
+    sentence = "Μπορείτε να διεκδικήσετε: Τμήμα 1 ή Τμήμα 2, όχι και τα δύο."
+    answers = {answer.key: answer for answer in decide(facts(lots=sentence), signals("OPEN")).answers}
+    assert sentence in answers["can_bid"].answer
+    assert answers["can_bid"].tone == "GOOD"
+    plain = {answer.key: answer for answer in decide(facts(), signals("OPEN")).answers}
+    assert "Τμήμα" not in plain["can_bid"].answer

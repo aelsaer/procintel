@@ -182,6 +182,19 @@ async def test_opening_a_tender_reads_its_terms_once_and_the_verdict_uses_them(m
 
             # Opened again with the same documents: not read again.
             assert (await api.post(tender)).json()["status"] == "READ"
+            # Read before the reader listed lots, of a tender in two lots: read once more.
+            async with engine.begin() as conn:
+                await conn.execute(sa.text(
+                    "UPDATE tender_requirement_readings SET result = (result - 'lot_list') "
+                    "|| jsonb_build_object('lots', '2 τμήματα: Τμήμα 1 και Τμήμα 2') WHERE process_id = :id"
+                ), {"id": processes["tender"]})
+            assert (await api.post(tender)).json()["status"] == "QUEUED"
+            async with engine.begin() as conn:
+                await conn.execute(sa.text(
+                    "UPDATE tender_requirement_readings SET status = 'READ', "
+                    "result = result || jsonb_build_object('lot_list', '[]'::jsonb) WHERE process_id = :id"
+                ), {"id": processes["tender"]})
+            assert (await api.post(tender)).json()["status"] == "READ"
             # A new page changes the documents: read again.
             async with engine.begin() as conn:
                 await conn.execute(sa.text(

@@ -68,7 +68,39 @@ class ReadingRequirement(BaseModel):
     company_reason: str
     # Only one named company or product's holder can meet the term.
     reserved_to: str | None = None
+    # A tender in lots: the lots the term is about (none: all), and how its
+    # amount follows the lots chosen.
+    lots: list[str] = []
+    lot_rule: Literal["NONE", "SAME", "SHARE", "PER_LOT_SUM", "PER_LOT"] = "NONE"
     check: TermCheck | None = None
+
+
+class ReadLot(BaseModel):
+    """One lot as the reading lists it; a value only when its page prints it."""
+
+    id: str
+    title: str | None = None
+    value_net: float | None = None
+    value_gross: float | None = None
+    document_id: str | None = None
+    page_number: int | None = None
+
+
+class LotChoice(BaseModel):
+    lots: list[str]
+    status: Literal["MET", "NOT_MET", "OPEN"]
+    reasons: list[str] = []
+    net: float | None = None
+    gross: float | None = None
+
+
+class LotPlanResponse(BaseModel):
+    """Every combination of lots against the money terms that follow the
+    lots chosen, and the sentence that says which to bid for."""
+
+    max_lots: int | None = None
+    combinations: list[LotChoice] = []
+    sentence: str
 
 
 class RequirementReadingResponse(BaseModel):
@@ -88,6 +120,9 @@ class RequirementReadingResponse(BaseModel):
     joint_bids: str | None = None
     participation_guarantee: str | None = None
     turnover: str | None = None
+    lot_list: list[ReadLot] = []
+    max_lots: int | None = None
+    lot_plan: LotPlanResponse | None = None
     requirements: list[ReadingRequirement] = []
     error: str | None = None
 
@@ -146,6 +181,17 @@ def term_checks(result: dict[str, Any], terms: list[dict[str, Any]]) -> list[Ter
     return checks
 
 
+def _lot_plan(plan: Any) -> LotPlanResponse | None:
+    if plan is None:
+        return None
+    return LotPlanResponse(max_lots=plan.max_lots, sentence=plan.sentence, combinations=[
+        LotChoice(lots=list(combo.lots), status=combo.status, reasons=list(combo.reasons),
+                  net=None if combo.net is None else float(combo.net),
+                  gross=None if combo.gross is None else float(combo.gross))
+        for combo in plan.combinations
+    ])
+
+
 def reading_response(
     process_id: uuid.UUID, reading: dict[str, Any] | None, *, can_read: bool,
     terms: list[dict[str, Any]] | None = None,
@@ -161,6 +207,10 @@ def reading_response(
         **{key: result.get(key) for key in (
             "deadline", "award_criterion", "lots", "joint_bids", "participation_guarantee", "turnover",
         )},
+        lot_list=[ReadLot(**{key: lot.get(key) for key in ReadLot.model_fields})
+                  for lot in result.get("lot_list") or [] if str(lot.get("id") or "").strip()],
+        max_lots=result.get("max_lots") if isinstance(result.get("max_lots"), int) else None,
+        lot_plan=_lot_plan(getattr(terms, "lot_plan", None)),
         requirements=[
             ReadingRequirement(**item, check=check)
             for item, check in zip(

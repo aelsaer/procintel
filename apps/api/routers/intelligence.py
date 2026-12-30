@@ -101,6 +101,9 @@ class OpportunityIntelligenceResponse(BaseModel):
     verdict_headline: str | None = None
     verdict_certainty: str | None = None
     verdict_computed_at: datetime | None = None
+    # A direct award: the list asks whether the buyer invited the company (tender_marks).
+    asks_invitation: bool = False
+    invitation: str | None = None
 
 
 class RelationshipNode(BaseModel):
@@ -435,6 +438,8 @@ async def tenant_opportunities(
                    stored.verdict, stored.headline AS verdict_headline, stored.certainty AS verdict_certainty,
                    {stale_advice_sql("stored")} AS source_changed,
                    stored.computed_at AS verdict_computed_at,
+                   COALESCE(stored.asks_invitation, FALSE) OR stored.verdict = 'CHECK_INVITATION' AS asks_invitation,
+                   stored.invitation,
                    CASE stored.verdict
                        WHEN 'GO' THEN 0 WHEN 'GO_WITH_PARTNER' THEN 1 WHEN 'SKIP' THEN 3 ELSE 2
                    END AS verdict_order
@@ -568,6 +573,7 @@ async def tenant_opportunities(
             pipeline_stage=row.pipeline_stage,
             verdict_computed_at=row.verdict_computed_at,
             verdict=verdict, verdict_headline=verdict_headline, verdict_certainty=row.verdict_certainty,
+            asks_invitation=bool(row.asks_invitation), invitation=row.invitation,
         ))
     # Keep the list's order: Go first, then by score, as the query sorted it.
     order = {"GO": 0, "GO_WITH_PARTNER": 1, "SKIP": 3}

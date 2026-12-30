@@ -13,7 +13,8 @@ Each reading downloads the tender's ΚΗΜΔΗΣ notice if it is not there yet,
 asks the model (`requirement_reader`), and stores the answer per workspace,
 because the comparison depends on the company. A reading is done again only
 when the tender's documents change, or after a failure when someone opens the
-tender again.
+tender again, or once for a tender in lots read before the reader listed lots
+(`read_before_lots`).
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
@@ -35,6 +37,9 @@ from packages.observability.logs import RepeatedFailure
 from packages.source_clients.rate_limit import TokenBucket
 from packages.tenancy import all_tenant_ids, tenant_session
 from services.ingestion.connectors.khmdhs.documents import process_khmdhs_attachment
+
+from services.product.lots import lot_key
+from services.product.proof import normalized
 
 from .llm import LlmConfig
 from .requirement_reader import ReadResult, read_requirements
@@ -189,7 +194,26 @@ async def needs_reading(
     if status == "NO_DOCUMENTS":
         stale = reading["finished_at"] is None or reading["finished_at"] < now - RETRY_NO_DOCUMENTS_AFTER
         return bool(current) or stale
-    return bool(current) and current != reading["documents_key"]
+    return bool(current) and (current != reading["documents_key"] or read_before_lots(reading))
+
+
+# "3 τμήματα", "9 ομάδες/παρτίδες", "Μέγιστος αριθμός παρτίδων"; or two
+# different lots named ("Τμήμα 1 και Τμήμα 2", "ΤΜΗΜΑ Α, ΤΜΗΜΑ Β").
+_SEVERAL_LOTS = re.compile(r"(?<![\d.,])(?:[2-9]|[1-9]\d)\s+(?:ΤΜΗΜΑΤΑ|ΟΜΑΔΕΣ|ΠΑΡΤΙΔΕΣ|LOTS)\b|"
+                           r"ΑΡΙΘΜ\w*\s+(?:ΤΜΗΜΑΤΩΝ|ΟΜΑΔΩΝ|ΠΑΡΤΙΔΩΝ)")
+_LOT_NAMED = re.compile(r"(?:ΤΜΗΜΑ|ΟΜΑΔΑ|ΠΑΡΤΙΔΑ|LOT)[\s-]*(\d+|[Α-ΩA-Z])\b")
+
+
+def read_before_lots(reading: dict[str, Any]) -> bool:
+    """A reading from before the reader listed the lots, of a tender its own
+    summary says has several: read once more, for the lot combinations."""
+    result = reading.get("result") or {}
+    if reading.get("status") != "READ" or not isinstance(result, dict) or "lot_list" in result:
+        return False
+    text = normalized(str(result.get("lots") or ""))
+    if _SEVERAL_LOTS.search(text):
+        return True
+    return len({lot_key(match.group(1)) for match in _LOT_NAMED.finditer(text)}) >= 2
 
 
 async def request_reading(

@@ -6,10 +6,13 @@ import { useCustom } from "@refinedev/core";
 import { AlertTriangle, Check, FileSearch, Loader2, RefreshCw, Undo2 } from "lucide-react";
 import { viewHref } from "@/components/app-sidebar";
 import { Badge, getErrorMessage } from "@/components/procurement-ui";
+import { ScrollTable } from "@/components/scroll-table";
 import {
   apiFetch,
   type CompanyFact,
   type CompanyFactsRegister,
+  type LotPlan,
+  type ReadLot,
   type ReadingRequirement,
   type RequirementReading,
   type TermCheck,
@@ -85,6 +88,73 @@ function KeyFacts({ reading }: { reading: RequirementReading }) {
         </div>
       ))}
     </dl>
+  );
+}
+
+const LOT_STATUS: Record<LotPlan["combinations"][number]["status"], { label: string; tone: "green" | "amber" | "red" }> = {
+  MET: { label: "Το καλύπτετε", tone: "green" },
+  OPEN: { label: "Επιβεβαιώστε", tone: "amber" },
+  NOT_MET: { label: "Δεν το καλύπτετε", tone: "red" },
+};
+// Singles, pairs, ... in that order; the rest on request.
+const LOT_ROWS = 12;
+
+function lotName(lot: ReadLot | undefined, id: string): string {
+  return lot?.title ? `${id} · ${lot.title}` : id;
+}
+
+function LotRow({ combo, byId }: { combo: LotPlan["combinations"][number]; byId: Map<string, ReadLot> }) {
+  const status = LOT_STATUS[combo.status];
+  return (
+    <tr>
+      <td>{combo.lots.map((id) => lotName(byId.get(id), id)).join(" + ")}</td>
+      <td>{combo.net !== null ? formatAmount(combo.net) : combo.gross !== null ? `${formatAmount(combo.gross)} με ΦΠΑ` : "—"}</td>
+      <td><Badge tone={status.tone}>{status.label}</Badge></td>
+      <td>{combo.reasons[0] ?? ""}</td>
+    </tr>
+  );
+}
+
+/** A tender in lots: which lots, alone or together, the company's confirmed facts cover. */
+function LotPlanPanel({ reading }: { reading: RequirementReading }) {
+  const plan = reading.lot_plan;
+  const lots = reading.lot_list ?? [];
+  if (!plan || lots.length < 2) return null;
+  const byId = new Map(lots.map((lot) => [lot.id, lot]));
+  const first = plan.combinations.slice(0, LOT_ROWS);
+  const rest = plan.combinations.slice(LOT_ROWS);
+  const head = (
+    <thead>
+      <tr><th>Τμήματα</th><th>Αξία χωρίς ΦΠΑ</th><th>Οικονομικοί όροι</th><th>Γιατί</th></tr>
+    </thead>
+  );
+  return (
+    <section className="reading-lots" aria-labelledby="reading-lots-title">
+      <h3 id="reading-lots-title">Τμήματα</h3>
+      <p className="reading-lots-sentence">{plan.sentence}</p>
+      <ScrollTable label="Συνδυασμοί τμημάτων">
+        <table className="data-table">
+          {head}
+          <tbody>{first.map((combo) => <LotRow key={combo.lots.join("+")} combo={combo} byId={byId} />)}</tbody>
+        </table>
+      </ScrollTable>
+      {rest.length > 0 && (
+        <details className="reading-lots-more">
+          <summary>Όλοι οι συνδυασμοί ({plan.combinations.length})</summary>
+          <ScrollTable label="Υπόλοιποι συνδυασμοί τμημάτων">
+            <table className="data-table">
+              {head}
+              <tbody>{rest.map((combo) => <LotRow key={combo.lots.join("+")} combo={combo} byId={byId} />)}</tbody>
+            </table>
+          </ScrollTable>
+        </details>
+      )}
+      <small className="reading-lots-note">
+        Ελέγχουμε τον κύκλο εργασιών, την εγγύηση και την ασφάλιση με τα επιβεβαιωμένα στοιχεία της εταιρείας, για
+        κάθε συνδυασμό τμημάτων{plan.max_lots ? ` έως ${plan.max_lots}` : ""}. Η εγγύηση και η ασφάλιση δεν
+        αποκλείουν ποτέ μόνες τους: το όριο της τράπεζας μπορεί να αυξηθεί.
+      </small>
+    </section>
   );
 }
 
@@ -294,6 +364,7 @@ function ReadTerms({ reading, matching }: { reading: RequirementReading; matchin
         {fromFacts > 0 && ` ${fromFacts === 1 ? "1 κρίθηκε" : `${fromFacts} κρίθηκαν`} από τα στοιχεία της εταιρείας.`}
       </p>
       <KeyFacts reading={reading} />
+      <LotPlanPanel reading={reading} />
       {groups.map(([kind, items]) => (
         <section key={kind} className="reading-group" aria-label={KIND_LABEL[kind]}>
           <h3>{KIND_LABEL[kind]}</h3>

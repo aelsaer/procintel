@@ -1620,6 +1620,9 @@ tender_verdicts = sa.Table(
     sa.Column("decided_by", sa.Text, nullable=False),
     sa.Column("certainty", sa.Text, nullable=False),
     sa.Column("computed_at", sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.func.now()),
+    # A direct award: whether the buyer asked the company is the question, and the answer in effect.
+    sa.Column("asks_invitation", sa.Boolean, nullable=False, server_default=sa.false()),
+    sa.Column("invitation", sa.Text),
 )
 
 tender_requirement_readings = sa.Table(

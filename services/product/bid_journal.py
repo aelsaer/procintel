@@ -100,6 +100,16 @@ def portfolio(history):
     )
 
 
+def against_the_odds(history, overrides):
+    """The company's bids on tenders where it set aside a Skip on the odds
+    (tender_marks OVERRIDE in force): how they turned out, to set against
+    the newcomer odds it overrode. A mark for the whole tender covers its lots."""
+    whole = {m["process_id"] for m in overrides if m["lot"] == "ALL"}
+    pairs = {(m["process_id"], m["lot"]) for m in overrides}
+    rows = [r for r in history if r["process_id"] in whole or (r["process_id"], r["lot"]) in pairs]
+    return dict(portfolio(rows), overrides=len(pairs))
+
+
 class Pursuit(Entry):
     kind: Literal["PURSUIT"]
     choice: Literal["BID", "NO_BID", "ABSTAIN", "REVIEW"]

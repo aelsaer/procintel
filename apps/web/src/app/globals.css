@@ -11434,3 +11434,92 @@ input[type="date"]:focus-within { outline: 2px solid var(--focus-ring); outline-
   align-items: center;
   min-height: 2.55rem;
 }
+
+/* The owner's answers under the verdict: invited or not, and bidding against the odds. */
+.verdict-owner {
+  display: grid;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 12px 18px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+}
+
+.verdict-owner-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
+}
+
+.verdict-owner-row small,
+.verdict-owner-form small {
+  flex-basis: 100%;
+  color: var(--muted);
+}
+
+.verdict-owner-form {
+  display: grid;
+  gap: 6px;
+}
+
+.verdict-owner-form label {
+  display: grid;
+  gap: 4px;
+}
+
+.verdict-owner-error {
+  margin: 0;
+  color: var(--red);
+}
+
+.opportunity-invitation {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: center;
+  margin-top: 4px;
+  font-size: var(--fs-small);
+}
+
+.opportunity-invitation .verdict-filters button {
+  min-height: 1.9rem;
+  padding: 0.2rem 0.65rem;
+}
+
+/* A tender in lots: which lots the company's facts cover (requirement-reading.tsx). */
+.reading-lots {
+  margin: 0 0 14px;
+}
+
+.reading-lots h3 {
+  margin: 14px 0 6px;
+  color: var(--muted);
+  font-size: var(--fs-small);
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.reading-lots-sentence {
+  margin: 0 0 8px;
+  font-weight: 600;
+}
+
+.reading-lots .data-table {
+  min-width: 560px;
+}
+
+.reading-lots-more summary {
+  cursor: pointer;
+  margin: 6px 0;
+  font-size: var(--fs-small);
+}
+
+.reading-lots-note {
+  display: block;
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: var(--fs-label);
+  line-height: 1.4;
+}

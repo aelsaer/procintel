@@ -27,6 +27,7 @@ from services.analytics.win_forecast import forecast
 from services.product.tender_pages import scoring_sources
 from services.product.outcomes import award_evidence, reconcile
 from services.product.bid_journal import (
+    against_the_odds,
     Correction,
     Pursuit,
     by_route,
@@ -185,7 +186,23 @@ async def desk(
         prediction = None
     awards = await award_evidence(conn, key)
     current = corrected(rows)
+    overrides = (
+        (
+            await conn.execute(
+                sa.text("""
+        SELECT process_id, lot FROM (
+            SELECT DISTINCT ON (process_id, lot) process_id, lot, status FROM tender_marks
+            WHERE tenant_id=:tenant AND company_afm=:afm AND kind='OVERRIDE' ORDER BY process_id, lot, seq DESC
+        ) latest WHERE status='ACTIVE'
+    """),
+                key,
+            )
+        )
+        .mappings()
+        .all()
+    )
     return dict(
+        against_the_odds=against_the_odds(history, overrides),
         awards=awards,
         reconciliation=reconcile(awards, latest(current, "OUTCOME")),
         routes=by_route(history),

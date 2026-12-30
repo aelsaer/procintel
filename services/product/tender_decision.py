@@ -33,6 +33,7 @@ from .bid_cost import CostEstimate, MarginEstimate, estimate_cost, margin_from_a
 from .what_changed import tender_changes
 from .qualification import qualify
 from .notices import scope_info, notice_order, access_checks
+from . import tender_marks
 from .verdict import STANDARD_VAT, TenderFacts, Verdict, decide, profile_fit
 
 DIRECT_AWARD = "Απευθείας ανάθεση"
@@ -186,6 +187,13 @@ async def _repeat_purchase(
     }
 
 
+def _lot_sentence(plan: Any) -> str | None:
+    """Which lots the company can bid for, when some combination is covered."""
+    if plan is None or not any(combo.status == "MET" for combo in plan.combinations):
+        return None
+    return plan.sentence
+
+
 async def load_tender_facts(
     conn: AsyncConnection,
     *,
@@ -263,6 +271,7 @@ async def load_tender_facts(
         amount_min=profile["amount_min"] if profile else None,
         amount_max=profile["amount_max"] if profile else None,
         requirements=tuple(dict(requirement) for requirement in requirements),
+        lots=_lot_sentence(getattr(requirements, "lot_plan", None)),
         budget_net=tender["budget_net"],
         procedure=tender["procedure_type"],
         requested_on=tender["requested_on"],
@@ -401,6 +410,9 @@ async def _base_requirements(
                 manual["mandatory"] = True
                 manual["kind"]=item.get("kind")
                 manual["reserved_to"] = item.get("reserved_to")
+                # The same term: it follows the lots chosen the way the reading says.
+                for name in ("lots", "lot_rule", "lot_amounts"):
+                    manual[name] = item.get(name)
         if rows:
             return rows
     if not requirement_rows:
@@ -475,18 +487,25 @@ async def decide_tender(
     from .bid_journal import latest
 
     commercial = []
-    if facts.announced or lot != "ALL":
-        key = dict(process=process_id, lot=lot, tenant=tenant_id)
+    key = dict(process=process_id, lot=lot, tenant=tenant_id)
+    key["afm"] = (
+        await conn.execute(
+            sa.text("SELECT company_afm FROM business_profiles WHERE tenant_id=:tenant"), key,
+        )
+    ).scalar()
+    info = None
+    if key["afm"]:
+        # The owner's answers: invited or not (also on a request that is not
+        # announced yet), and an override of a Skip on the odds.
         info = await scope_info(conn, key)
-        key["afm"] = (
-            await conn.execute(
-                sa.text(
-                    "SELECT company_afm FROM business_profiles WHERE tenant_id=:tenant"
-                ),
-                key,
-            )
-        ).scalar()
-        access = await access_checks(conn, key, info["version"]) if key["afm"] else {}
+        override = await tender_marks.active_override(conn, key)
+        facts = replace(
+            facts, access=await access_checks(conn, key, info["version"]),
+            override=override["reason"] if override else None,
+        )
+    if facts.announced or lot != "ALL":
+        info = info or await scope_info(conn, key)
+        access = facts.access
         journal = (
             (
                 await conn.execute(
@@ -599,12 +618,34 @@ async def refresh_verdicts(conn: AsyncConnection, tenant_id: uuid.UUID, *, limit
         verdict, _ = await decide_tender(
             conn, tender=tender, requirements=requirements, process_id=process_id, tenant_id=tenant_id,
         )
-        rows.append({
-            "tenant_id": tenant_id, "process_id": process_id, "verdict": verdict.verdict,
-            "headline": verdict.headline, "decided_by": verdict.decided_by, "certainty": verdict.certainty,
-        })
+        rows.append(_stored(tenant_id, process_id, verdict))
     await conn.execute(tender_verdicts.delete().where(tender_verdicts.c.tenant_id == tenant_id))
     if rows:
         await conn.execute(tender_verdicts.insert(), rows)
     await conn.commit()
     return len(rows)
+
+
+def _stored(tenant_id: uuid.UUID, process_id: uuid.UUID, verdict: Verdict) -> dict[str, Any]:
+    return {
+        "tenant_id": tenant_id, "process_id": process_id, "verdict": verdict.verdict,
+        "headline": verdict.headline, "decided_by": verdict.decided_by, "certainty": verdict.certainty,
+        "asks_invitation": verdict.asks_invitation, "invitation": verdict.invitation,
+    }
+
+
+async def store_verdict(conn: AsyncConnection, tenant_id: uuid.UUID, process_id: uuid.UUID) -> Verdict | None:
+    """Decide one tender again and keep the answer for the list, after the
+    owner said something about it. Does not commit."""
+    tender = await load_tender(conn, process_id=process_id, tenant_id=tenant_id)
+    if tender is None:
+        return None
+    requirements = await load_requirements(conn, process_id=process_id, tenant_id=tenant_id)
+    verdict, _ = await decide_tender(
+        conn, tender=tender, requirements=requirements, process_id=process_id, tenant_id=tenant_id,
+    )
+    await conn.execute(tender_verdicts.delete().where(
+        tender_verdicts.c.tenant_id == tenant_id, tender_verdicts.c.process_id == process_id,
+    ))
+    await conn.execute(tender_verdicts.insert().values(**_stored(tenant_id, process_id, verdict)))
+    return verdict

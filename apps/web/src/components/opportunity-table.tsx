@@ -3,10 +3,20 @@
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { Bookmark, ExternalLink, ThumbsDown, ThumbsUp } from "lucide-react";
-import { VerdictLabel } from "@/components/tender-verdict";
-import type { OpportunityIntelligenceResponse, RelevanceFeedbackResponse, VerdictValue } from "@/lib/api";
+import { INVITATION_CHOICES, VerdictLabel } from "@/components/tender-verdict";
+import type { InvitationStatus, OpportunityIntelligenceResponse, RelevanceFeedbackResponse, VerdictValue } from "@/lib/api";
 
 type VerdictFilter = "WORTH" | VerdictValue | "ALL";
+type InvitationFilter = "ALL" | "OPEN" | InvitationStatus;
+
+/** Direct awards only: has the owner said whether the buyer asked for an offer? */
+const INVITATION_FILTERS: Array<{ key: InvitationFilter; label: string; matches: (item: OpportunityIntelligenceResponse) => boolean }> = [
+  { key: "ALL", label: "Όλοι", matches: () => true },
+  { key: "OPEN", label: "Χωρίς απάντηση", matches: (item) => !!item.asks_invitation && !item.invitation },
+  { key: "CONFIRMED", label: "Μας ζήτησαν προσφορά", matches: (item) => item.invitation === "CONFIRMED" },
+  { key: "REFUSED", label: "Δεν μας ζήτησαν", matches: (item) => item.invitation === "REFUSED" },
+  { key: "UNKNOWN", label: "Δεν ξέρουμε ακόμη", matches: (item) => item.invitation === "UNKNOWN" },
+];
 type SortKey = "match" | "deadline" | "amount";
 
 const FILTERS: Array<{ key: VerdictFilter; label: string; matches: (verdict: VerdictValue | null) => boolean }> = [
@@ -50,14 +60,20 @@ export function OpportunityTable({
   feedback,
   onSave,
   onFeedback,
+  onInvitation,
 }: {
   opportunities: OpportunityIntelligenceResponse[];
   savedIds: Set<string>;
   feedback: Map<string, RelevanceFeedbackResponse["label"]>;
   onSave: (item: OpportunityIntelligenceResponse) => void;
   onFeedback: (item: OpportunityIntelligenceResponse, label: RelevanceFeedbackResponse["label"]) => void;
+  /** Resolves when the list holds the tender's new verdict; rejects with the reason it was not saved. */
+  onInvitation: (item: OpportunityIntelligenceResponse, status: InvitationStatus) => Promise<void>;
 }) {
   const [filter, setFilter] = useState<VerdictFilter>("WORTH");
+  const [invitation, setInvitation] = useState<InvitationFilter>("ALL");
+  const [saving, setSaving] = useState<string | null>(null);
+  const [failed, setFailed] = useState<{ id: string; message: string } | null>(null);
   const [sort, setSort] = useState<SortKey>("match");
   const [shown, setShown] = useState(PAGE);
   const [now] = useState(() => Date.now());
@@ -66,9 +82,11 @@ export function OpportunityTable({
     () => new Map(FILTERS.map(({ key, matches }) => [key, opportunities.filter((item) => matches(item.verdict)).length])),
     [opportunities],
   );
+  const asked = useMemo(() => opportunities.some((item) => item.asks_invitation), [opportunities]);
   const rows = useMemo(() => {
     const matches = FILTERS.find((item) => item.key === filter)?.matches ?? (() => true);
-    const kept = opportunities.filter((item) => matches(item.verdict));
+    const invited = INVITATION_FILTERS.find((item) => item.key === invitation)?.matches ?? (() => true);
+    const kept = opportunities.filter((item) => matches(item.verdict) && invited(item));
     if (sort === "deadline") {
       return [...kept].sort((left, right) => {
         const a = left.deadline ? new Date(left.deadline).getTime() : Number.POSITIVE_INFINITY;
@@ -83,7 +101,19 @@ export function OpportunityTable({
       return [...kept].sort((a, b) => group(a).localeCompare(group(b)) || (amountOf(b) ?? 0) - (amountOf(a) ?? 0));
     }
     return kept;
-  }, [opportunities, filter, sort]);
+  }, [opportunities, filter, invitation, sort]);
+
+  async function answer(item: OpportunityIntelligenceResponse, status: InvitationStatus) {
+    setSaving(item.process_id);
+    setFailed(null);
+    try {
+      await onInvitation(item, status);
+    } catch (error) {
+      setFailed({ id: item.process_id, message: error instanceof Error ? error.message : "Δεν αποθηκεύτηκε." });
+    } finally {
+      setSaving(null);
+    }
+  }
 
   return (
     <section className="opportunity-table-panel" aria-label="Διαγωνισμοί για την εταιρεία σας">
@@ -106,6 +136,14 @@ export function OpportunityTable({
             </button>
           ))}
         </div>
+        {asked && (
+          <label className="opportunity-sort">
+            <span>Πρόσκληση</span>
+            <select value={invitation} onChange={(event) => { setInvitation(event.target.value as InvitationFilter); setShown(PAGE); }}>
+              {INVITATION_FILTERS.map(({ key, label }) => <option key={key} value={key}>{label}</option>)}
+            </select>
+          </label>
+        )}
         <label className="opportunity-sort">
           <span>Ταξινόμηση</span>
           <select value={sort} onChange={(event) => setSort(event.target.value as SortKey)}>
@@ -147,6 +185,26 @@ export function OpportunityTable({
                     <Link className="opportunity-title" href={`/processes/${item.process_id}`}>{item.title ?? "Χωρίς τίτλο"}</Link>
                     <span className="opportunity-buyer">{item.buyer_name ?? "Άγνωστος φορέας"}</span>
                     {item.verdict_headline && <span className="opportunity-reason">{item.verdict_headline}</span>}
+                    {item.asks_invitation && (
+                      <span className="opportunity-invitation" role="group" aria-label={`Σας ζήτησε προσφορά ο φορέας; ${item.title ?? ""}`}>
+                        <span>Σας ζήτησε προσφορά;</span>
+                        <span className="verdict-filters">
+                          {INVITATION_CHOICES.map(([status, label]) => (
+                            <button
+                              key={status}
+                              type="button"
+                              className={item.invitation === status ? "is-active" : ""}
+                              aria-pressed={item.invitation === status}
+                              disabled={saving === item.process_id}
+                              onClick={() => void answer(item, status)}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </span>
+                        {failed?.id === item.process_id && <span role="alert" className="verdict-owner-error">{failed.message}</span>}
+                      </span>
+                    )}
                     {item.verdict_computed_at && <small>Αξιολόγηση {day(item.verdict_computed_at)}</small>}
                   </td>
                   <td className="is-number" data-label="Αξία">{money(amountOf(item), item.currency)}

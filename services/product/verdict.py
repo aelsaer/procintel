@@ -63,6 +63,14 @@ RECOMMENDATION = {WATCH: "CONDITIONAL", CHECK_INVITATION: "CONDITIONAL",
 PARTNER_CAN_COVER = {"FINANCIAL", "TECHNICAL", "CERTIFICATE"}
 PARTNER_CANNOT_COVER = {"ELIGIBILITY", "LEGAL"}
 
+# Skips that rest on measured odds, not on a fact about the tender: the buyer
+# keeps this work for companies it knows. Newcomers still won some of them
+# (docs/architecture/verdict.md), so an owner with a clear edge may set the
+# Skip aside, with a reason that is kept.
+CLOSED_RULES = ("CLOSED_TO_NEWCOMERS", "SAME_WINNER", "CURRENT_SUPPLIER")
+# Nothing to ask about a tender that is over or not for the company.
+_NOTHING_TO_ASK = ("DEADLINE_PASSED", "CANCELLED", "ALREADY_AWARDED", "OUT_OF_FIELD", "TOO_SMALL")
+
 
 @dataclass(frozen=True)
 class Thresholds:
@@ -94,6 +102,9 @@ class TenderFacts:
     amount_max: Decimal | None = None
     # requirement_type, title, status, mandatory; UNREVIEWED means nobody looked yet
     requirements: tuple[dict[str, Any], ...] = ()
+    # A tender in lots: which lots the company's confirmed facts let it bid
+    # for (services/product/lots.py), when there are some.
+    lots: str | None = None
     budget_net: Decimal | None = None      # without VAT, from the latest notice or request
     procedure: str | None = None           # as the latest notice states it
     requested_on: date | None = None       # the buyer's first request for funds
@@ -111,9 +122,14 @@ class TenderFacts:
     own_supplier_ids: frozenset[str] = frozenset()
     # Its earlier awards from this buyer: {"awards": count, "last_on": date}.
     known_to_buyer: dict[str, Any] | None = None
-    # A call-off under a framework agreement, from the title.
+    # What the owner confirmed: INVITATION, FRAMEWORK, JOINT -> CONFIRMED,
+    # REFUSED or UNKNOWN (the decision desk, the tender page, the list).
     access: dict[str,str] = field(default_factory=dict)
+    # The owner's reason for bidding although the market looks closed
+    # (CLOSED_RULES); None when no override is in force.
+    override: str | None = None
     scope_issues: tuple[str,...] = ()
+    # A call-off under a framework agreement, from the title.
     call_off: bool = False
     # The buyer's earlier contract this one repeats (services/analytics/repeat_purchase.py)
     # and what happened to measured repeats: signed_on, supplier_names, yours,
@@ -144,6 +160,12 @@ class Verdict:
     certainty: str
     answers: list[Answer] = field(default_factory=list)
     partner_for: list[str] = field(default_factory=list)
+    # A direct award: only the companies the buyer asks can take part, so
+    # the owner is asked whether it did, and the answer in effect.
+    asks_invitation: bool = False
+    invitation: str | None = None
+    # The rule the owner may set aside with a reason (CLOSED_RULES).
+    overridable: str | None = None
 
     @property
     def recommendation(self) -> str:
@@ -416,6 +438,8 @@ def _can_i_bid(facts: TenderFacts) -> Answer:
     if facts.region_match is False:
         notes.append("Είναι εκτός των περιοχών του προφίλ σας.")
         tone = BAD if tone == BAD else WARN
+    if facts.lots:
+        notes.append(facts.lots)
     gaps = _gaps(facts)
     if gaps:
         notes.append(f"Δεν καλύπτετε: {_names(_titles(gaps))}.")
@@ -581,9 +605,25 @@ def _who_will_i_face(signals: BidSignals | None, own: frozenset[str] = frozenset
 def _signing_window_closed(facts: TenderFacts) -> bool:
     """A request whose usual signing window has passed may already be given."""
     numbers = facts.direct_award or {}
+    if _invited(facts):
+        return False
     if facts.announced is not False or facts.requested_on is None or numbers.get("days_p75") is None:
         return False
     return facts.requested_on + timedelta(days=int(numbers["days_p75"])) < facts.now.astimezone(_ATHENS).date()
+
+
+def _invited(facts: TenderFacts) -> bool:
+    return facts.access.get("INVITATION") == "CONFIRMED"
+
+
+def _overridden(facts: TenderFacts, skipped: str, verdict: Any) -> Verdict:
+    """The owner bids although the odds say Skip: the readiness checks still
+    apply, and the sentence keeps what was measured."""
+    ask = (" Ζητήστε από τον φορέα πρόσκληση για προσφορά." if is_direct_award(facts) and not _invited(facts)
+           else "")
+    reason = _clip(str(facts.override), 160).rstrip(".")
+    return verdict(GO, f"Προχωράτε με δική σας απόφαση («{reason}»), αν και η μέτρηση λέει όχι: {skipped}{ask}",
+                   "OWNER_OVERRIDE", LOW)
 
 
 def _repeat_or_call_off(facts: TenderFacts, verdict: Any) -> Verdict | None:
@@ -607,13 +647,14 @@ def _repeat_or_call_off(facts: TenderFacts, verdict: Any) -> Verdict | None:
         return None
     who = _names([str(name) for name in repeat.get("supplier_names") or ()] or ["άλλον προμηθευτή"], 2)
     field = f" (CPV {repeat['scope']})" if repeat.get("scope") else ""
-    return verdict(
-        SKIP if new < LOCKED_BELOW else CONSIDER,
+    headline = (
         f"Μάλλον θα το ξαναπάρει ο τωρινός προμηθευτής: ο φορέας αγόρασε το ίδιο από {who} {earlier}. "
-        f"Όταν ένας φορέας ξαναγοράζει κάτι{field}, εταιρείες νέες για αυτόν το παίρνουν "
-        + ("σχεδόν ποτέ." if new < 1 else f"{in_words(new, feminine=True)} φορές."),
-        "CURRENT_SUPPLIER", MEDIUM,
+        f"Όταν ένας φορέας ξαναγοράζει κάτι{field}, εταιρείες νέες για αυτόν, όλες μαζί, το παίρνουν "
+        + ("σχεδόν ποτέ." if new < 1 else f"{in_words(new, feminine=True)} φορές.")
     )
+    if new < LOCKED_BELOW and facts.override:
+        return _overridden(facts, headline, verdict)
+    return verdict(SKIP if new < LOCKED_BELOW else CONSIDER, headline, "CURRENT_SUPPLIER", MEDIUM)
 
 
 def _likely_direct_award(facts: TenderFacts, chance: str | None, value: str, certainty: str, verdict: Any) -> Verdict:
@@ -623,6 +664,9 @@ def _likely_direct_award(facts: TenderFacts, chance: str | None, value: str, cer
     request; some follow none. Either way the company should ask the buyer to
     send it the invitation, before the contract is signed."""
     numbers = facts.direct_award or {}
+    odds = f": {chance}" if chance else ""
+    if _invited(facts):
+        return verdict(value, f"Ο φορέας σας ζήτησε προσφορά για απευθείας ανάθεση{odds}.", "INVITED", certainty)
     share = numbers.get("direct_pct")
     usual = (
         f"περίπου {round(share / 10):.0f} στα 10 τέτοια αιτήματα που φτάνουν σε σύμβαση δίνονται έτσι"
@@ -684,10 +728,12 @@ def decide(
         and signals.group_size >= limits.solid_group_size
     )
 
+    asks = direct and not facts.call_off
+
     def verdict(value: str, headline: str, rule: str, certainty: str, partner_for: list[str] | None = None) -> Verdict:
         # No positive shortcut (including an incumbent or a repeat) can
         # bypass readiness. Keep the original market assessment in answers.
-        if value != SKIP and facts.announced is False:
+        if value != SKIP and facts.announced is False and not (asks and _invited(facts)):
             value = CHECK_INVITATION if direct else WATCH
         elif value in (GO, GO_WITH_PARTNER):
             if facts.deadline is None:
@@ -717,7 +763,12 @@ def decide(
                 )
                 value, partner_for = GO_WITH_PARTNER, needs
                 headline = f"Ελέγξτε αν επιτρέπεται συνεργάτης για: {_names(needs)}."
-        return Verdict(value, headline, rule, certainty, answers, partner_for or [])
+        asked = asks and rule not in _NOTHING_TO_ASK
+        return Verdict(
+            value, headline, rule, certainty, answers, partner_for or [],
+            asks_invitation=asked, invitation=facts.access.get("INVITATION") if asked else None,
+            overridable=rule if value == SKIP and rule in CLOSED_RULES else None,
+        )
 
     # 1. Nothing left to bid for.
     expired = facts.deadline is not None and facts.deadline <= facts.now
@@ -781,9 +832,10 @@ def decide(
     # 3. A direct award that goes to whoever already supplies it.
     if facts.scope_issues:
         return verdict(CONSIDER," ".join(facts.scope_issues),"LOT_UNRESOLVED",LOW)
-    if facts.announced is not False and direct and not facts.call_off and facts.access.get("INVITATION")!="CONFIRMED":
-        if facts.access.get("INVITATION")=="REFUSED":
-            return verdict(SKIP,"Δεν προσκληθήκατε για το συγκεκριμένο τμήμα.","NOT_INVITED",HIGH)
+    # Only the companies the buyer asks can offer for a direct award.
+    if asks and facts.access.get("INVITATION") == "REFUSED":
+        return verdict(SKIP, "Σημειώσατε ότι ο φορέας δεν σας ζήτησε προσφορά.", "NOT_INVITED", HIGH)
+    if facts.announced is not False and asks and not _invited(facts):
         return verdict(CHECK_INVITATION,"Επιβεβαιώστε την πρόσκληση για το δικό σας ΑΦΜ.","VERIFY_INVITATION",LOW)
     if direct or facts.call_off or facts.announced is False:
         settled = _repeat_or_call_off(facts, verdict)
@@ -820,7 +872,8 @@ def decide(
 
     # 6. Newcomers practically never win here: do not spend money on it,
     # unless the buyer already knows the company.
-    chance = f"σε παρόμοιους διαγωνισμούς, εταιρείες νέες για τον φορέα κέρδισαν {in_words(signals.newcomer_chance_pct)}"
+    chance = (f"σε παρόμοιους διαγωνισμούς, εταιρείες νέες για τον φορέα, όλες μαζί, κέρδισαν "
+              f"{in_words(signals.newcomer_chance_pct)}")
     if winnability == LOCKED:
         if facts.known_to_buyer and not same_again:
             return verdict(
@@ -838,6 +891,8 @@ def decide(
                 "FIRST_PURCHASE", LOW,
             )
         why = same_again or "Ο φορέας επιλέγει σχεδόν πάντα εταιρείες που ήδη ξέρει"
+        if facts.override:
+            return _overridden(facts, f"{why}: {chance}.", verdict)
         return verdict(
             SKIP, f"{why}: {chance}.", "SAME_WINNER" if same_again else "CLOSED_TO_NEWCOMERS", HIGH if solid else MEDIUM,
         )
@@ -851,13 +906,13 @@ def decide(
             certainty = MEDIUM  # the cost or the margin is an estimate
         return verdict(
             SKIP, f"Δεν αξίζει το κόστος: για να βγαίνει, πρέπει να κερδίζετε τουλάχιστον "
-            f"1 στους {economics.one_in or 1} τέτοιους διαγωνισμούς, ενώ οι εταιρείες νέες για τον φορέα "
-            f"κερδίζουν όλες μαζί {in_words(signals.newcomer_chance_pct)}.", "NOT_WORTH_COST", certainty,
+            f"1 στους {economics.one_in or 1} τέτοιους διαγωνισμούς, ενώ οι εταιρείες νέες για τον φορέα, "
+            f"όλες μαζί, κερδίζουν {in_words(signals.newcomer_chance_pct)}.", "NOT_WORTH_COST", certainty,
         )
     if facts.announced is False and facts.direct_award is not None:
         if signals.group_procedures == DIRECT_GROUP:
             direct_chance = (
-                "σε παρόμοιες απευθείας αναθέσεις, εταιρείες νέες για τον φορέα πήραν "
+                "σε παρόμοιες απευθείας αναθέσεις, εταιρείες νέες για τον φορέα, όλες μαζί, πήραν "
                 f"{in_words(signals.newcomer_chance_pct, feminine=True)}"
             )
         else:

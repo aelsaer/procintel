@@ -17,6 +17,8 @@ from packages.auth.jwt_verifier import AuthenticatedUser
 from services.intelligence.tender_brief import links_for_display_identifier
 from services.product.bid_report import recommended_actions, render_bid_report_pdf
 from services.product.entitlements import EntitlementLimitExceeded, consume_entitlement
+from services.product import tender_marks
+from services.product.notices import scope_info
 from services.product.tender_decision import decide_tender, load_requirements, load_tender
 from services.product.verdict import Verdict
 
@@ -34,6 +36,18 @@ class VerdictAnswer(BaseModel):
     tone: str
 
 
+class MarkState(BaseModel):
+    """What the owner said about the tender (services/product/tender_marks.py)."""
+
+    invitation: str | None = None
+    invitation_at: datetime | None = None
+    # False: the answer was given before the notice last changed, so it no longer counts.
+    invitation_current: bool = False
+    override: str | None = None
+    override_rule: str | None = None
+    override_at: datetime | None = None
+
+
 class VerdictResponse(BaseModel):
     """Bid decision or lead action with the sentence that explains it."""
 
@@ -44,6 +58,12 @@ class VerdictResponse(BaseModel):
     certainty: str
     answers: list[VerdictAnswer]
     partner_for: list[str] = Field(default_factory=list)
+    # A direct award: whether the buyer asked the company, and the answer in effect.
+    asks_invitation: bool = False
+    invitation: str | None = None
+    # The rule the owner may set aside with a reason.
+    overridable: str | None = None
+    marks: MarkState | None = None
 
 
 class BidReportResponse(BaseModel):
@@ -76,8 +96,21 @@ class BidReportResponse(BaseModel):
     bid_signals: dict[str, Any] | None = None
 
 
-def _verdict_response(process_id: uuid.UUID, verdict: Verdict) -> VerdictResponse:
-    return VerdictResponse(process_id=str(process_id), **verdict.as_dict())
+def verdict_response(process_id: uuid.UUID, verdict: Verdict, marks: dict[str, Any] | None = None) -> VerdictResponse:
+    return VerdictResponse(
+        process_id=str(process_id), **verdict.as_dict(), marks=MarkState(**marks) if marks is not None else None,
+    )
+
+
+async def owner_marks(conn: AsyncConnection, *, process_id: uuid.UUID, tenant_id: uuid.UUID,
+                      lot: str = "ALL") -> dict[str, Any] | None:
+    key = dict(tenant=tenant_id, process=process_id, lot=lot)
+    key["afm"] = (await conn.execute(
+        sa.text("SELECT company_afm FROM business_profiles WHERE tenant_id=:tenant"), key,
+    )).scalar()
+    if not key["afm"]:
+        return None
+    return await tender_marks.state(conn, key, (await scope_info(conn, key))["version"])
 
 
 async def _load_core(conn: AsyncConnection, *, process_id: uuid.UUID, tenant_id: uuid.UUID) -> Any:
@@ -303,7 +336,7 @@ async def _build_report(
         public_id=core["public_id"],
         title=(core["title"] or core["public_id"])+(f" · Τμήμα {lot}" if lot!="ALL" else ""),
         generated_at=datetime.now(timezone.utc),
-        lot=lot,verdict=_verdict_response(process_id, verdict),
+        lot=lot,verdict=verdict_response(process_id, verdict),
         recommendation=verdict.recommendation,
         recommendation_reasons=[verdict.headline],
         opportunity_score=float(core["opportunity_score"]),
@@ -369,7 +402,8 @@ async def get_verdict(
     verdict, _ = await decide_tender(
         conn, tender=core, requirements=requirements, process_id=process_id, tenant_id=tenant_id,lot=lot,
     )
-    return _verdict_response(process_id, verdict)
+    marks = await owner_marks(conn, process_id=process_id, tenant_id=tenant_id, lot=lot)
+    return verdict_response(process_id, verdict, marks)
 
 
 @router.get("/{process_id}/pdf")
