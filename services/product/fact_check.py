@@ -5,10 +5,12 @@ The check decides only when every reading of the term gives the same answer:
 fails even the most lenient one. Anything else stays for the owner to
 confirm, with what is missing. "Met" always cites a confirmed fact.
 
-Covered: chamber or ΓΕΜΗ registration, turnover with a stated amount, ISO
-certificates, guarantee limits and insurance. Thresholds set as a share of
-the contract value or per lot are left for the owner; so are experience,
-staff and other terms, which need judgement.
+Covered: chamber or ΓΕΜΗ registration, turnover, ISO certificates,
+guarantee limits and insurance. A threshold set as a share of the contract
+value is worked out from the notice's budget, before and after VAT; it is
+"not met" only when the document prints the same figure, because the base
+may be one lot or exclude options. Experience and staff terms are settled
+by the owner's confirmed matches (see `experience.py`).
 
 Only turnover can be "not met": a partner or a third party's capacity is the
 way to cover it. A certificate that lapses before the deadline or a bank
@@ -26,11 +28,15 @@ from typing import Any
 
 from .proof import normalized
 
+# The standard Greek VAT rate: the most a gross value can exceed the net.
+STANDARD_VAT_FACTOR = Decimal("1.24")
+
 MET, MISSING, PARTIAL, OPEN = "MET", "MISSING", "PARTIAL", "UNREVIEWED"
 # Gaps a partner or a consortium can cover (as in the verdict).
 _PARTNER_CAN_COVER = {"FINANCIAL", "TECHNICAL", "CERTIFICATE"}
 # Terms read by the AI model carry this source; their amounts must appear on the cited page.
 AI_READING = "AI_READING"
+NO_AMOUNT = "Ο όρος δεν αναφέρει ποσό σε ευρώ."
 
 
 @dataclass(frozen=True)
@@ -39,13 +45,20 @@ class FactCheck:
     reason: str
     facts: tuple[int, ...] = ()
     action: str | None = None
+    # Experience and staff terms: facts that may cover the term, for the
+    # owner to confirm (`preselected` from their earlier matches), and the
+    # match that settled it.
+    candidates: tuple[int, ...] = ()
+    preselected: tuple[int, ...] = ()
+    match: int | None = None
 
     @property
     def decided(self) -> bool:
         return self.status != OPEN
 
     def as_dict(self) -> dict[str, Any]:
-        return {"status": self.status, "reason": self.reason, "facts": list(self.facts), "action": self.action}
+        return {"status": self.status, "reason": self.reason, "facts": list(self.facts), "action": self.action,
+                "candidates": list(self.candidates), "preselected": list(self.preselected), "match": self.match}
 
 
 @dataclass(frozen=True)
@@ -57,6 +70,39 @@ class Context:
     facts: list[dict[str, Any]]
     horizon: date
     page_numbers: dict[tuple[str, int], frozenset[Decimal]] = field(default_factory=dict)
+    budget: Budget | None = None
+    # The owner's confirmed matches of experience and staff terms to facts,
+    # and this tender's buyer and CPV, for terms that point at its object.
+    matches: list[dict[str, Any]] = field(default_factory=list)
+    scope: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Budget:
+    """The tender's value from its notice, before and after VAT, when known."""
+
+    net: Decimal | None = None
+    gross: Decimal | None = None
+
+
+@dataclass(frozen=True)
+class Limit:
+    """The amount a term asks for: `high` under the strictest reading, `low`
+    under the most lenient one, or None when a lenient reading could ask for
+    less than anything known (one lot, the offer, the yearly value)."""
+
+    high: Decimal
+    low: Decimal | None
+    basis: str = ""
+
+    @property
+    def fixed(self) -> bool:
+        return self.low == self.high
+
+    def text(self) -> str:
+        figure = euros(self.high) if self.fixed else (
+            f"έως {euros(self.high)}" if self.low is None else f"{euros(self.low)}–{euros(self.high)}")
+        return figure + (f" ({self.basis})" if self.basis else "")
 
 
 # --- reading the term ----------------------------------------------------------
@@ -65,12 +111,29 @@ _MONEY = re.compile(
     r"(?:€|EUR\s*)\s*(\d+(?:[.,]\d+)*)|(\d+(?:[.,]\d+)*)\s*(?:€|EUR\b|ΕΥΡΩ)"
 )
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
-# A share of the contract value, a multiple, or a per-lot figure: the amount
-# depends on which value and which lots, so it is left for the owner.
-_RELATIVE = re.compile(
-    r"%|ΤΟΙΣ ΕΚΑΤΟ|ΠΟΣΟΣΤ|ΔΙΠΛΑΣΙ|ΤΡΙΠΛΑΣΙ|ΦΟΡΕΣ|ΕΚΤΙΜΩΜΕΝΗΣ ΑΞΙΑΣ|ΑΞΙΑΣ ΤΗΣ ΣΥΜΒΑΣΗΣ|"
-    r"ΠΡΟΥΠΟΛΟΓΙΣ|ΤΜΗΜΑ"
-)
+# A share or a multiple of a value: "200% της εκτιμώμενης αξίας", "το διπλάσιο".
+_SHARE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(?:%|ΤΟΙΣ ΕΚΑΤΟ)")
+_TIMES = re.compile(r"(\d+(?:[.,]\d+)?|ΔΥΟ|ΤΡΕΙΣ|ΤΕΣΣΕΡΙΣ|ΠΕΝΤΕ)\s*(?:\(\d+\)\s*)?ΦΟΡΕΣ")
+_MULTIPLES = {"ΔΙΠΛΑΣΙ": 200, "ΤΡΙΠΛΑΣΙ": 300, "ΤΕΤΡΑΠΛΑΣΙ": 400}
+_TIMES_WORDS = {"ΔΥΟ": 2, "ΤΡΕΙΣ": 3, "ΤΕΣΣΕΡΙΣ": 4, "ΠΕΝΤΕ": 5}
+_EQUAL_TO_VALUE = re.compile(r"\bΙΣΟ[ΣΥ]?\s+(?:Ή\s+\w+\s+)?(?:ΜΕ|ΠΡΟΣ)\s+(?:ΤΗΝ|ΤΟΝ|ΤΟ)\s+"
+                             r"(?:ΕΚΤΙΜΩΜΕΝΗ ΑΞΙΑ|ΠΡΟΥΠΟΛΟΓΙΣΜΟ|ΣΥΝΟΛΙΚΟ ΠΡΟΥΠΟΛΟΓΙΣΜΟ)")
+# What a share is of: the contract value under one of its names.
+_VALUE_WORD = re.compile(r"ΑΞΙΑ|ΠΡΟΥΠΟΛΟΓΙΣ|Π\s*/\s*Υ|ΔΑΠΑΝ|ΤΙΜΗΜΑ|ΣΥΜΒΑΣ|ΕΡΓΟΥ|ΠΡΟΜΗΘΕΙ|ΤΜΗΜΑ|ΟΜΑΔ|"
+                         r"ΠΡΟΣΦΟΡ|ΠΡΟΣΦΕΡ|ΠΡΟΚΗΡΥΣΣ|ΔΙΑΓΩΝΙΣΜ|CONTRACT|VALUE|BUDGET")
+_VAT = r"Φ\.?\s*Π\.?\s*Α\.?|VAT"
+_NET = re.compile(rf"(?:ΧΩΡΙΣ|ΑΝΕΥ|ΕΚΤΟΣ|ΠΡΟ|ΠΛΕΟΝ|ΜΗ ΣΥΜΠΕΡΙΛΑΜΒΑΝΟΜΕΝΟΥ ΤΟΥ|ΜΗ ΣΥΜΠΕΡΙΛΑΜΒΑΝΟΜΕΝΟΥ)\s+(?:ΤΟΥ\s+)?(?:{_VAT})|"
+                  r"EXCL\w*\s+VAT|ΕΚΤΙΜΩΜΕΝΗ\w*\s+ΑΞΙ")
+_GROSS = re.compile(rf"(?<!ΜΗ )(?:ΣΥΜΠΕΡΙΛΑΜΒΑΝΟΜΕΝΟΥ|ΜΕ|ΣΥΝ)\s+(?:ΤΟΥ\s+|ΤΟΝ\s+)?(?:{_VAT})|INCL\w*\s+VAT")
+_VALUE_NAMED = re.compile(r"ΕΚΤΙΜΩΜΕΝΗ\w*\s+ΑΞΙ|ΑΞΙΑΣ ΤΗΣ ΣΥΜΒΑΣΗΣ|ΠΡΟΥΠΟΛΟΓΙΣ|Π\s*/\s*Υ\b")
+# Bases smaller than the whole contract: one lot, the offer, the yearly value.
+_PART = re.compile(r"ΤΜΗΜΑ|\bΟΜΑΔ(?:Α|ΑΣ|ΩΝ|ΕΣ)\b|\bLOT|(?:ΤΗΣ|ΤΟΥ)\s+(?:ΟΙΚΟΝΟΜΙΚΗΣ\s+)?ΠΡΟΣΦΟΡΑΣ|"
+                   r"ΠΡΟΣΦΕΡΘΕΙΣ|ΠΡΟΣΦΕΡΟΜΕΝ\w*\s+(?:ΤΙΜ|ΑΞΙ|ΠΟΣ)|"
+                   r"ΕΤΗΣΙ\w*\s+(?:ΣΥΜΒΑΤΙΚ\w*\s+)?(?:ΠΡΟΥΠΟΛΟΓΙΣ|ΑΞΙΑ|ΤΙΜΗΜΑ|ΔΑΠΑΝ)")
+# Wordings this check cannot work out.
+_UNCLEAR_SHARE = re.compile(r"(?<![\d.,])\d+\s*/\s*\d+(?![\d.,])|\bΗΜΙΣΥ|\bΜΙΣΟ\b|ΠΟΛΛΑΠΛΑΣΙ")
+# A value with options or extensions may be larger than the notice's.
+_OPTIONS = re.compile(r"ΠΡΟΑΙΡΕΣ|ΠΑΡΑΤΑΣ")
 _YEAR = re.compile(r"(?<!\d)(20\d\d)(?!\d)")
 # Turnover asked per year or on average, or as a total of several years.
 _PER_YEAR = re.compile(r"ΕΤΗΣΙ|\bΜΕΣΟ[ΣΥΝ]?\b|\bΜΕΣΟ ΟΡΟ|ΑΝΑ (?:ΕΤΟΣ|ΧΡΗΣΗ)|ΚΑΘΕ (?:ΕΤΟΣ|ΧΡΗΣΗ)|ANNUAL|AVERAGE|PER YEAR")
@@ -129,21 +192,119 @@ def _topic(term: dict[str, Any], text: str) -> str | None:
     return None
 
 
-def _amount(term: dict[str, Any], text: str, context: Context) -> tuple[Decimal | None, str | None]:
-    """The one stated amount, or why there is none to use."""
-    if _RELATIVE.search(text):
-        return None, "Το όριο ορίζεται σε σχέση με την αξία της σύμβασης ή ανά τμήμα· επιβεβαιώστε το."
+def _shares(text: str) -> set[Decimal] | None:
+    """The percentages of a value the term names, or None when one of them
+    is not clearly of the contract value. A VAT rate is not a share."""
+    tied: set[Decimal] = set()
+    loose: set[Decimal] = set()
+    for match in _SHARE.finditer(text):
+        if re.search(rf"(?:{_VAT})\s*\(?\s*$", text[max(0, match.start() - 8):match.start()]):
+            continue
+        value = to_decimal(match.group(1))
+        if value is None or value <= 0:
+            return None
+        # "200% της εκτιμώμενης αξίας": the value is named within a few words,
+        # before anything else ("30% του κύκλου εργασιών από συμβάσεις" is not).
+        following = " ".join(text[match.end():].split()[:5])
+        named = _VALUE_WORD.search(following)
+        (tied if named and "ΚΥΚΛΟ" not in following[:named.start()] else loose).add(value)
+    for match in _TIMES.finditer(text):
+        times = _TIMES_WORDS.get(match.group(1)) or to_decimal(match.group(1))
+        if times:
+            tied.add(Decimal(times) * 100)
+    for word, value in _MULTIPLES.items():
+        if word in text:
+            tied.add(Decimal(value))
+    if loose - tied:
+        return None
+    if not tied and _EQUAL_TO_VALUE.search(text):
+        tied.add(Decimal(100))
+    return tied
+
+
+def _stated(term: dict[str, Any], text: str, context: Context) -> tuple[set[Decimal], set[Decimal]]:
+    """The euro amounts the term states: those printed on the cited page, and
+    those an AI reading gives that the page does not show."""
     amounts = {value for pre, post in _MONEY.findall(text) if (value := to_decimal(pre or post)) is not None}
-    if not amounts:
-        return None, "Ο όρος δεν αναφέρει ποσό σε ευρώ."
-    if len(amounts) > 1:
-        return None, "Ο όρος αναφέρει περισσότερα από ένα ποσά· επιβεβαιώστε ποιο ισχύει."
-    amount = amounts.pop()
-    if term.get("source") == AI_READING:
-        page = (str(term.get("evidence_document_id")), term.get("evidence_page"))
-        if amount not in context.page_numbers.get(page, frozenset()):
+    if term.get("source") != AI_READING:
+        return amounts, set()
+    page = context.page_numbers.get((str(term.get("evidence_document_id")), term.get("evidence_page")), frozenset())
+    return {a for a in amounts if a in page}, {a for a in amounts if a not in page}
+
+
+def _bases(text: str, budget: Budget) -> tuple[list[tuple[Decimal, str]], Decimal, Decimal]:
+    """The contract values a reading could mean, with the highest and the
+    lowest. Without a stated VAT basis, both count."""
+    net_words, gross_words = bool(_NET.search(text)), bool(_GROSS.search(text))
+    net_high = budget.net or budget.gross
+    net_low = budget.net or (budget.gross / STANDARD_VAT_FACTOR if budget.gross else None)
+    gross_high = budget.gross or (budget.net * STANDARD_VAT_FACTOR if budget.net else None)
+    gross_low = budget.gross or budget.net
+    readings = []
+    if net_words or not gross_words:
+        readings += [(net_high, "χωρίς ΦΠΑ"), (net_low, "χωρίς ΦΠΑ")]
+    if gross_words or not net_words:
+        readings += [(gross_high, "με ΦΠΑ"), (gross_low, "με ΦΠΑ")]
+    values = [(value, label) for value, label in readings if value]
+    return values, max(v for v, _ in values), min(v for v, _ in values)
+
+
+def _limit_of(term: dict[str, Any], text: str, context: Context) -> tuple[Limit | None, str | None]:
+    """The amount the term asks for, or why it cannot be worked out."""
+    shares = _shares(text)
+    on_page, off_page = _stated(term, text, context)
+    if shares is None or (not shares and _UNCLEAR_SHARE.search(text)) \
+            or (shares and _OPTIONS.search(text) and not on_page | off_page):
+        return None, "Ο όρος ορίζει το ποσό με τρόπο που δεν υπολογίζεται αυτόματα· επιβεβαιώστε το."
+    part = bool(_PART.search(text))
+    if not shares:
+        if not on_page and not off_page:
+            return None, NO_AMOUNT
+        if len(on_page | off_page) > 1:
+            return None, "Ο όρος αναφέρει περισσότερα από ένα ποσά· επιβεβαιώστε ποιο ισχύει."
+        if off_page:
             return None, "Το ποσό δεν βρέθηκε στη σελίδα της διακήρυξης· επιβεβαιώστε το."
-    return amount, None
+        if part:
+            return None, "Το όριο αφορά ένα τμήμα· αν δώσετε προσφορά για περισσότερα, συνήθως αθροίζεται. Επιβεβαιώστε το."
+        amount = next(iter(on_page))
+        # The value is named without a share: the amount may be the value
+        # itself, so it is not a floor for the lenient reading.
+        return Limit(amount, None if _VALUE_NAMED.search(text) else amount), None
+    budget = context.budget
+    # Without the notice's value a printed figure may be the value itself, not the limit.
+    if budget is None or not (budget.net or budget.gross):
+        return None, "Το όριο ορίζεται ως ποσοστό της αξίας, αλλά δεν βρέθηκε ο προϋπολογισμός· επιβεβαιώστε το."
+    values, top, bottom = _bases(text, budget)
+    top_share = max(shares)
+    high = (top_share * top / 100).quantize(Decimal("0.01"))
+    label = next(lab for v, lab in values if v == top)
+    basis = f"{_percent(top_share)} της αξίας {euros(top)} {label}"
+    stated = on_page | off_page
+    computed = {(share * value / 100).quantize(Decimal("0.01")) for share in shares for value, _ in values}
+    bases = {value for value, _ in values}
+    # A stated amount is a threshold unless it is the contract value quoted.
+    thresholds = {a for a in stated if _near(a, computed) or not _near(a, bases)}
+    if thresholds and max(thresholds) > high:
+        high, basis = max(thresholds), "το ποσό της διακήρυξης"
+    # The lenient reading counts only when the document gives the figure the
+    # notice gives: then the base is the whole contract, as the notice says.
+    page = context.page_numbers.get((str(term.get("evidence_document_id")), term.get("evidence_page")), frozenset())
+    confirmed = all(_near(a, computed) or _near(a, bases) for a in stated) and (
+        any(_near(a, computed) for a in stated) or bool(computed & page))
+    # A term that adds or leaves out options may have another base than the
+    # notice's value, which may include them: never "not met" from it.
+    low = (min(shares) * bottom / 100).quantize(Decimal("0.01")) \
+        if confirmed and not part and not _OPTIONS.search(text) else None
+    return Limit(high, low, basis), None
+
+
+def _near(amount: Decimal, pool: set[Decimal]) -> bool:
+    """Equal up to rounding: a euro, or half a percent."""
+    return any(abs(amount - other) <= max(Decimal(1), amount / 200) for other in pool)
+
+
+def _percent(value: Decimal) -> str:
+    return f"{value.normalize():f}".replace(".", ",") + "%"
 
 
 def euros(value: Decimal | float | int) -> str:
@@ -213,8 +374,8 @@ def _window(text: str, horizon: date) -> list[int]:
 
 
 def _turnover(term: dict[str, Any], text: str, context: Context) -> FactCheck:
-    threshold, why = _amount(term, text, context)
-    if threshold is None:
+    limit, why = _limit_of(term, text, context)
+    if limit is None:
         return FactCheck(OPEN, why or "")
     years = _window(text, context.horizon)
     by_year: dict[int, list[dict[str, Any]]] = {}
@@ -229,10 +390,10 @@ def _turnover(term: dict[str, Any], text: str, context: Context) -> FactCheck:
     # on average, otherwise the total of all the years it could mean.
     per_year = bool(_PER_YEAR.search(text)) and not _TOTAL.search(text)
     lenient = max(amounts, default=Decimal(0)) if per_year else sum(amounts, Decimal(0))
-    if amounts and lenient < threshold and not missing:
+    if amounts and limit.low is not None and lenient < limit.low and not missing:
         figure = f"έως {euros(lenient)} τον χρόνο" if per_year else f"συνολικά {euros(lenient)}"
         return FactCheck(
-            _gap(term), f"Κύκλος εργασιών {span}: {figure}, κάτω από το όριο {euros(threshold)}.",
+            _gap(term), f"Κύκλος εργασιών {span}: {figure}, κάτω από το όριο {limit.text()}.",
             used, "Χρειάζεται ένωση ή στήριξη σε τρίτο με τον κύκλο εργασιών που λείπει.",
         )
     if missing:
@@ -241,13 +402,17 @@ def _turnover(term: dict[str, Any], text: str, context: Context) -> FactCheck:
     if re.search(r"ΕΙΔΙΚ", text):
         return FactCheck(OPEN, f"Ζητείται ειδικός κύκλος εργασιών (στο αντικείμενο)· ο γενικός είναι "
                                f"{euros(min(amounts))}–{euros(max(amounts))}. Επιβεβαιώστε τον ειδικό.")
-    if min(amounts) >= threshold:
+    if min(amounts) >= limit.high:
         return FactCheck(
             MET, f"Κύκλος εργασιών {span}: τουλάχιστον {euros(min(amounts))} κάθε χρόνο, πάνω από το όριο "
-                 f"{euros(threshold)}.", used,
+                 f"{limit.text()}.", used,
         )
-    return FactCheck(OPEN, f"Ο κύκλος εργασιών {span} περνά το όριο {euros(threshold)} μόνο σε κάποια έτη· "
-                           "ελέγξτε αν ο όρος ζητά μέσο όρο και ποια έτη.")
+    if limit.fixed:
+        return FactCheck(OPEN, f"Ο κύκλος εργασιών {span} περνά το όριο {limit.text()} μόνο σε κάποια έτη· "
+                               "ελέγξτε αν ο όρος ζητά μέσο όρο και ποια έτη.")
+    return FactCheck(OPEN, f"Ο κύκλος εργασιών {span} ({euros(min(amounts))}–{euros(max(amounts))}) δεν περνά το "
+                           f"όριο σε κάθε ανάγνωση: {limit.text()}. Επιβεβαιώστε ποια αξία ισχύει "
+                           "(με ή χωρίς ΦΠΑ, ολόκληρη η σύμβαση ή τμήμα).", used)
 
 
 def _standards(text: str) -> dict[str, int | None]:
@@ -305,12 +470,13 @@ _LIMIT_NAMES = {
 def _limit(term: dict[str, Any], text: str, context: Context, category: str) -> FactCheck:
     """A guarantee or insurance: the bank limit or the cover against the stated amount."""
     object_name, subject = _LIMIT_NAMES[category]
-    amount, why = _amount(term, text, context)
-    if amount is None:
+    limit, why = _limit_of(term, text, context)
+    if limit is None:
         return FactCheck(OPEN, why or "")
+    amount = limit.high
     facts = [fact for fact in _facts(context, category) if fact.get("amount_eur") is not None]
     if not facts:
-        return FactCheck(OPEN, f"Καταχωρίστε {object_name} στα στοιχεία της εταιρείας.")
+        return FactCheck(OPEN, f"Ζητούνται {limit.text()}. Καταχωρίστε {object_name} στα στοιχεία της εταιρείας.")
     valid = [fact for fact in facts if fact.get("valid")]
     best = max(valid, key=lambda fact: Decimal(str(fact["amount_eur"])), default=None)
     if best is None:
@@ -319,13 +485,17 @@ def _limit(term: dict[str, Any], text: str, context: Context, category: str) -> 
                          (latest["seq"],), "Ανανεώστε την πριν από την υποβολή και καταχωρίστε τη νέα.")
     have = Decimal(str(best["amount_eur"]))
     if have >= amount:
-        return FactCheck(MET, f"{subject}: {euros(have)}, αρκεί για τα {euros(amount)}.", (best["seq"],))
-    return FactCheck(OPEN, f"{subject}: {euros(have)}, λιγότερα από τα {euros(amount)} που ζητούνται.",
+        return FactCheck(MET, f"{subject}: {euros(have)}, αρκεί για τα {limit.text()}.", (best["seq"],))
+    return FactCheck(OPEN, f"{subject}: {euros(have)}, λιγότερα από τα {limit.text()} που ζητούνται.",
                      (best["seq"],), "Αυξήστε το όριο ή την κάλυψη πριν από την υποβολή.")
 
 
 def check_term(term: dict[str, Any], context: Context) -> FactCheck | None:
     """None: the facts register has nothing to say about this kind of term."""
+    if term.get("kind") in {"EXPERIENCE", "STAFF"}:
+        from .experience import check_experience
+
+        return check_experience(term, context)
     text = _text(term)
     topic = _topic(term, text)
     if topic == "REGISTRATION":

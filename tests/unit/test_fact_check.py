@@ -10,7 +10,7 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
-from services.product.fact_check import Context, check_term, numbers_on_page, to_decimal
+from services.product.fact_check import Budget, Context, check_term, numbers_on_page, to_decimal
 from services.product.qualification import matrix, term_key
 
 DEADLINE = date(2027, 1, 15)  # the last closed year is 2026
@@ -36,8 +36,8 @@ ISO_14001_LAPSING = fact(32, "CERTIFICATE", "ISO 14001:2015", "TÜV", expires="2
 GUARANTEE = fact(40, "GUARANTEE", "Όριο εγγυητικών επιστολών", "Τράπεζα", amount=150_000)
 
 
-def context(*facts, pages=None):
-    return Context(facts=list(facts), horizon=DEADLINE, page_numbers=pages or {})
+def context(*facts, pages=None, budget=None):
+    return Context(facts=list(facts), horizon=DEADLINE, page_numbers=pages or {}, budget=budget)
 
 
 def term(kind, text, *, requirement_type=None, threshold=None, source="AI_READING", page=2, **extra):
@@ -153,6 +153,95 @@ def test_stated_years_set_the_window():
     assert found.status == "MET" and found.facts == (15, 16, 17)
 
 
+# --- thresholds set as a share of the contract value ------------------------------------
+
+# TURNOVER: 450.000–540.000 € a year in 2023–2026.
+NET_200K = Budget(net=Decimal(200_000), gross=Decimal(248_000))
+SHARE_TERM = "Μέσος γενικός ετήσιος κύκλος εργασιών των τριών (3) τελευταίων χρήσεων τουλάχιστον ίσος με το {}."
+
+
+def test_a_share_of_the_estimated_value_is_worked_out_from_the_notice():
+    # "Εκτιμώμενη αξία" is before VAT by law: 200% of 200.000 €.
+    found = check_term(term("TURNOVER", SHARE_TERM.format("200% της εκτιμώμενης αξίας της σύμβασης")),
+                       context(*TURNOVER, budget=NET_200K))
+    assert found.status == "MET" and found.facts == (15, 16, 17, 18)
+    assert "400.000 €" in found.reason and "200% της αξίας 200.000 € χωρίς ΦΠΑ" in found.reason
+    # The same with "το διπλάσιο", and with the value named "προϋπολογισμός χωρίς ΦΠΑ".
+    for wording in ("διπλάσιο της εκτιμώμενης αξίας", "200% του προϋπολογισμού χωρίς ΦΠΑ"):
+        assert check_term(term("TURNOVER", SHARE_TERM.format(wording)), context(*TURNOVER, budget=NET_200K)
+                          ).status == "MET"
+
+
+def test_without_a_vat_basis_the_strictest_reading_is_with_vat():
+    # 200% of 248.000 € = 496.000 € is above the 2023 turnover of 450.000 €.
+    found = check_term(term("TURNOVER", SHARE_TERM.format("200% του προϋπολογισμού")),
+                       context(*TURNOVER, budget=NET_200K))
+    assert found.status == "UNREVIEWED" and "έως 496.000 €" in found.reason
+    # A VAT rate in the term is not a share of the value.
+    rate = check_term(term("TURNOVER", SHARE_TERM.format("100% του π/υ χωρίς ΦΠΑ (ΦΠΑ 24%)")),
+                      context(*TURNOVER, budget=NET_200K))
+    assert rate.status == "MET" and "200.000 €" in rate.reason
+
+
+def test_a_share_is_not_met_only_when_the_document_gives_the_same_figure():
+    big = Budget(net=Decimal(2_000_000), gross=Decimal(2_480_000))
+    text = SHARE_TERM.format("200% της εκτιμώμενης αξίας")
+    # The notice says 2.000.000 €; the base may still be one lot or exclude options.
+    unsure = check_term(term("TURNOVER", text), context(*TURNOVER, budget=big))
+    assert unsure.status == "UNREVIEWED" and "έως 4.000.000 €" in unsure.reason
+    # The page prints 4.000.000 €, which is 200% of the notice's value: the whole contract.
+    sure = check_term(term("TURNOVER", text), context(*TURNOVER, budget=big, pages=on_page("4.000.000,00")))
+    assert sure.status == "MISSING" and "ένωση" in sure.action
+    # The reader's own figure counts the same way.
+    stated = check_term(term("TURNOVER", text, threshold="≥ 4.000.000 €"), context(*TURNOVER, budget=big))
+    assert stated.status == "MISSING"
+    # A figure that is not 200% of the notice's value points at a lot or another base.
+    lot = check_term(term("TURNOVER", text, threshold="≥ 1.500.000 €"), context(*TURNOVER, budget=big))
+    assert lot.status == "UNREVIEWED"
+    # The notice's value may include options the term leaves out (found on a real tender, 30 Dec).
+    options = SHARE_TERM.format("100% της εκτιμώμενης αξίας μη συμπεριλαμβανομένου του ΦΠΑ και του δικαιώματος "
+                                "προαίρεσης")
+    unsure = check_term(term("TURNOVER", options, threshold="≥ 2.000.000 €"),
+                        context(*TURNOVER, budget=big, pages=on_page("2.000.000,00")))
+    assert unsure.status == "UNREVIEWED" and "έως 2.000.000 €" in unsure.reason
+
+
+def test_a_share_of_a_lot_or_of_the_offer_is_met_only_above_the_whole_contract():
+    lot = SHARE_TERM.format("100% του προϋπολογισμού του τμήματος χωρίς ΦΠΑ")
+    assert check_term(term("TURNOVER", lot), context(*TURNOVER, budget=NET_200K)).status == "MET"
+    big = Budget(net=Decimal(2_000_000), gross=None)
+    never = check_term(term("TURNOVER", lot), context(*TURNOVER, budget=big, pages=on_page("2.000.000")))
+    assert never.status == "UNREVIEWED"
+    offer = SHARE_TERM.format("100% της προσφοράς του")
+    assert check_term(term("TURNOVER", offer), context(*TURNOVER, budget=big, pages=on_page("2.000.000"))
+                      ).status == "UNREVIEWED"
+    # The word for bidders is not "the offer".
+    bidders = "Ο προσφέρων πρέπει να έχει " + SHARE_TERM.format("200% της εκτιμώμενης αξίας")
+    assert check_term(term("TURNOVER", bidders), context(*TURNOVER, budget=big, pages=on_page("4.000.000"))
+                      ).status == "MISSING"
+
+
+def test_a_share_that_cannot_be_worked_out_stays_for_the_owner():
+    for wording in ("30% του κύκλου εργασιών από δημόσιες συμβάσεις",
+                    "1/2 του προϋπολογισμού", "100% της εκτιμώμενης αξίας, μαζί με τα δικαιώματα προαίρεσης"):
+        found = check_term(term("TURNOVER", SHARE_TERM.format(wording)), context(*TURNOVER, budget=NET_200K))
+        assert found.status == "UNREVIEWED" and "αυτόματα" in found.reason, wording
+    # Without the notice's value there is nothing to work it out from.
+    none = check_term(term("TURNOVER", SHARE_TERM.format("200% της εκτιμώμενης αξίας")), context(*TURNOVER))
+    assert none.status == "UNREVIEWED" and "προϋπολογισμός" in none.reason
+
+
+def test_a_guarantee_set_as_a_share_is_checked_against_the_bank_limit():
+    text = "Εγγύηση συμμετοχής 2% της εκτιμώμενης αξίας, χωρίς ΦΠΑ."
+    met = check_term(term("GUARANTEE", text), context(GUARANTEE, budget=NET_200K))
+    assert met.status == "MET" and "4.000 €" in met.reason
+    unknown = check_term(term("GUARANTEE", text), context(budget=NET_200K))
+    assert unknown.status == "UNREVIEWED" and "4.000 €" in unknown.reason
+    # "2% plus 1% for every further year" is not a single share.
+    rising = "Εγγύηση καλής λειτουργίας 2% της αξίας της σύμβασης, με προσαύξηση 1% για κάθε επιπλέον έτος."
+    assert "αυτόματα" in check_term(term("GUARANTEE", rising), context(GUARANTEE, budget=NET_200K)).reason
+
+
 # --- certificates -----------------------------------------------------------------
 
 def test_a_valid_certificate_is_met():
@@ -197,9 +286,13 @@ def test_a_guarantee_limit_against_a_stated_amount():
     assert none.status == "UNREVIEWED" and "ασφαλιστική" in none.reason
 
 
-def test_terms_that_need_judgement_are_not_checked():
-    assert check_term(term("EXPERIENCE", "Δύο (2) συναφή έργα την τελευταία τριετία."), context(*TURNOVER)) is None
-    assert check_term(term("STAFF", "Υπεύθυνος έργου με 10 έτη εμπειρίας."), context()) is None
+def test_terms_that_need_judgement_stay_open_until_the_owner_matches_facts():
+    # Without references or staff in the register, the term says what to add.
+    for found in (check_term(term("EXPERIENCE", "Δύο (2) συναφή έργα την τελευταία τριετία."), context(*TURNOVER)),
+                  check_term(term("STAFF", "Υπεύθυνος έργου με 10 έτη εμπειρίας."), context())):
+        assert found.status == "UNREVIEWED" and "Καταχωρίστε έργα και στελέχη" in found.reason
+        assert not found.candidates
+    assert check_term(term("OTHER", "Δείγματα προϊόντων."), context()) is None
 
 
 # --- the matrix ---------------------------------------------------------------------
@@ -216,7 +309,7 @@ def test_the_register_settles_unreviewed_terms_and_a_review_overrides_it():
     assert (registration["status"], registration["proof"], registration["proof_ids"]) == ("MET", 1, [1])
     assert registration["fact_check"]["facts"] == [1]
     assert missing_iso["status"] == "UNREVIEWED" and "22301" in missing_iso["fact_check"]["reason"]
-    assert experience["status"] == "UNREVIEWED" and "fact_check" not in experience
+    assert experience["status"] == "UNREVIEWED" and experience["fact_check"]["status"] == "UNREVIEWED"
     # A status the workspace set by hand is kept.
     assert manual["status"] == "MISSING" and "fact_check" not in manual
 

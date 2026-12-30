@@ -4,7 +4,13 @@ import { FormEvent, useEffect, useRef, useState } from "react";
 import { useCustom } from "@refinedev/core";
 import { Archive, Check, ClipboardList, Loader2, Plus, RefreshCw } from "lucide-react";
 import { Badge, getErrorMessage } from "@/components/procurement-ui";
-import { apiFetch, type CompanyFact, type CompanyFactCategory, type CompanyFactsRegister } from "@/lib/api";
+import {
+  apiFetch,
+  type CompanyFact,
+  type CompanyFactCategory,
+  type CompanyFactsRegister,
+  type FactMatch,
+} from "@/lib/api";
 import { externalHref, formatAmount, formatDate } from "@/lib/format";
 
 const CATEGORY_LABEL: Record<CompanyFactCategory, string> = {
@@ -29,6 +35,12 @@ const SOURCE_LABEL: Record<CompanyFact["source"], string> = {
 };
 // The checks compare these with the tender's threshold.
 const NEEDS_AMOUNT = new Set<CompanyFactCategory>(["TURNOVER", "GUARANTEE", "INSURANCE"]);
+const PLACEHOLDER: Partial<Record<CompanyFactCategory, { title: string; value: string }>> = {
+  CERTIFICATE: { title: "π.χ. ISO 27001:2022", value: "π.χ. φορέας πιστοποίησης, αριθμός, πεδίο" },
+  REFERENCE: { title: "π.χ. ERP για τον Δήμο Χ", value: "π.χ. οικονομική διαχείριση ΟΤΑ, Δήμος Χ" },
+  // A role is enough; the register needs no names.
+  STAFF: { title: "π.χ. Υπεύθυνος έργου Α (χωρίς όνομα)", value: "π.χ. ΠΕ Πληροφορικής, MSc, PMP" },
+};
 
 /** "1.234.567,89", "250.000" or "1234567.89" as a number string the API accepts, or null. */
 export function amount(text: string): string | null {
@@ -68,6 +80,9 @@ function FactLine({ fact }: { fact: CompanyFact }) {
     fact.expires ? `λήγει ${formatDate(fact.expires)}` : null,
     fact.completed_on ? `ολοκληρώθηκε ${formatDate(fact.completed_on)}` : null,
     fact.role ? `ρόλος: ${fact.role}` : null,
+    fact.share_pct == null ? null : `μερίδιο ${fact.share_pct}%`,
+    fact.public_client ? "δημόσιος φορέας" : null,
+    fact.experience_years == null ? null : `${fact.experience_years} έτη εμπειρίας`,
   ].filter(Boolean);
   return (
     <div className="fact-line">
@@ -95,7 +110,7 @@ function ReferenceDetails({ fact, onConfirm, busy }: {
 }) {
   return (
     <details className="fact-extra">
-      <summary>Με ημερομηνία ολοκλήρωσης και ρόλο</summary>
+      <summary>Με ημερομηνία ολοκλήρωσης, ρόλο και μερίδιο</summary>
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -105,6 +120,8 @@ function ReferenceDetails({ fact, onConfirm, busy }: {
             const value = String(form.get(key) ?? "").trim();
             if (value) extra[key] = value;
           }
+          const share = amount(String(form.get("share_pct") ?? ""));
+          if (share) extra.share_pct = share;
           onConfirm(fact.seq, extra);
         }}
       >
@@ -114,7 +131,11 @@ function ReferenceDetails({ fact, onConfirm, busy }: {
         </label>
         <label className="field-control">
           <span>Ρόλος της εταιρείας</span>
-          <input name="role" maxLength={500} placeholder="π.χ. ανάδοχος, μέλος ένωσης" />
+          <input name="role" maxLength={500} defaultValue={fact.role ?? ""} placeholder="π.χ. ανάδοχος, μέλος ένωσης" />
+        </label>
+        <label className="field-control">
+          <span>Μερίδιο σε ένωση (%)</span>
+          <input name="share_pct" inputMode="decimal" placeholder="π.χ. 40" />
         </label>
         <button className="button button-secondary" type="submit" disabled={busy}>
           <Check size={15} aria-hidden="true" /> Επιβεβαίωση
@@ -138,6 +159,11 @@ function AddFact({ onSaved, busy, setBusy }: { onSaved: () => void; busy: boolea
       setError("Δηλώστε το ποσό σε ευρώ, π.χ. 250.000,00.");
       return;
     }
+    const share = amount(text("share_pct"));
+    if (text("share_pct") && share === null) {
+      setError("Δηλώστε το μερίδιο ως αριθμό, π.χ. 40.");
+      return;
+    }
     const body: Record<string, unknown> = {
       category,
       title: text("title"),
@@ -148,6 +174,16 @@ function AddFact({ onSaved, busy, setBusy }: { onSaved: () => void; busy: boolea
       period_year: text("period_year") ? Number(text("period_year")) : null,
       source_url: text("source_url") || null,
     };
+    if (category === "REFERENCE") {
+      body.completed_on = text("completed_on") || null;
+      body.role = text("role") || null;
+      body.share_pct = share;
+      body.public_client = form.get("public_client") === "on";
+    }
+    if (category === "STAFF") {
+      body.role = text("role") || null;
+      body.experience_years = text("experience_years") ? Number(text("experience_years")) : null;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -176,13 +212,53 @@ function AddFact({ onSaved, busy, setBusy }: { onSaved: () => void; busy: boolea
           </select>
         </label>
         <label className="field-control">
-          <span>Τίτλος</span>
-          <input name="title" required maxLength={500} placeholder={category === "CERTIFICATE" ? "π.χ. ISO 27001:2022" : ""} />
+          <span>{category === "STAFF" ? "Θέση στην ομάδα" : category === "REFERENCE" ? "Έργο" : "Τίτλος"}</span>
+          <input name="title" required maxLength={500} placeholder={PLACEHOLDER[category]?.title ?? ""} />
         </label>
         <label className="field-control">
-          <span>Περιγραφή</span>
-          <input name="value" required maxLength={500} placeholder="π.χ. φορέας πιστοποίησης, αριθμός, πεδίο" />
+          <span>{category === "STAFF" ? "Σπουδές και πιστοποιήσεις" : category === "REFERENCE" ? "Αντικείμενο και πελάτης" : "Περιγραφή"}</span>
+          <input
+            name="value"
+            required
+            maxLength={500}
+            placeholder={PLACEHOLDER[category]?.value ?? "π.χ. φορέας πιστοποίησης, αριθμός, πεδίο"}
+          />
         </label>
+        {category === "REFERENCE" && (
+          <>
+            <label className="field-control">
+              <span>Αξία χωρίς ΦΠΑ</span>
+              <input name="amount_eur" inputMode="decimal" placeholder="π.χ. 250.000,00" />
+            </label>
+            <label className="field-control">
+              <span>Ολοκλήρωση (παραλαβή)</span>
+              <input type="date" name="completed_on" max={today()} />
+            </label>
+            <label className="field-control">
+              <span>Ρόλος της εταιρείας</span>
+              <input name="role" maxLength={500} placeholder="π.χ. ανάδοχος, μέλος ένωσης" />
+            </label>
+            <label className="field-control">
+              <span>Μερίδιο σε ένωση (%)</span>
+              <input name="share_pct" inputMode="decimal" placeholder="κενό αν ήταν μόνη της" />
+            </label>
+            <label className="fact-check">
+              <input type="checkbox" name="public_client" /> Πελάτης δημόσιος φορέας
+            </label>
+          </>
+        )}
+        {category === "STAFF" && (
+          <>
+            <label className="field-control">
+              <span>Ειδικότητα</span>
+              <input name="role" maxLength={500} placeholder="π.χ. μηχανικός λογισμικού" />
+            </label>
+            <label className="field-control">
+              <span>Έτη εμπειρίας</span>
+              <input name="experience_years" type="number" min={0} max={70} />
+            </label>
+          </>
+        )}
         {NEEDS_AMOUNT.has(category) && (
           <label className="field-control">
             <span>Ποσό σε ευρώ</span>
@@ -200,7 +276,7 @@ function AddFact({ onSaved, busy, setBusy }: { onSaved: () => void; busy: boolea
           <input name="valid_from" type="date" defaultValue={today()} />
         </label>
         <label className="field-control">
-          <span>Λήγει (αν λήγει)</span>
+          <span>{category === "STAFF" ? "Διαθέσιμος έως (αν το ξέρετε)" : "Λήγει (αν λήγει)"}</span>
           <input name="expires" type="date" />
         </label>
         <label className="field-control">
@@ -213,6 +289,54 @@ function AddFact({ onSaved, busy, setBusy }: { onSaved: () => void; busy: boolea
         {error && <p className="reading-error" role="alert">{error}</p>}
       </form>
     </details>
+  );
+}
+
+function Matches({ facts, busy, onRetire }: {
+  facts: CompanyFact[];
+  busy: boolean;
+  onRetire: (seq: number) => void;
+}) {
+  const matches = useCustom<FactMatch[]>({
+    url: "/v1/company-facts/matches",
+    method: "get",
+    queryOptions: { retry: 0 },
+  });
+  const rows = matches.query.isSuccess ? matches.result.data : [];
+  if (rows.length === 0) return null;
+  const titles = new Map(facts.map((fact) => [fact.seq, fact.title]));
+  return (
+    <section className="fact-group" aria-label="Επιλογές για όρους εμπειρίας και ομάδας έργου">
+      <h3>Τι καλύπτει όρους εμπειρίας και ομάδας έργου</h3>
+      <ul className="fact-category">
+        {rows.map((match) => (
+          <li key={match.seq} className="fact-item is-confirmed">
+            <div className="fact-line">
+              <strong>{match.requirement.length > 160 ? `${match.requirement.slice(0, 159)}…` : match.requirement}</strong>
+              <span>{match.facts.map((seq) => titles.get(seq) ?? `#${seq}`).join(" · ")}</span>
+              <small>
+                {match.kind === "STAFF" ? "Ομάδα έργου" : "Εμπειρία"} · επιλέχθηκε {formatDate(match.confirmed_at)}
+                {match.tender_title ? ` στο «${match.tender_title}»` : ""}· ισχύει και για τον ίδιο όρο σε άλλους
+                διαγωνισμούς
+              </small>
+            </div>
+            <div className="fact-actions">
+              <button
+                className="button button-ghost"
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  onRetire(match.seq);
+                  void matches.query.refetch();
+                }}
+              >
+                <Archive size={15} aria-hidden="true" /> Ανάκληση
+              </button>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -355,6 +479,11 @@ export function CompanyFacts({ afm }: { afm: string }) {
             ))}
           </section>
         )}
+        <Matches
+          facts={data.facts}
+          busy={busy}
+          onRetire={(seq) => void run(() => post(`/matches/${seq}/retire`), rescored)}
+        />
         <div className="fact-tools">
           <button
             className="button button-secondary"
@@ -382,9 +511,10 @@ export function CompanyFacts({ afm }: { afm: string }) {
         <h2 id="company-facts-title">Στοιχεία εταιρείας για τους όρους συμμετοχής</h2>
       </header>
       <p className="reading-footnote">
-        Κύκλος εργασιών, πιστοποιήσεις, εγγραφή στο ΓΕΜΗ, όριο εγγυητικών και ασφάλιση, μία φορά για όλους τους
-        διαγωνισμούς. Μετράνε μόνο όσα επιβεβαιώσετε· με αυτά ελέγχουμε αυτόματα τους όρους κάθε διακήρυξης, όπου η
-        απάντηση είναι σαφής. Ό,τι εξαρτάται από την αξία της σύμβασης ή θέλει κρίση μένει για επιβεβαίωση από εσάς.
+        Κύκλος εργασιών, πιστοποιήσεις, εγγραφή στο ΓΕΜΗ, όριο εγγυητικών, ασφάλιση, έργα και στελέχη, μία φορά για
+        όλους τους διαγωνισμούς. Μετράνε μόνο όσα επιβεβαιώσετε· με αυτά ελέγχουμε αυτόματα τους όρους κάθε
+        διακήρυξης, όπου η απάντηση είναι σαφής. Για τους όρους εμπειρίας και ομάδας έργου επιλέγετε στον διαγωνισμό
+        ποια έργα ή στελέχη τους καλύπτουν· η επιλογή ισχύει και όπου ξαναβρεθεί ο ίδιος όρος.
       </p>
       {body}
       {message && <p className="reading-footnote" role="status">{message}</p>}

@@ -29,6 +29,8 @@ Category = Literal[
 ]
 # The public contracts offered as references, most recent first.
 MAX_CONTRACTS = 100
+# The role of a contract won with other companies.
+JOINT_ROLE = "μέλος ένωσης"
 _STATUS_LABELS = {"ACTIVE": "Ενεργή"}
 
 
@@ -50,6 +52,11 @@ class NewFact(BaseModel):
     available_hours: int | None = Field(default=None, ge=0, le=1000000)
     completed_on: date | None = None
     role: Text | None = None
+    # Staff: years of experience in the role. Reference: the company's share
+    # of a joint contract, and whether the client was a public body.
+    experience_years: int | None = Field(default=None, ge=0, le=70)
+    share_pct: Decimal | None = Field(default=None, gt=0, le=100, max_digits=5, decimal_places=2)
+    public_client: bool | None = None
     source_url: str | None = Field(default=None, max_length=2000)
     note: str | None = Field(default=None, max_length=1000)
 
@@ -70,6 +77,10 @@ class NewFact(BaseModel):
             raise ValueError("Δηλώστε το ποσό σε ευρώ.")
         if self.category == "TURNOVER" and self.period_year is None:
             raise ValueError("Δηλώστε τη χρήση (έτος) του κύκλου εργασιών.")
+        if self.experience_years is not None and self.category != "STAFF":
+            raise ValueError("Τα έτη εμπειρίας αφορούν στελέχη.")
+        if (self.share_pct is not None or self.public_client is not None) and self.category != "REFERENCE":
+            raise ValueError("Το ποσοστό συμμετοχής και ο δημόσιος φορέας αφορούν έργα.")
         return self
 
 
@@ -80,6 +91,8 @@ class Confirmation(BaseModel):
     completed_on: date | None = None
     role: Text | None = None
     expires: date | None = None
+    # A contract the company won with others: its share.
+    share_pct: Decimal | None = Field(default=None, gt=0, le=100, max_digits=5, decimal_places=2)
 
     @model_validator(mode="after")
     def past(self) -> "Confirmation":
@@ -100,7 +113,8 @@ class FactError(Exception):
 # --- reading -----------------------------------------------------------------
 
 _COLUMNS = """seq, category, title, value, amount_eur, period_year, valid_from, expires, available_hours,
-    completed_on, role, status, source, source_ref, source_url, note, created_at, confirmed_at, retired_at"""
+    completed_on, role, experience_years, share_pct, public_client, status, source, source_ref, source_url, note,
+    created_at, confirmed_at, retired_at"""
 
 
 def _row(row: Any, today: date) -> dict[str, Any]:
@@ -174,7 +188,9 @@ _CONTRACTS = sa.text(
     SELECT * FROM (
         SELECT DISTINCT ON (a.process_id) a.process_id, a.act_type, a.submission_date AS signed_on, a.title,
                COALESCE(a.amount_net, a.amount_gross) AS amount, a.amount_net IS NULL AS gross,
-               buyer.canonical_name AS buyer_name
+               buyer.canonical_name AS buyer_name,
+               (SELECT count(DISTINCT other.entity_id) FROM act_parties other WHERE other.act_id = a.id
+                  AND other.party_role IN ('SUPPLIER', 'CONTRACTOR')) AS contractors
         FROM act_parties party
         JOIN procurement_acts a ON a.id = party.act_id
         JOIN procurement_processes process ON process.id = a.process_id
@@ -197,9 +213,9 @@ _CERTIFICATES = sa.text(
 _SUGGEST = sa.text(
     """
     INSERT INTO company_facts (tenant_id, company_afm, category, title, value, amount_eur, period_year,
-        valid_from, expires, status, source, source_ref, source_url)
+        valid_from, expires, role, public_client, status, source, source_ref, source_url)
     VALUES (:tenant, :afm, :category, :title, :value, :amount_eur, :period_year,
-        :valid_from, :expires, 'SUGGESTED', :source, :source_ref, :source_url)
+        :valid_from, :expires, :role, :public_client, 'SUGGESTED', :source, :source_ref, :source_url)
     ON CONFLICT (tenant_id, company_afm, source, source_ref) WHERE source <> 'MANUAL' DO NOTHING
     RETURNING seq
     """
@@ -255,9 +271,13 @@ def contract_fact(row: Any) -> dict[str, Any]:
     parts = [row["buyer_name"] or "άγνωστος φορέας", f"{act} {_day(row['signed_on']):%d/%m/%Y}"]
     if amount is not None:
         parts.append(euros(amount) + (" με ΦΠΑ" if row["gross"] else " χωρίς ΦΠΑ"))
+    joint = (row.get("contractors") or 1) > 1
     return dict(
         category="REFERENCE", title=_clip(row["title"] or "Δημόσια σύμβαση"), value=_clip(" · ".join(parts)),
         amount_eur=amount, period_year=None, valid_from=_day(row["signed_on"]), expires=None,
+        # A contract in ΚΗΜΔΗΣ has a public buyer. Won with others, the
+        # company's share is for the owner to fill in.
+        role=JOINT_ROLE if joint else None, public_client=True,
         source="KHMDHS_CONTRACT", source_ref=f"process:{row['process_id']}", source_url=None,
     )
 
@@ -294,7 +314,8 @@ async def suggest(conn: AsyncConnection, tenant: uuid.UUID, afm: str) -> list[in
     found += [certificate_fact(row) for row in (await conn.execute(_CERTIFICATES, {"tenant": tenant})).mappings()]
     added = []
     for fact in found:
-        seq = (await conn.execute(_SUGGEST, dict(fact, tenant=tenant, afm=afm))).scalar()
+        seq = (await conn.execute(_SUGGEST, dict(dict(role=None, public_client=None), **fact,
+                                                 tenant=tenant, afm=afm))).scalar()
         if seq is not None:
             added.append(seq)
     return added
@@ -307,11 +328,11 @@ async def create(conn: AsyncConnection, tenant: uuid.UUID, afm: str, actor: uuid
     return (await conn.execute(
         sa.text("""
         INSERT INTO company_facts (tenant_id, company_afm, category, title, value, amount_eur, period_year,
-            valid_from, expires, available_hours, completed_on, role, status, source, source_url, note,
-            created_by, confirmed_by, confirmed_at)
+            valid_from, expires, available_hours, completed_on, role, experience_years, share_pct, public_client,
+            status, source, source_url, note, created_by, confirmed_by, confirmed_at)
         VALUES (:tenant, :afm, :category, :title, :value, :amount_eur, :period_year,
-            :valid_from, :expires, :available_hours, :completed_on, :role, 'CONFIRMED', 'MANUAL', :source_url, :note,
-            :actor, :actor, clock_timestamp())
+            :valid_from, :expires, :available_hours, :completed_on, :role, :experience_years, :share_pct,
+            :public_client, 'CONFIRMED', 'MANUAL', :source_url, :note, :actor, :actor, clock_timestamp())
         RETURNING seq
         """),
         dict(fact.model_dump(), tenant=tenant, afm=afm, actor=actor),
@@ -324,6 +345,8 @@ async def confirm(
     fact = await get_fact(conn, tenant, afm, seq)
     if fact["status"] != "SUGGESTED":
         raise FactError(409, "Μόνο μια πρόταση επιβεβαιώνεται.")
+    if extra.share_pct is not None and fact["category"] != "REFERENCE":
+        raise FactError(422, "Το ποσοστό συμμετοχής αφορά έργα.")
     expires = extra.expires or fact["expires"]
     if expires and expires < fact["valid_from"]:
         raise FactError(422, "Η λήξη είναι πριν από την έναρξη ισχύος.")
@@ -331,7 +354,7 @@ async def confirm(
         sa.text("""
         UPDATE company_facts SET status = 'CONFIRMED', confirmed_by = :actor, confirmed_at = clock_timestamp(),
             completed_on = COALESCE(:completed_on, completed_on), role = COALESCE(:role, role),
-            expires = COALESCE(:expires, expires)
+            expires = COALESCE(:expires, expires), share_pct = COALESCE(:share_pct, share_pct)
         WHERE tenant_id = :tenant AND company_afm = :afm AND seq = :seq AND status = 'SUGGESTED'
         """),
         dict(extra.model_dump(), tenant=tenant, afm=afm, actor=actor, seq=seq),

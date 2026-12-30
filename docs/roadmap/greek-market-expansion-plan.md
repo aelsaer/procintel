@@ -210,9 +210,24 @@ small, but everything in Phases 3–4 depends on them.
   decide only when every reading of the term agrees: registration, turnover
   with a stated amount, ISO certificates, guarantee limit and insurance.
   Only turnover can be "not met"; a lapsing certificate or a low bank limit
-  stays open with the action. Not built yet: staff by role, what the
-  company does not undertake, evidence documents, suggestions from uploaded
-  documents.
+  stays open with the action.
+- *Status, 30 Dec 2026 evening: built, not deployed.*
+  - Thresholds set as a share of the contract value ("200% της εκτιμώμενης
+    αξίας", "το διπλάσιο") are worked out from the notice's budget, before and
+    after VAT. "Met" uses the highest reading. "Not met" needs the document to
+    print the same figure the notice gives, because the base may be one lot,
+    the offer or exclude options. On ITML's 46 turnover terms, 36 now get a
+    worked-out limit (offline count, without the page check).
+  - Staff (role, years of experience, studies) and reference projects (value,
+    completion, share in a joint contract, public client) in the register,
+    migration 82. On an experience or staff term the owner picks the facts
+    that cover it, once (`fact_matches`). The same term, and later terms in the
+    same words, are settled by that answer; the count, the period, the amount
+    and the years are checked again each time. A term about "the subject of
+    this contract" is reused only for the same buyer and CPV. Nothing makes
+    these terms "not met".
+  - Not built yet: what the company does not undertake, evidence documents,
+    suggestions from uploaded documents.
 - *Gap.* The reader says turnover, staff and insurance are unknown, so most
   terms come back "confirm". Hermix's qualification uses saved company facts.
 - *Build.*

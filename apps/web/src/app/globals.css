@@ -11366,3 +11366,71 @@ input[type="date"]:focus-within { outline: 2px solid var(--focus-ring); outline-
   .tender-actions > .button { width:100%; }
   .detail-tabs button { min-height:2.75rem; }
 }
+
+/* Experience and staff terms: the owner picks the projects or staff that cover them. */
+.term-match {
+  margin-top: 6px;
+}
+
+.term-match summary {
+  color: var(--blue);
+  font-size: var(--fs-small);
+  cursor: pointer;
+}
+
+.term-match fieldset {
+  display: grid;
+  gap: 4px;
+  margin: 6px 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.term-match legend {
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: var(--fs-small);
+}
+
+.term-match-option {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 4px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.term-match-option:hover {
+  background: var(--surface-muted, #f3f6f9);
+}
+
+.term-match-option span {
+  display: grid;
+  gap: 1px;
+  line-height: 1.35;
+}
+
+.term-match-option small {
+  color: var(--muted);
+}
+
+.term-match-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.term-match-withdraw {
+  justify-self: start;
+  margin-top: 4px;
+  font-size: var(--fs-small);
+}
+
+.fact-check {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-height: 2.55rem;
+}

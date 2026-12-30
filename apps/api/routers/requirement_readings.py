@@ -41,6 +41,14 @@ class TermCheck(BaseModel):
     facts: list[int] = []
     # The model thought the company meets it; a person has not confirmed it.
     suggested: str | None = None
+    # Experience and staff terms: the term's key for confirming which facts
+    # cover it, the facts likely to (those of the closest earlier answer
+    # preselected), and the answer that settled it.
+    term: str | None = None
+    kind: str | None = None
+    candidates: list[int] = []
+    preselected: list[int] = []
+    match: int | None = None
 
 
 _STATUSES = {"MET", "MISSING", "PARTIAL", "NOT_APPLICABLE", "UNREVIEWED"}
@@ -129,6 +137,11 @@ def term_checks(result: dict[str, Any], terms: list[dict[str, Any]]) -> list[Ter
             action=None if by == "REVIEW" else found.get("action"),
             facts=list(term.get("proof_ids") or found.get("facts") or []),
             suggested=term.get("suggested"),
+            term=term.get("term"),
+            kind=term.get("kind"),
+            candidates=list(found.get("candidates") or []),
+            preselected=list(found.get("preselected") or []),
+            match=None if by == "REVIEW" else found.get("match"),
         ))
     return checks
 

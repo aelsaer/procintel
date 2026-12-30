@@ -3,11 +3,18 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useCustom } from "@refinedev/core";
-import { AlertTriangle, FileSearch, Loader2, RefreshCw } from "lucide-react";
+import { AlertTriangle, Check, FileSearch, Loader2, RefreshCw, Undo2 } from "lucide-react";
 import { viewHref } from "@/components/app-sidebar";
 import { Badge, getErrorMessage } from "@/components/procurement-ui";
-import { apiFetch, type ReadingRequirement, type RequirementReading, type TermCheck } from "@/lib/api";
-import { formatDate } from "@/lib/format";
+import {
+  apiFetch,
+  type CompanyFact,
+  type CompanyFactsRegister,
+  type ReadingRequirement,
+  type RequirementReading,
+  type TermCheck,
+} from "@/lib/api";
+import { formatAmount, formatDate } from "@/lib/format";
 
 const KIND_LABEL: Record<ReadingRequirement["kind"], string> = {
   REGISTRATION: "Εγγραφή σε μητρώο",
@@ -100,7 +107,137 @@ function CheckReason({ check }: { check: TermCheck }) {
   );
 }
 
-function Term({ item }: { item: ReadingRequirement }) {
+// Experience and staff terms are covered by projects and staff the owner picks once.
+const MATCHED_KINDS = new Set(["EXPERIENCE", "STAFF"]);
+const MATCH_CATEGORIES = new Set(["REFERENCE", "STAFF"]);
+
+type Matching = {
+  processId: string;
+  facts: CompanyFact[] | null;
+  onChanged: () => void;
+};
+
+function postJson<T>(path: string, body?: unknown): Promise<T> {
+  return apiFetch<T>(path, {
+    method: "POST",
+    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
+
+function factDetail(fact: CompanyFact): string {
+  if (fact.category === "STAFF") {
+    return fact.experience_years == null ? "χωρίς έτη εμπειρίας" : `${fact.experience_years} έτη εμπειρίας`;
+  }
+  const parts = [
+    fact.completed_on ? `ολοκληρώθηκε ${formatDate(fact.completed_on)}` : "χωρίς ημερομηνία ολοκλήρωσης",
+    fact.amount_eur == null ? null : formatAmount(Number(fact.amount_eur)),
+    fact.share_pct == null ? null : `μερίδιο ${fact.share_pct}%`,
+  ];
+  return parts.filter(Boolean).join(" · ");
+}
+
+/** Pick the projects or staff that cover the term. The answer counts for every tender with the same term. */
+function MatchPicker({ check, matching }: { check: TermCheck; matching: Matching }) {
+  const [picked, setPicked] = useState<Set<number>>(() => new Set(check.preselected ?? []));
+  const [all, setAll] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const pool = (matching.facts ?? []).filter((fact) => fact.status === "CONFIRMED" && MATCH_CATEGORIES.has(fact.category));
+  if (!check.term || pool.length === 0) return null;
+  const likely = (check.candidates ?? [])
+    .map((seq) => pool.find((fact) => fact.seq === seq))
+    .filter((fact): fact is CompanyFact => Boolean(fact));
+  const shown = all || likely.length === 0 ? pool : likely;
+
+  function toggle(seq: number) {
+    setPicked((current) => {
+      const next = new Set(current);
+      if (next.has(seq)) next.delete(seq);
+      else next.add(seq);
+      return next;
+    });
+  }
+
+  async function confirm() {
+    setBusy(true);
+    setError(null);
+    try {
+      await postJson("/v1/company-facts/matches", {
+        process_id: matching.processId,
+        term: check.term,
+        facts: [...picked],
+      });
+      matching.onChanged();
+    } catch (failure) {
+      setError(getErrorMessage(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <details className="term-match" open={picked.size > 0}>
+      <summary>Επιλέξτε {check.kind === "STAFF" ? "τα στελέχη" : "τα έργα"} που τον καλύπτουν</summary>
+      <fieldset>
+        <legend>Από τα επιβεβαιωμένα στοιχεία της εταιρείας</legend>
+        {shown.map((fact) => (
+          <label key={fact.seq} className="term-match-option">
+            <input type="checkbox" checked={picked.has(fact.seq)} onChange={() => toggle(fact.seq)} />
+            <span>
+              <strong>{fact.title}</strong>
+              <small>{factDetail(fact)}</small>
+            </span>
+          </label>
+        ))}
+      </fieldset>
+      <div className="term-match-actions">
+        {!all && likely.length > 0 && likely.length < pool.length && (
+          <button className="button button-ghost" type="button" onClick={() => setAll(true)}>
+            Όλα τα έργα και στελέχη ({pool.length})
+          </button>
+        )}
+        <button
+          className="button button-secondary"
+          type="button"
+          disabled={busy || picked.size === 0}
+          onClick={() => void confirm()}
+        >
+          {busy ? <Loader2 className="spin" size={15} aria-hidden="true" /> : <Check size={15} aria-hidden="true" />}{" "}
+          Τα επιλεγμένα καλύπτουν τον όρο
+        </button>
+      </div>
+      {error && <p className="reading-error" role="alert">{error}</p>}
+    </details>
+  );
+}
+
+function Withdraw({ match, matching }: { match: number; matching: Matching }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function withdraw() {
+    setBusy(true);
+    setError(null);
+    try {
+      await postJson(`/v1/company-facts/matches/${match}/retire`);
+      matching.onChanged();
+    } catch (failure) {
+      setError(getErrorMessage(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      <button className="button button-ghost term-match-withdraw" type="button" disabled={busy} onClick={() => void withdraw()}>
+        <Undo2 size={14} aria-hidden="true" /> Ανάκληση της επιλογής
+      </button>
+      {error && <p className="reading-error" role="alert">{error}</p>}
+    </>
+  );
+}
+
+function Term({ item, matching }: { item: ReadingRequirement; matching: Matching }) {
   const status = shown(item);
   const where = [item.document_title ? `«${item.document_title}»` : null, item.page_number ? `σελ. ${item.page_number}` : null]
     .filter(Boolean)
@@ -119,6 +256,14 @@ function Term({ item }: { item: ReadingRequirement }) {
         </strong>
       )}
       {item.check && <CheckReason check={item.check} />}
+      {item.check && MATCHED_KINDS.has(item.kind) && item.check.status === "UNREVIEWED" && (
+        <MatchPicker
+          key={`${item.check.term}-${(item.check.preselected ?? []).join(",")}`}
+          check={item.check}
+          matching={matching}
+        />
+      )}
+      {item.check?.match != null && item.check.by === "FACTS" && <Withdraw match={item.check.match} matching={matching} />}
       {!settled && <small className="reading-reason">{item.company_reason}</small>}
       <details className="reading-source">
         <summary>
@@ -135,7 +280,7 @@ function Term({ item }: { item: ReadingRequirement }) {
   );
 }
 
-function ReadTerms({ reading }: { reading: RequirementReading }) {
+function ReadTerms({ reading, matching }: { reading: RequirementReading; matching: Matching }) {
   const groups = KIND_ORDER.map((kind) => [kind, reading.requirements.filter((item) => item.kind === kind)] as const)
     .filter(([, items]) => items.length > 0);
   const toConfirm = reading.requirements.filter(isOpen).length;
@@ -153,7 +298,7 @@ function ReadTerms({ reading }: { reading: RequirementReading }) {
         <section key={kind} className="reading-group" aria-label={KIND_LABEL[kind]}>
           <h3>{KIND_LABEL[kind]}</h3>
           <ul>
-            {items.map((item, index) => <Term key={`${kind}-${index}`} item={item} />)}
+            {items.map((item, index) => <Term key={`${kind}-${index}`} item={item} matching={matching} />)}
           </ul>
         </section>
       ))}
@@ -183,6 +328,21 @@ export function RequirementReadingSection({ processId, onRead }: { processId: st
   const data = reading.query.isSuccess ? reading.result.data : undefined;
   const status = data?.status ?? null;
   const refetch = reading.query.refetch;
+  // The register labels the projects and staff an experience or staff term can be matched to.
+  const needsFacts = Boolean(data?.requirements?.some((item) => MATCHED_KINDS.has(item.kind) && item.check));
+  const register = useCustom<CompanyFactsRegister>({
+    url: "/v1/company-facts",
+    method: "get",
+    queryOptions: { retry: 0, enabled: needsFacts },
+  });
+  const matching: Matching = {
+    processId,
+    facts: register.query.isSuccess ? register.result.data.facts : null,
+    onChanged: () => {
+      void refetch();
+      onRead?.();
+    },
+  };
 
   async function ask() {
     setAsking(true);
@@ -241,7 +401,7 @@ export function RequirementReadingSection({ processId, onRead }: { processId: st
       </p>
     );
   } else if (data.status === "READ") {
-    body = <ReadTerms reading={data} />;
+    body = <ReadTerms reading={data} matching={matching} />;
   } else if (data.status === "NO_DOCUMENTS") {
     body = (
       <div className="reading-wait">

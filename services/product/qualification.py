@@ -11,7 +11,9 @@ import sqlalchemy as sa
 from pydantic import Field, model_validator
 
 from .bid_journal import Entry, Text, Money
-from .fact_check import AI_READING, Context, check_term, numbers_on_page
+from decimal import Decimal
+
+from .fact_check import AI_READING, Budget, Context, check_term, numbers_on_page
 from .proof import proof_ids, proof_problem
 from .notices import notice_order, eligible_act_sql
 
@@ -132,7 +134,7 @@ def matrix(terms, reviews, capabilities, context: Context | None = None):
                 item["mandatory"] = False
         elif context is not None and item["status"] == "UNREVIEWED":
             # Nobody has reviewed it: the confirmed company facts may settle it.
-            found = check_term(term, context)
+            found = check_term(item, context)
             if found is not None:
                 item["fact_check"] = found.as_dict()
                 if found.decided:
@@ -203,7 +205,7 @@ async def evidence(conn, key, until=None):
             sa.text("""
         SELECT DISTINCT ON (category, lower(title), period_year)
             seq, category, title, value, amount_eur, period_year, valid_from, expires, available_hours,
-            completed_on, role, source, source_ref, source_url
+            completed_on, role, experience_years, share_pct, public_client, source, source_ref, source_url
         FROM company_facts WHERE tenant_id=:tenant AND company_afm=:afm AND status='CONFIRMED'
         ORDER BY category, lower(title), period_year, seq DESC
     """),
@@ -223,6 +225,9 @@ async def evidence(conn, key, until=None):
             available_hours=f["available_hours"],
             completed_on=_iso(f["completed_on"]),
             role=f["role"],
+            experience_years=f["experience_years"],
+            share_pct=None if f["share_pct"] is None else str(f["share_pct"]),
+            public_client=f["public_client"],
             partner_id=None,
             # Where it is written: two facts from one source are one proof.
             source=f["source_url"] or f["source_ref"] or f"Στοιχεία εταιρείας #{f['seq']}",
@@ -237,7 +242,7 @@ async def evidence(conn, key, until=None):
 
 
 # Only amounts are checked against the page; the other checks read the term alone.
-_AMOUNT_KINDS = {"TURNOVER", "GUARANTEE", "INSURANCE", None}
+_AMOUNT_KINDS = {"TURNOVER", "GUARANTEE", "INSURANCE", "EXPERIENCE", None}
 
 
 async def page_numbers(conn, terms):
@@ -263,6 +268,45 @@ async def page_numbers(conn, terms):
         dict(documents=list(documents), pages=list(pages)),
     )
     return {(r.document_id, r.page_number): numbers_on_page(r.text) for r in rows}
+
+
+_BUDGET = f"""
+    SELECT NULLIF(a.amount_net, 0) AS net, NULLIF(a.amount_gross, 0) AS gross
+    FROM procurement_acts a WHERE a.process_id=:process AND a.act_type IN ('NOTICE','TED_NOTICE')
+      AND {eligible_act_sql("a")} ORDER BY {notice_order("a")} LIMIT 1
+"""
+
+
+async def budget(conn, key):
+    """The tender's value as its notice gives it, for shares of the value."""
+    row = (await conn.execute(sa.text(_BUDGET), key)).mappings().first()
+    if not row or not (row["net"] or row["gross"]):
+        return None
+    return Budget(
+        net=None if row["net"] is None else Decimal(str(row["net"])),
+        gross=None if row["gross"] is None else Decimal(str(row["gross"])),
+    )
+
+
+async def scope(conn, process):
+    """The tender's buyer and CPV: a term about "the subject of this contract"
+    means the same only for the same buyer and CPV."""
+    row = (await conn.execute(sa.text(
+        "SELECT primary_cpv_code, buyer_entity_id FROM procurement_processes WHERE id=:process"
+    ), dict(process=process))).mappings().first()
+    cpv = (row["primary_cpv_code"] or "").split("-")[0].strip() if row else ""
+    buyer = row["buyer_entity_id"] if row else None
+    if not cpv or not buyer:
+        return (f"@PROCESS:{process}",)
+    return (f"@CPV:{cpv}", f"@BUYER:{buyer}")
+
+
+async def confirmed_matches(conn, key):
+    rows = await conn.execute(sa.text("""
+        SELECT seq, kind, subject, facts, term_key, process_id, confirmed_at FROM fact_matches
+        WHERE tenant_id=:tenant AND company_afm=:afm AND status='CONFIRMED' ORDER BY seq
+    """), key)
+    return [dict(r, subject=list(r["subject"]), facts=list(r["facts"])) for r in rows.mappings()]
 
 
 async def qualify(conn, terms, tenant, process, lot):
@@ -298,5 +342,8 @@ async def qualify(conn, terms, tenant, process, lot):
         facts=[f for f in library if f.get("register")],
         horizon=until,
         page_numbers=await page_numbers(conn, terms),
+        budget=await budget(conn, key),
+        matches=await confirmed_matches(conn, key),
+        scope=await scope(conn, process),
     )
     return matrix(terms, reviews, library, context)

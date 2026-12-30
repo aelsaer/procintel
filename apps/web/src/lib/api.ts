@@ -288,6 +288,14 @@ export interface TermCheck {
   facts: number[];
   /** What the model thought, before anyone confirmed it. */
   suggested: string | null;
+  /** The term's key, to confirm which facts cover an experience or staff term. */
+  term?: string | null;
+  kind?: string | null;
+  /** Facts likely to cover it; those of the closest earlier answer preselected. */
+  candidates?: number[];
+  preselected?: number[];
+  /** The owner's answer that settled it. */
+  match?: number | null;
 }
 
 export type CompanyFactCategory =
@@ -307,6 +315,11 @@ export interface CompanyFact {
   available_hours: number | null;
   completed_on: string | null;
   role: string | null;
+  /** Staff: years of experience. */
+  experience_years?: number | null;
+  /** Reference: the company's share of a joint contract, and a public client. */
+  share_pct?: string | number | null;
+  public_client?: boolean | null;
   status: "SUGGESTED" | "CONFIRMED" | "RETIRED";
   source: "MANUAL" | "GEMI_REGISTRY" | "GEMI_FINANCIALS" | "KHMDHS_CONTRACT" | "CERTIFICATE_LIBRARY";
   source_ref: string | null;
@@ -316,6 +329,17 @@ export interface CompanyFact {
   confirmed_at: string | null;
   retired_at: string | null;
   in_force: boolean;
+}
+
+/** GET /v1/company-facts/matches — which facts the owner confirmed cover an experience or staff term. */
+export interface FactMatch {
+  seq: number;
+  kind: "EXPERIENCE" | "STAFF";
+  requirement: string;
+  facts: number[];
+  process_id: string;
+  tender_title: string | null;
+  confirmed_at: string;
 }
 
 /** GET /v1/company-facts — what the company has, for the checks of every tender. */

@@ -129,6 +129,7 @@ async def workspace(monkeypatch):
         async with engine.begin() as conn:
             for statement in (
                 "DELETE FROM audit_log WHERE tenant_id IN (:tenant, :other)",
+                "DELETE FROM fact_matches WHERE tenant_id IN (:tenant, :other)",
                 "DELETE FROM company_facts WHERE tenant_id IN (:tenant, :other)",
                 "DELETE FROM tender_verdicts WHERE tenant_id IN (:tenant, :other)",
                 "DELETE FROM opportunity_score_jobs WHERE tenant_id IN (:tenant, :other)",
@@ -183,7 +184,9 @@ async def test_public_records_suggest_and_confirmed_facts_settle_the_read_terms(
     assert {kind: check["status"] for kind, check in checks.items()} == dict.fromkeys(checks, "UNREVIEWED")
     assert "ΓΕΜΗ" in checks["REGISTRATION"]["reason"] and checks["REGISTRATION"]["suggested"] == "MET"
     assert "Λείπει ο κύκλος εργασιών" in checks["TURNOVER"]["reason"]
-    assert checks["EXPERIENCE"]["reason"] is None
+    assert "Καταχωρίστε έργα και στελέχη" in checks["EXPERIENCE"]["reason"]
+    # A share of the value is worked out from the notice: 2% of 100.000 €.
+    assert "2.000 €" in checks["GUARANTEE"]["reason"]
 
     empty = (await api.get("/v1/company-facts")).json()
     assert (empty["suggested"], empty["confirmed"], empty["facts"]) == (0, 0, [])
@@ -350,5 +353,181 @@ async def test_only_confirmed_facts_invalidate_verdicts_and_content_never_change
                 "UPDATE company_facts SET status = 'RETIRED', retired_at = clock_timestamp() "
                 "WHERE status = 'SUGGESTED'"))
             assert retired.rowcount == 1
+    finally:
+        await restricted.dispose()
+
+
+# --- experience and staff terms --------------------------------------------------------
+
+ERP_TERM = "Ένα (1) έργο ERP για ΟΤΑ την τελευταία τριετία, αξίας τουλάχιστον {} €."
+
+
+async def _tender(engine, ids, name, requirement, amount):
+    """Another tender of the same buyer, read, with one experience term."""
+    keys = {part: uuid.uuid4() for part in ("process", "notice", "document")}
+    ids.setdefault("extra", []).append(keys)
+    page = f"Τεχνική ικανότητα: {requirement}"
+    reading = {"requirements": [_item("EXPERIENCE", "TECHNICAL", requirement, requirement,
+                                      threshold=f"≥ {amount} €", document=keys["document"])]}
+    params = dict(keys, tenant=ids["tenant"], buyer=ids["buyer"], source=ids["source"], name=name,
+                  token=ids["tenant"].hex[:10] + name, page=page, reading=json.dumps(reading, ensure_ascii=False),
+                  now=datetime.now(timezone.utc), deadline=datetime.now(timezone.utc) + timedelta(days=30))
+    async with engine.begin() as conn:
+        for statement in (
+            "INSERT INTO procurement_processes (id, public_id, title, buyer_entity_id) "
+            "VALUES (:process, :token, 'ERP ' || :name, :buyer)",
+            "INSERT INTO procurement_acts (id, process_id, act_type, title, submission_date, publication_date, "
+            "source_record_id, submission_deadline, amount_net) VALUES (:notice, :process, 'NOTICE', 'ERP ' || :name, "
+            "CAST(:now AS date), CAST(:now AS date), :source, :deadline, 300000)",
+            "INSERT INTO documents (id, act_id, source_record_id, document_type, object_uri, sha256, "
+            "text_extraction_status, title) VALUES (:document, :notice, :source, 'KHMDHS_NOTICE_PDF', "
+            "'test://' || :token, md5(:token) || md5('d' || :token), 'TEXT_LAYER', 'Διακήρυξη')",
+            "INSERT INTO document_pages (document_id, page_number, text, extraction_method) "
+            "VALUES (:document, 2, :page, 'TEXT_LAYER')",
+            "INSERT INTO tender_requirement_readings (tenant_id, process_id, status, finished_at, pages_total, "
+            "pages_read, model, result) VALUES (:tenant, :process, 'READ', :now, 2, 2, 'test-model', "
+            "CAST(:reading AS jsonb))",
+        ):
+            await conn.execute(sa.text(statement), params)
+    return keys["process"]
+
+
+async def _drop_tenders(engine, ids):
+    async with engine.begin() as conn:
+        for keys in ids.get("extra", []):
+            for statement in (
+                "DELETE FROM fact_matches WHERE process_id = :process",
+                "DELETE FROM tender_verdicts WHERE process_id = :process",
+                "DELETE FROM tender_requirement_readings WHERE process_id = :process",
+                "DELETE FROM document_pages WHERE document_id = :document",
+                "DELETE FROM documents WHERE id = :document",
+                "DELETE FROM procurement_acts WHERE id = :notice",
+                "DELETE FROM process_members WHERE process_id = :process",
+                "DELETE FROM procurement_processes WHERE id = :process",
+            ):
+                await conn.execute(sa.text(statement), keys)
+
+
+async def _check(api, process, kind="EXPERIENCE"):
+    reading = await api.get(f"/v1/requirement-readings/{process}")
+    assert reading.status_code == 200, reading.text
+    return next(item["check"] for item in reading.json()["requirements"] if item["kind"] == kind)
+
+
+async def test_experience_terms_are_matched_once_and_reused_with_the_figures_checked_again(workspace):
+    api, engine, ids, rescored = workspace
+    done = (datetime.now(timezone.utc) - timedelta(days=100)).date().isoformat()
+    project = (await api.post("/v1/company-facts", json=dict(
+        category="REFERENCE", title="ERP για τον Δήμο Α", value="Οικονομική διαχείριση ΟΤΑ", amount_eur="150000",
+        valid_from="2024-01-01", completed_on=done, role="ανάδοχος", public_client=True))).json()["seq"]
+    turnover = (await api.post("/v1/company-facts", json=dict(
+        category="TURNOVER", title="Κύκλος εργασιών 2020", value="Ισολογισμός", amount_eur="250000",
+        period_year=2020, valid_from="2020-12-31"))).json()["seq"]
+    # Years of experience belong to staff, a share to projects.
+    assert (await api.post("/v1/company-facts", json=dict(
+        category="REFERENCE", title="x", value="x", valid_from="2024-01-01", experience_years=5))).status_code == 422
+    try:
+        first = await _tender(engine, ids, "Α", ERP_TERM.format("100.000"), "100.000")
+        second = await _tender(engine, ids, "Β", ERP_TERM.format("120.000"), "120.000")
+        third = await _tender(engine, ids, "Γ", ERP_TERM.format("200.000"), "200.000")
+
+        # Before an answer: open, with the project to pick.
+        check = await _check(api, first)
+        assert check["status"] == "UNREVIEWED" and check["candidates"] == [project] and check["term"]
+        assert "ισχύει και σε άλλους διαγωνισμούς" in check["reason"]
+
+        # The answer is checked against the tender and the register.
+        registration = next(t for t in (await _checks(api, ids)).values() if t and t.get("kind") == "REGISTRATION")
+        for body, status in (
+            (dict(process_id=str(first), term="nope", facts=[project]), 404),
+            (dict(process_id=str(ids["tender"]), term=registration["term"], facts=[project]), 422),
+            (dict(process_id=str(first), term=check["term"], facts=[turnover]), 422),
+            (dict(process_id=str(first), term=check["term"], facts=[project, 999999999]), 422),
+        ):
+            refused = await api.post("/v1/company-facts/matches", json=body)
+            assert refused.status_code == status, (body, refused.text)
+
+        await _stale_verdict(engine, dict(ids, tender=second))
+        before = len(rescored)
+        answered = await api.post("/v1/company-facts/matches",
+                                  json=dict(process_id=str(first), term=check["term"], facts=[project]))
+        assert answered.status_code == 201, answered.text
+        match = answered.json()["seq"]
+        assert len(rescored) == before + 1 and await _verdicts(engine, ids) == 0
+
+        # The same term, and a later term in the same words with an amount the project passes.
+        settled = await _check(api, first)
+        assert (settled["status"], settled["by"], settled["facts"], settled["match"]) == ("MET", "FACTS", [project],
+                                                                                          match)
+        reused = await _check(api, second)
+        assert (reused["status"], reused["match"]) == ("MET", match) and "Ίδιος όρος" in reused["reason"]
+        # 200.000 € is more than the project's 150.000 €: open, with the project preselected.
+        higher = await _check(api, third)
+        assert higher["status"] == "UNREVIEWED" and "200.000 €" in higher["reason"]
+        assert higher["preselected"] == [project]
+
+        listed = (await api.get("/v1/company-facts/matches")).json()
+        assert [(row["seq"], row["kind"], row["facts"]) for row in listed] == [(match, "EXPERIENCE", [project])]
+        assert listed[0]["tender_title"] == "ERP Α" and "ERP" in listed[0]["requirement"]
+
+        # Withdrawn: every tender is open again.
+        assert (await api.post(f"/v1/company-facts/matches/{match}/retire")).status_code == 200
+        assert (await api.post(f"/v1/company-facts/matches/{match}/retire")).status_code == 404
+        assert (await _check(api, first))["status"] == (await _check(api, second))["status"] == "UNREVIEWED"
+        assert (await api.get("/v1/company-facts/matches")).json() == []
+        async with engine.connect() as conn:
+            audited = dict((await conn.execute(sa.text(
+                "SELECT action, count(*) FROM audit_log WHERE tenant_id = :tenant AND object_type = 'fact_match' "
+                "GROUP BY action"), ids)).all())
+        assert audited == {"fact_match.confirmed": 1, "fact_match.retired": 1}
+
+        # Withdrawing the project leaves a confirmed answer on it open, with why.
+        again = await api.post("/v1/company-facts/matches",
+                               json=dict(process_id=str(first), term=check["term"], facts=[project]))
+        assert again.status_code == 201
+        assert (await api.post(f"/v1/company-facts/{project}/retire")).status_code == 200
+        lapsed = await _check(api, first)
+        assert lapsed["status"] == "UNREVIEWED" and f"#{project}" in lapsed["reason"]
+    finally:
+        await _drop_tenders(engine, ids)
+
+
+async def test_matches_are_kept_per_workspace_and_never_rewritten(workspace):
+    _, engine, ids, _ = workspace
+    await _stale_verdict(engine, ids)
+    insert = sa.text("""
+        INSERT INTO fact_matches (tenant_id, company_afm, kind, subject, requirement, process_id, term_key, facts,
+            confirmed_by)
+        VALUES (:tenant, (SELECT company_afm FROM business_profiles WHERE tenant_id = :tenant), 'EXPERIENCE',
+            ARRAY['ERP'], 'Ένα έργο ERP', :tender, 'k1', ARRAY[1]::bigint[], :user)
+    """)
+    async with engine.begin() as conn:
+        await conn.execute(insert, ids)
+    # An answer counts in every tender of the workspace.
+    assert await _verdicts(engine, ids) == 0
+
+    app_url = os.environ.get("PROCINTEL_APP_DATABASE_URL")
+    if not app_url:
+        pytest.skip("No app role URL")
+    restricted = create_async_engine(app_url.replace("postgresql://", "postgresql+asyncpg://", 1))
+
+    async def as_app(workspace_id, statement, params=None):
+        async with restricted.begin() as conn:
+            await conn.execute(sa.text("SELECT set_config('app.tenant_id', :id, true)"), {"id": str(workspace_id)})
+            return await conn.execute(sa.text(statement), params or {})
+
+    try:
+        assert (await as_app(ids["tenant"], "SELECT count(*) FROM fact_matches")).scalar_one() == 1
+        assert (await as_app(ids["other"], "SELECT count(*) FROM fact_matches")).scalar_one() == 0
+        for statement in ("UPDATE fact_matches SET facts = ARRAY[2]::bigint[]", "UPDATE fact_matches SET subject = "
+                          "ARRAY['X']", "DELETE FROM fact_matches", "TRUNCATE fact_matches"):
+            with pytest.raises(sa.exc.DBAPIError):
+                await as_app(ids["tenant"], statement)
+        retired = await as_app(ids["tenant"], "UPDATE fact_matches SET status = 'RETIRED', retired_by = :user, "
+                                              "retired_at = clock_timestamp()", {"user": ids["user"]})
+        assert retired.rowcount == 1
+        # The register's new columns: a share may be filled in when confirming, years of experience not changed.
+        with pytest.raises(sa.exc.DBAPIError):
+            await as_app(ids["tenant"], "UPDATE company_facts SET experience_years = 1")
     finally:
         await restricted.dispose()

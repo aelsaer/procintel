@@ -1,4 +1,5 @@
-"""The company facts register: list, suggest from public records, add, confirm, retire."""
+"""The company facts register: list, suggest from public records, add, confirm,
+retire; and the owner's matches of experience and staff terms to its facts."""
 
 from __future__ import annotations
 
@@ -18,6 +19,8 @@ from packages.domain.tables import audit_log, opportunity_score_jobs
 from services.analytics.scoring_worker import process_scoring_job_by_tenant
 from services.product import company_facts as register
 from services.product.company_facts import Confirmation, FactError, NewFact
+from services.product import fact_matches
+from services.product.fact_matches import NewMatch
 
 from ..auth import get_current_user, require_role
 from ..db import get_tenant_scoped_conn
@@ -41,6 +44,9 @@ class Fact(BaseModel):
     available_hours: int | None = None
     completed_on: date | None = None
     role: str | None = None
+    experience_years: int | None = None
+    share_pct: Decimal | None = None
+    public_client: bool | None = None
     status: str
     source: str
     source_ref: str | None = None
@@ -70,6 +76,16 @@ class Suggested(BaseModel):
     seqs: list[int]
 
 
+class Match(BaseModel):
+    seq: int
+    kind: str
+    requirement: str
+    facts: list[int]
+    process_id: uuid.UUID
+    tender_title: str | None = None
+    confirmed_at: datetime
+
+
 class Batch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     seqs: list[int] = Field(min_length=1, max_length=200)
@@ -83,10 +99,11 @@ async def _scope(conn: AsyncConnection, user: AuthenticatedUser) -> tuple[uuid.U
     return tenant, afm
 
 
-async def _audit(conn: AsyncConnection, tenant: uuid.UUID, actor: uuid.UUID, action: str, details: dict[str, Any]) -> None:
+async def _audit(conn: AsyncConnection, tenant: uuid.UUID, actor: uuid.UUID, action: str, details: dict[str, Any],
+                 object_type: str = "company_fact") -> None:
     await conn.execute(audit_log.insert().values(
         id=uuid.uuid4(), tenant_id=tenant, actor_user_id=actor, action=action,
-        object_type="company_fact", object_id=None, details=jsonable_encoder(details),
+        object_type=object_type, object_id=None, details=jsonable_encoder(details),
     ))
 
 
@@ -197,4 +214,43 @@ async def retire(seq: int, conn: Connection, user: Writer, background_tasks: Bac
     await conn.commit()
     if fact["status"] == "CONFIRMED":
         background_tasks.add_task(process_scoring_job_by_tenant, tenant)
+    return Changed(seq=seq, status="RETIRED")
+
+
+@router.get("/matches", response_model=list[Match])
+async def list_matches(conn: Connection, user: Reader) -> list[Match]:
+    """The owner's answers in force: which facts cover which experience and staff terms."""
+    tenant, afm = await _scope(conn, user)
+    return [Match(**row) for row in await fact_matches.list_matches(conn, tenant, afm)]
+
+
+@router.post("/matches", status_code=201, response_model=Changed)
+async def confirm_match(new: NewMatch, conn: Connection, user: Writer, background_tasks: BackgroundTasks) -> Changed:
+    """These facts cover this term. The answer counts in every tender with the same term."""
+    tenant, afm = await _scope(conn, user)
+    actor = await ensure_workspace_user(conn, user)
+    try:
+        match = await fact_matches.confirm_match(conn, tenant, afm, actor, new)
+    except FactError as exc:
+        raise HTTPException(exc.status, exc.message) from exc
+    await _audit(conn, tenant, actor, "fact_match.confirmed",
+                 dict(match, process_id=str(new.process_id), term=new.term), object_type="fact_match")
+    await _rescore(conn, tenant)
+    await conn.commit()
+    background_tasks.add_task(process_scoring_job_by_tenant, tenant)
+    return Changed(seq=match["seq"], status="CONFIRMED")
+
+
+@router.post("/matches/{seq}/retire", response_model=Changed)
+async def retire_match(seq: int, conn: Connection, user: Writer, background_tasks: BackgroundTasks) -> Changed:
+    tenant, afm = await _scope(conn, user)
+    actor = await ensure_workspace_user(conn, user)
+    try:
+        match = await fact_matches.retire_match(conn, tenant, afm, actor, seq)
+    except FactError as exc:
+        raise HTTPException(exc.status, exc.message) from exc
+    await _audit(conn, tenant, actor, "fact_match.retired", match, object_type="fact_match")
+    await _rescore(conn, tenant)
+    await conn.commit()
+    background_tasks.add_task(process_scoring_job_by_tenant, tenant)
     return Changed(seq=seq, status="RETIRED")
