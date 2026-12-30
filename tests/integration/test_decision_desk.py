@@ -439,6 +439,71 @@ async def test_journal_isolation_and_cache_eviction(desk):
         await restricted.dispose()
 
 
+async def test_journal_entries_are_never_changed_or_deleted(desk):
+    client, url, engine, tenant, process = desk
+    response = await client.post(
+        url,
+        json=dict(
+            kind="CAPABILITY",
+            category="CERTIFICATE",
+            title="ISO",
+            value="9001",
+            source="certificate",
+            valid_from="2022-01-01",
+        ),
+    )
+    assert response.status_code == 201, response.text
+    if not os.getenv("PROCINTEL_APP_DATABASE_URL"):
+        pytest.skip("No app role URL")
+    restricted = create_async_engine(
+        os.environ["PROCINTEL_APP_DATABASE_URL"].replace(
+            "postgresql://", "postgresql+asyncpg://", 1
+        )
+    )
+    scope = sa.text("SELECT set_config('app.tenant_id',:id,true)")
+    try:
+        # A correction is a new entry: the app can still add one.
+        async with restricted.begin() as conn:
+            await conn.execute(scope, dict(id=str(tenant)))
+            actor = (
+                await conn.execute(
+                    sa.text("SELECT actor_id FROM bid_journal WHERE process_id=:p"),
+                    dict(p=process),
+                )
+            ).scalar_one()
+            await conn.execute(
+                sa.text("""INSERT INTO bid_journal(tenant_id,company_afm,process_id,lot,actor_id,kind,payload)
+                VALUES (:t,'123456789',:p,'ALL',:a,'EVENT',CAST('{}' AS jsonb))"""),
+                dict(t=tenant, p=process, a=actor),
+            )
+        for statement in (
+            "UPDATE bid_journal SET payload = CAST('{}' AS jsonb)",
+            "UPDATE bid_journal SET kind = 'EVENT'",
+            "DELETE FROM bid_journal",
+            "TRUNCATE bid_journal",
+        ):
+            with pytest.raises(sa.exc.DBAPIError):
+                async with restricted.begin() as conn:
+                    await conn.execute(scope, dict(id=str(tenant)))
+                    await conn.execute(sa.text(statement))
+        # Removing the workspace still removes its entries.
+        async with restricted.begin() as conn:
+            await conn.execute(scope, dict(id=str(tenant)))
+            await conn.execute(
+                sa.text("DELETE FROM bid_workspaces WHERE tenant_id=:t AND process_id=:p"),
+                dict(t=tenant, p=process),
+            )
+    finally:
+        await restricted.dispose()
+    async with engine.connect() as conn:
+        assert (
+            await conn.execute(
+                sa.text("SELECT count(*) FROM bid_journal WHERE process_id=:p"),
+                dict(p=process),
+            )
+        ).scalar_one() == 0
+
+
 async def test_frozen_abstention_import_and_correction(desk):
     client, url, *_ = desk
     result = await client.post(
