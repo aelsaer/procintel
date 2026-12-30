@@ -329,41 +329,73 @@ FROM value_uplift vu
 LEFT JOIN amendment_counts ac ON ac.contract_act_id = vu.contract_act_id;
 
 -- ---------------------------------------------------------------------------
--- cycle_time_metrics: §27.9. Only computed over act_links with confidence >=
--- 0.95 (the auto-link threshold, §8.3) so weak/fuzzy links don't pollute
--- timing statistics.
+-- cycle_time_metrics: §27.9. One row per purchase (process) that has a
+-- current request: the days between the first date of each stage, following
+-- request -ANNOUNCES-> notice <-AWARDS- award -EXECUTES-> contract <-PAYS-
+-- payment. Only act_links with confidence >= 0.95 (the auto-link threshold,
+-- §8.3) count, so weak/fuzzy links don't pollute timing statistics.
+--
+-- Each stage is reduced to its distinct acts and then to its first date.
+-- Joining the stages row by row multiplied requests x notices x awards x
+-- contracts x payments: 1.44M rows for 548k purchases on 30 Dec 2026, one
+-- framework alone 95,853, which weighted the averages by that product and
+-- needed a 907 MB shared-memory segment the nightly refresh could not get.
 -- ---------------------------------------------------------------------------
 CREATE MATERIALIZED VIEW cycle_time_metrics AS
+WITH request AS (
+    SELECT act.id, act.process_id,
+           COALESCE(act.submission_date, act.publication_date, act.decision_date, act.start_date) AS on_date
+    FROM procurement_acts act
+    WHERE act.act_type = 'REQUEST'
+      AND act.is_current = TRUE
+      AND act.process_id IS NOT NULL
+      AND procintel_act_is_analytics_eligible(act.id)
+),
+notice AS (
+    SELECT DISTINCT request.process_id, act.id,
+           COALESCE(act.publication_date, act.submission_date, act.decision_date, act.start_date) AS on_date
+    FROM request
+    JOIN act_links link ON link.from_act_id = request.id AND link.link_type = 'ANNOUNCES' AND link.confidence >= 0.95
+    JOIN procurement_acts act ON act.id = link.to_act_id AND procintel_act_is_analytics_eligible(act.id)
+),
+award AS (
+    SELECT DISTINCT notice.process_id, act.id,
+           COALESCE(act.decision_date, act.publication_date, act.submission_date, act.start_date) AS on_date
+    FROM notice
+    JOIN act_links link ON link.to_act_id = notice.id AND link.link_type = 'AWARDS' AND link.confidence >= 0.95
+    JOIN procurement_acts act ON act.id = link.from_act_id AND procintel_act_is_analytics_eligible(act.id)
+),
+contract AS (
+    SELECT DISTINCT award.process_id, act.id,
+           COALESCE(act.decision_date, act.publication_date, act.submission_date, act.start_date) AS on_date
+    FROM award
+    JOIN act_links link ON link.from_act_id = award.id AND link.link_type = 'EXECUTES' AND link.confidence >= 0.95
+    JOIN procurement_acts act ON act.id = link.to_act_id AND procintel_act_is_analytics_eligible(act.id)
+),
+first_payment AS (
+    SELECT contract.process_id,
+           MIN(COALESCE(act.decision_date, act.publication_date, act.submission_date, act.start_date)) AS on_date
+    FROM contract
+    JOIN act_links link ON link.to_act_id = contract.id AND link.link_type = 'PAYS' AND link.confidence >= 0.95
+    JOIN procurement_acts act ON act.id = link.from_act_id AND procintel_act_is_analytics_eligible(act.id)
+    GROUP BY contract.process_id
+),
+first_request AS (SELECT process_id, MIN(on_date) AS on_date FROM request GROUP BY process_id),
+first_notice AS (SELECT process_id, MIN(on_date) AS on_date FROM notice GROUP BY process_id),
+first_award AS (SELECT process_id, MIN(on_date) AS on_date FROM award GROUP BY process_id),
+first_contract AS (SELECT process_id, MIN(on_date) AS on_date FROM contract GROUP BY process_id)
 SELECT
-    request.process_id,
-    (COALESCE(notice.publication_date, notice.submission_date, notice.decision_date, notice.start_date)
-        - COALESCE(request.submission_date, request.publication_date, request.decision_date, request.start_date)) AS request_to_notice_days,
-    (COALESCE(award.decision_date, award.publication_date, award.submission_date, award.start_date)
-        - COALESCE(notice.publication_date, notice.submission_date, notice.decision_date, notice.start_date)) AS notice_to_award_days,
-    (COALESCE(contract.decision_date, contract.publication_date, contract.submission_date, contract.start_date)
-        - COALESCE(award.decision_date, award.publication_date, award.submission_date, award.start_date)) AS award_to_contract_days,
-    (COALESCE(first_payment.decision_date, first_payment.publication_date, first_payment.submission_date, first_payment.start_date)
-        - COALESCE(contract.decision_date, contract.publication_date, contract.submission_date, contract.start_date)) AS contract_to_first_payment_days
-FROM procurement_acts request
-LEFT JOIN act_links l1 ON l1.from_act_id = request.id AND l1.link_type = 'ANNOUNCES' AND l1.confidence >= 0.95
-LEFT JOIN procurement_acts notice
-    ON notice.id = l1.to_act_id
-   AND procintel_act_is_analytics_eligible(notice.id)
-LEFT JOIN act_links l2 ON l2.to_act_id = notice.id AND l2.link_type = 'AWARDS' AND l2.confidence >= 0.95
-LEFT JOIN procurement_acts award
-    ON award.id = l2.from_act_id
-   AND procintel_act_is_analytics_eligible(award.id)
-LEFT JOIN act_links l3 ON l3.from_act_id = award.id AND l3.link_type = 'EXECUTES' AND l3.confidence >= 0.95
-LEFT JOIN procurement_acts contract
-    ON contract.id = l3.to_act_id
-   AND procintel_act_is_analytics_eligible(contract.id)
-LEFT JOIN act_links l4 ON l4.to_act_id = contract.id AND l4.link_type = 'PAYS' AND l4.confidence >= 0.95
-LEFT JOIN procurement_acts first_payment
-    ON first_payment.id = l4.from_act_id
-   AND procintel_act_is_analytics_eligible(first_payment.id)
-WHERE request.act_type = 'REQUEST'
-  AND request.is_current = TRUE
-  AND procintel_act_is_analytics_eligible(request.id);
+    first_request.process_id,
+    first_notice.on_date - first_request.on_date AS request_to_notice_days,
+    first_award.on_date - first_notice.on_date AS notice_to_award_days,
+    first_contract.on_date - first_award.on_date AS award_to_contract_days,
+    first_payment.on_date - first_contract.on_date AS contract_to_first_payment_days
+FROM first_request
+LEFT JOIN first_notice ON first_notice.process_id = first_request.process_id
+LEFT JOIN first_award ON first_award.process_id = first_request.process_id
+LEFT JOIN first_contract ON first_contract.process_id = first_request.process_id
+LEFT JOIN first_payment ON first_payment.process_id = first_request.process_id;
+CREATE UNIQUE INDEX ux_cycle_time_metrics_process ON cycle_time_metrics (process_id);
 
 -- ---------------------------------------------------------------------------
 -- payment_execution: §27.10. Coverage badge distinguishes payment order vs
