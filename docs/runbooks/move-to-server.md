@@ -165,8 +165,36 @@ the scheduler in the middle of a cycle.
 
 1. Watch the first nightly cycle on the server through the new JSON logs
    (`docker logs procintel-scheduler`, see [logging-and-alerts.md](logging-and-alerts.md)).
-2. Set up a nightly backup on the server: a user crontab running `pg_dump` into
-   `~/procintel-backups`, keeping 7 days. No admin rights are needed.
+2. **Nightly backup (set up 30 Dec 2026).** The scripts are in
+   [infra/server](../../infra/server); the installed copies are in
+   `~/procintel-ops/` on the server, run from the `andreas` crontab:
+   - `backup.sh` at 00:30 Athens (22:30 UTC): roles, the live database and
+     Keycloak's database into `~/procintel-backups/<UTC time>/`, with a
+     checksum file. It checks that each dump lists the key tables, keeps the
+     newest 7 and writes `LAST_OK` or `LAST_FAILED`. The first one took 29
+     minutes and is 9.5 GB.
+   - `restore_check.sh` on the 2nd of each month at 22:00 Athens: restores the
+     latest backup into a scratch database, `procintel_restore_check`, compares
+     row counts with the live database, writes `RESTORE_OK` or
+     `RESTORE_FAILED`, and drops the scratch database.
+
+   Check with `tail ~/procintel-backups/backup.log ~/procintel-backups/restore_check.log`.
+   The copies are on the server's own disk: they cover mistakes and a damaged
+   database, not losing the server. A copy off the server needs a target that
+   the owner or the admin chooses. Document files and raw source files are not
+   in the database and not in this backup.
+
+   To restore after a mistake (owner approval needed; stop the app services
+   first): `createdb` a new database, `pg_restore -j 4` the `procintel.dump`
+   into it, check it, then point `DATABASE_URL` at it, as the move did.
+
+   The first restore check (30 Dec) restored every table, but `pg_restore`
+   reported 12 errors: it could not refresh 11 summary views (the marts, such
+   as `market_value_metrics` and `cycle_time_metrics`). It refreshes them
+   with an empty `search_path`, and the data-quality function they call names
+   `procurement_acts` without a schema. After a real restore, refresh the
+   marts once before opening the app (the nightly update also does it). The
+   lasting fix is a `SET search_path` on that function, in a migration.
 3. Keep the PC's copy **stopped, not deleted**, for 7 days as a fallback.
 4. After those 7 days, and only with the owner's approval:
    - remove the 13 drain containers and the old volumes on the PC;
