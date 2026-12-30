@@ -1,6 +1,12 @@
 # Expansion plan: what to take from Hermix, Greek market first
 
-Written 25 December 2026. Status: proposal. Nothing in it is built yet.
+Written 25 December 2026. Updated 30 December 2026 with:
+- a check of the Greek competitors' public pages;
+- a second review the owner shared (ChatGPT Pro, 30 Dec);
+- what was built on 28 Dec;
+- the move to the ITML server.
+
+Status: proposal. Items already built are marked as such.
 
 ## Why this plan
 
@@ -30,6 +36,36 @@ of two things:
 - is needed before ProcIntel can be sold in Greece.
 
 Matching Hermix feature for feature is not a reason.
+
+### Greek competitors (public pages checked 30 December 2026)
+
+The 25 Dec comparison missed these. What follows is only what their own pages
+say. Their figures are self-reported, and no paid account was tested.
+
+| Product | Sources it names | What it does | Advice | Price (excl. VAT) |
+|---|---|---|---|---|
+| **GOVADI** (govadi.gr) | ΚΗΜΔΗΣ (notices, requests, awards, contracts, payments); ΕΣΗΔΗΣ preliminary consultations; Διαύγεια; TED | CPV matching; AI fit report that reads the tender documents, scanned PDFs included; buyer and competitor profiles; 24-month market trends; digests; AI onboarding that proposes CPVs; MCP connector (Enterprise) | **BID / NO-BID / CONDITIONAL with a 0–100 score**, from the documents, the company profile, its track record, distance and competition. "Always advisory." No accuracy figures | Free (2 CPVs, 2 reports a month); €300 or €900 a year per company; Enterprise on request |
+| **TenderPro** (tenderpro.gr, by Data Master) | ΚΗΜΔΗΣ only | Daily sync; one row per tender; requests listed before the notice and **linked to it when it is published**; direct-award list; competitor awards; active buyers; assignments, notes, CSV | None | €40 a month or €360 a year; 14-day trial |
+| **Diavgis** (diavgis.gr) | Διαύγεια, ΚΗΜΔΗΣ, TED (3.09M acts) | Search, closing-soon list, top buyers by spend, entity pages; **API and MCP server** (listed in the Claude connectors directory); sample checklist of supporting documents, with gov.gr links | None | Free key; paid tiers not shown |
+| **TenderSense** (tendersense.gr) | Not checked: the site refused the connection on 30 Dec (TLS error) | According to the review, bid management, dependent tasks, approvals and contract management | — | — |
+
+**What this changes:**
+- **An AI bid/no-bid answer is not unique in Greece.** GOVADI sells one from €300 a year.
+- **Requests linked to later notices are not unique either.** TenderPro sells that for €360 a year.
+- **Raw Greek data is free.** Diavgis offers it, with an AI connector.
+
+ProcIntel's remaining differences:
+- **Measured accuracy, published** on `/help#figures`. None of the three publishes any accuracy figure.
+- **The buyer's payment record**, and the warnings for the current supplier and for repeat purchases.
+- **The cost of a bid against what a win leaves**, per tender.
+- **Readings with a page and a quote checked in code.**
+- **The per-lot decision desk and the bid journal.**
+- What Phases 1–2 add: company evidence, lot combinations, amendment impact, compliance checks and ΕΕΕΣ.
+
+The price gap is large. ProcIntel's €99 or €349 a month is €1,188 or €4,188 a year, against GOVADI's €300 or €900 a year (4.4).
+
+The review also names GovDash, Loopio and AutogenAI (international). Their
+ideas are used below where they fit. Their pages were not checked.
 
 ## Rules for every item
 
@@ -88,14 +124,24 @@ So that no one rebuilds it:
 | API | REST with API keys and read/write scopes | `apps/api/auth.py` |
 | Alerts | immediate, daily, weekly; e-mail, in-app, webhooks; HubSpot and Salesforce | `services/alerts`, `apps/api/routers/crm.py` |
 | Selling | plans (Starter €99, Professional €349 a month, Enterprise on request), 14-day trial, Stripe checkout, onboarding suggestions | `apps/api/routers/commercial.py`, `onboarding.py` |
+| Readiness in the verdict (28 Dec) | Go only after the mandatory terms are confirmed and the deadline, profile and gaps are checked; Check the invitation for direct awards; Watch for requests not yet announced | `services/product/verdict.py` |
+| Decision desk per lot (28 Dec) | capabilities with dated evidence, published weights, price scenarios, competitor notes, preflight checks, DOCX/JSON review package | `apps/api/routers/decisions.py`, `docs/architecture/decision-desk.md` |
+| Bid journal and own odds (28 Dec) | bids and outcomes; a personal forecast only after 60 resolved processes | `services/analytics/win_forecast.py` |
+| Bid economics | cost of an offer, what a win leaves, Skip when a win would have to come more often than 1 in N | `services/product/bid_cost.py`, `docs/architecture/verdict.md` |
+| Direct awards and repeats | requests for funds that will become direct awards; the current-supplier warning | `services/analytics/direct_award.py`, `repeat_purchase.py` |
+| A running copy (30 Dec) | the ITML server, reached only through Teleport | `docs/runbooks/move-to-server.md` |
 
 What we do not have:
 
 - the tender's annexes, the buyer's ΕΕΕΣ file and the clarifications. These
-  are on ΕΣΗΔΗΣ. ΚΗΜΔΗΣ gives us one PDF per act, and we have 58,898 such
+  are on ΕΣΗΔΗΣ. ΚΗΜΔΗΣ gives us one PDF per act, and we have 70,392 such
   files;
+- documents that buyers publish on their own websites. Municipalities often
+  post the notice, templates and clarifications there too;
 - a public page for anyone without a login;
-- a hosted deployment.
+- public access: the server copy is reachable only through Teleport;
+- e-mail from the server: no SMTP server is set, so no alert or digest leaves
+  it.
 
 ## Phase 0 — Make it dependable (before anything is sold)
 
@@ -125,9 +171,33 @@ small, but everything in Phases 3–4 depends on them.
   first.
 
 **0.3 A hosted copy (owner decision, then M)**
-- An EU-hosted deployment with TLS, a domain, nightly backups and a
-  restore test.
-- Phase 3.1 step 2 (the remote MCP server) and all of Phase 4 need it.
+- *Partly done.* Since 30 Dec ProcIntel runs on the ITML server, reached only
+  through a Teleport tunnel (`docs/runbooks/move-to-server.md`).
+- *Still needed.* Public access with TLS and a domain. That is an owner
+  decision. Phase 3.1 step 2 (the remote MCP server) and all of Phase 4 need
+  it.
+
+**0.4 One code version everywhere (S)**
+- *Problem.* On 30 Dec the PC's containers ran three versions:
+  - the nightly collector, which stores the verdicts, ran 20 Dec code;
+  - the worker ran 21 Dec code;
+  - the API, which serves the tender pages, ran newer code.
+
+  So the tender list and the tender page used different odds.
+- *Build.*
+  - One deploy command builds every image from one commit and recreates
+    every service.
+  - `/health` shows the commit. An operator alert fires when two services
+    disagree.
+- *Tests.* A contract test that `/health` carries the commit, and a unit test
+  of the mismatch check.
+
+**0.5 Alerts that reach people, and backups (S, needs the owner's SMTP choice)**
+- *Mail.* Set the SMTP server, then send one test alert and one digest. Until
+  then nothing leaves the server.
+- *Backups.* A nightly database dump and document sync to a second disk or
+  site, kept 14 days, with a monthly restore test into a scratch database.
+- *Done when* a restore test passes, and an alert e-mail arrives at the owner.
 
 ## Phase 1 — Better answers to "Can I bid?" and "Can I win?"
 
@@ -144,10 +214,24 @@ small, but everything in Phases 3–4 depends on them.
     - reference projects (client, public or private, value, dates, CPV).
       Public contracts from ΚΗΜΔΗΣ are prefilled; private ones are typed in.
     - what the company does not undertake.
-  - Table `tenant_company_facts` with a kind, year, value, source and an
-    optional evidence document. Row-level security as on every tenant table.
-  - The reader receives these facts. A term then becomes met or not met,
-    with the fact that decided it shown next to the quote.
+    - certificates (ISO and others) with their number and expiry date;
+      manufacturer authorisations; acceptance certificates for reference
+      projects.
+  - Table `tenant_company_facts` with a kind, year, value, source, an
+    optional evidence document and an expiry date. Row-level security as on
+    every tenant table.
+  - Suggested facts (from ΓΕΜΗ, ΚΗΜΔΗΣ or an uploaded document) stay
+    "suggested" until a person confirms them. Only confirmed facts decide a
+    term.
+  - The reader receives these facts. A term then becomes met, not met or
+    "action required" (for example, a guarantee above the bank limit).
+    Next to each result it shows:
+    - the tender's page and quote;
+    - the company fact and its evidence document;
+    - the action to take.
+  - A term is never marked met without a confirmed fact behind it.
+  - A certificate that expires before the submission deadline counts as not
+    met, with a warning.
 - *Tests.* With facts present, a turnover term above the stated turnover
   comes back not met, one below comes back met, and a missing fact stays
   "confirm". A second workspace never sees the first one's facts.
@@ -201,6 +285,121 @@ small, but everything in Phases 3–4 depends on them.
 - *Tests.* A fixture amendment that moves the deadline produces one alert
   with both dates. A second, identical run produces none.
 
+**1.5 Which combination of lots can we bid for? (M, needs 1.1)**
+- *Gap.* Many multi-lot tenders set thresholds against the lots a company
+  chooses. An example is the Municipality of Patras Microsoft 365 tender (Oct
+  2026): average turnover of at least twice the net value of the selected
+  lots, and a guarantee per lot. Each lot can pass on its own while the pair
+  fails. Today the reader stores a threshold as text and the decision desk
+  takes one threshold per lot. Nothing adds the lots up.
+- *Build.*
+  - The reader also returns how each financial term relates to the lots: a
+    fixed amount, a multiple of the selected lots' value, or a share of it.
+    It also returns whether a combined guarantee is allowed.
+  - The decision desk lists every lot combination the company qualifies for,
+    using the confirmed facts from 1.1: turnover, guarantee capacity and
+    staff hours. For each failing combination it says why.
+  - Shown on the tender page as "Μπορείτε να διεκδικήσετε: Τμήμα Α ή Τμήμα Β,
+    όχι και τα δύο".
+- *Tests.*
+  - Fixture: lots A €30,000 and B €10,000, turnover rule 2 × the selected
+    lots, a 2% guarantee each, a company with €70,000 turnover and €700
+    guarantee capacity. A passes, B passes, A+B fails on both turnover and
+    guarantee.
+  - A fixed-amount rule ignores the selection.
+  - A tender with one lot gives one row.
+- *Done when* the relation is read correctly in at least 9 of 10 real
+  multi-lot tenders, checked by hand against the documents.
+
+**1.6 Invitation status where the owner sees it (S)**
+- *Gap.* On 30 Dec, 158 of ITML's 300 verdicts were "Check the invitation".
+  Their reasons were `LIKELY_DIRECT_AWARD` (131), `CURRENT_SUPPLIER` (20)
+  and `VERIFY_INVITATION` (7).
+- *Exists.* The decision desk already records an access review, stored in
+  the bid journal and used by the verdict:
+  - for an invitation, a framework or a joint bid;
+  - as confirmed, refused or unknown (`AccessReview` in
+    `services/product/notices.py`).
+
+  Confirmed lets the verdict go on. Refused gives Skip (`NOT_INVITED`).
+  However, it can only be reached inside a bid workspace.
+- *Build.*
+  - The same control on the tender page and as a quick action in the tender
+    list: invited / not invited / unknown.
+  - A filter for it in the list.
+- *Tests.*
+  - The list control writes the same journal entry as the desk.
+  - Each state gives the expected verdict, and a change invalidates the
+    stored verdict.
+  - A second workspace does not see the first one's status.
+
+**1.7 Four assessments on the tender page, and an override for "closed" (S)**
+- *Why.* The review points out that newcomer odds are a rate for newcomers as
+  a group, not the company's own chance. The code already treats them that
+  way (`services/analytics/odds.py`), and own odds wait for 60 outcomes. The
+  page should say so plainly.
+- *Build.*
+  - Above the seven answers, four lines, each with its own status:
+    - **Eligibility:** may we take part, and do we qualify (1.1, 1.5)?
+    - **Competitiveness:** how often newcomers win here, and who holds the
+      buyer?
+    - **Profitability:** what a win leaves against the cost of the bid?
+    - **Readiness:** can we prepare a compliant offer in time?
+  - The odds sentence says "εταιρείες νέες για τον φορέα, όλες μαζί".
+  - The `CLOSED_TO_NEWCOMERS` Skip stays, because it is measured. In the
+    check on 2,000 past tenders in `docs/architecture/verdict.md`, newcomers
+    won 4.2% of the 934 marked Skip, and 2.5% of the direct awards. It becomes
+    "Skip, unless you have a clear edge" with an override. The override needs
+    a reason and is written to the bid journal, so its outcome counts towards
+    the company's own odds.
+- *Tests.* An override changes the list's verdict and is recorded with its
+  reason. Without an override the verdict is unchanged.
+
+**1.8 Direct-award opportunities for sales (M)**
+- *Why.* About 84% of Greek awards are direct (`docs/architecture/verdict.md`). They
+  never appear as open tenders, and a sales team can act on them earlier than
+  a tender desk.
+- *Build.* A page that ranks public bodies for the company's CPVs by:
+  - how often they buy this work by direct award, and the amounts;
+  - how often they used a supplier new to them (measured as in
+    `direct_award.py`);
+  - requests for funds approved recently;
+  - the current supplier, legal entities only;
+  - whether the next one is likely to stay with the current supplier (the
+    existing repeat rules).
+- Wording stays a plain business list: no claims about relationships, and
+  no buyer staff names.
+- *Tests.* The ranking follows the measured figures on a fixture. Sole
+  traders are not named. Another workspace's interest is never shown.
+
+**1.9 Amendment impact (M now; L once the documents come)**
+- *Gap.* The review found real cases:
+  - a pricing template naming the wrong municipality;
+  - a clarification correcting 700 Gbps to 700 Mbps;
+  - a registry deadline of midnight against a signed extension at 10:00.
+
+  A deadline alert (1.4) does not say what else changed.
+- *Build, step 1 (documents we have).*
+  - When a tracked tender gets a new act with a document, the reader reads it
+    again.
+  - ProcIntel compares the requirements, guarantees, deadline and lots with
+    the earlier reading.
+  - A change report: what changed, the old and new quotes with pages, and
+    what it affects. Affected items are reopened:
+    - checklist rows, approvals and answers;
+    - the verdict;
+    - the lot combinations (1.5).
+  - A deadline that differs between the registry and a signed document is
+    flagged, and both values are shown.
+- *Build, step 2.* The same for clarifications and annexes once 5.2 brings
+  them in (ΕΣΗΔΗΣ or the buyer's website).
+- *Tests.*
+  - A fixture amendment that raises the turnover threshold reopens the
+    eligibility result, quoting both pages.
+  - An unchanged re-read reports nothing.
+- *Done when* no critical change is missed in a test set of 20 amended
+  tenders, compared by hand.
+
 ## Phase 2 — Preparing the bid (Hermix Studio, the Greek way)
 
 **2.1 Requirements matrix and submission checklist (M)**
@@ -210,9 +409,14 @@ small, but everything in Phases 3–4 depends on them.
 - The AI also lists the documents the notice asks for, each with its page:
   ΕΕΕΣ, participation guarantee, technical offer, financial offer,
   certificates, and so on. These become a checklist in the bid workspace.
+- Each row is traced from the requirement to its evidence (1.1), to the
+  answer in the draft, to the file submitted.
+- An approval on a row reopens when its requirement changes (1.9). Tasks that
+  depend on it move with a changed deadline.
 - Export the matrix and the checklist to Excel and Word.
 - *Tests.* From a stored reading, the matrix has one row per term with its
-  page. Re-running keeps the user's edits and adds only new terms.
+  page. Re-running keeps the user's edits and adds only new terms. A changed
+  requirement reopens its approval.
 - *Done when* the owner prepares one real ITML bid with it.
 
 **2.2 ΕΕΕΣ (ESPD) prefill (L, starts with a 2-day spike)**
@@ -251,6 +455,10 @@ small, but everything in Phases 3–4 depends on them.
     code.
 - Shown in the bid workspace. The bid cannot be marked ready until every
   "missing" is resolved or dismissed with a reason.
+- Also reviews the draft against the notice's published award criteria and
+  weights (the decision desk already stores them): where the draft answers
+  each criterion and what evidence backs it. It is labelled a review, not a
+  forecast of the evaluators' score.
 - *Tests.*
   - A draft that omits one term returns that term as missing.
   - A quote not found in the draft is rejected, not shown.
@@ -265,10 +473,47 @@ small, but everything in Phases 3–4 depends on them.
 - *Tests.* A fixture with two contradicting terms produces one question that
   quotes both.
 
-**2.5 Price in the bid (exists; small polish, S)**
-- The cost and margin estimate, the price check and lot prices exist.
-- Show them next to the financial-offer row of the checklist, so the price
-  is set where the bid is assembled.
+**2.5 Bid simulator (partly exists; M)**
+- *Exists.* The cost of an offer, what a win leaves, the "1 in N" break-even
+  Skip, the price check, lot prices and the decision desk's price scenarios.
+- *Add.*
+  - Delivery cost entered or estimated per lot.
+  - Financing and guarantee fees over the contract's payment pattern, using
+    the buyer's measured payment delay.
+  - The minimum price that still makes a profit.
+  - Cash needed before the first payment.
+  - The staff hours needed against the hours the company has.
+  - Partial awards: each lot combination from 1.5.
+- Show it next to the financial-offer row of the checklist, so the price is
+  set where the bid is assembled.
+- *Tests.*
+  - A fixture with a €100,000 offer, €84,000 delivery cost, €1,000 financing
+    and €3,000 bid cost: €15,000 left and a 20% break-even, matching the
+    existing `bid_cost.py` rule.
+  - A slower-paying buyer raises the financing cost.
+
+**2.6 Submission check before upload (L, needs 2.1)**
+- The user uploads the prepared offer files in the bid workspace. ProcIntel
+  reports blocking issues, warnings and passed checks:
+  - documents on the checklist that are missing;
+  - certificates that have expired or name another company (1.1);
+  - files without a visible signature;
+  - sums in the financial offer, and prices above the ceiling;
+  - prices appearing in technical files where the notice forbids it;
+  - a missing ΕΕΕΣ per lot;
+  - the wrong buyer or company details;
+  - amendments not addressed (1.9).
+- Every finding gives the file, the page and the quote, checked in code.
+- Uploaded offers stay in the workspace, and the AI is called with
+  `store: false`.
+- *Tests.* A fixture offer with a missing document, an expired certificate
+  and a price in the technical file gives three blocking issues. A clean one
+  gives none.
+
+**2.7 Approved answers with an owner and an expiry (S)**
+- The answer library gets an owner, supporting documents and a review date
+  for each answer. An answer past its date is flagged before reuse.
+- *Tests.* An expired answer is flagged, and a reviewed one is not.
 
 ## Phase 3 — Reach the owner where they already work
 
@@ -369,6 +614,13 @@ small, but everything in Phases 3–4 depends on them.
 - Today: per workspace, €99 or €349 a month.
 - Hermix: €160 or €360 per user per month, with caps such as 10 analyses a
   month on its cheapest plan.
+- Greek competitors (30 Dec):
+  - GOVADI: free (2 CPVs, 2 fit reports a month), €300 a year, €900 a year,
+    or Enterprise on request. Per company, billed yearly.
+  - TenderPro: €40 a month or €360 a year.
+  - Diavgis: a free API key.
+- ProcIntel at €1,188–4,188 a year has to justify the gap with what the others
+  lack (see "Greek competitors" above), or price closer to them.
 - Decide per-workspace or per-user pricing, and whether plans have caps.
 
 ## Phase 5 — Beyond the Greek portals, still for Greek companies
@@ -379,12 +631,21 @@ small, but everything in Phases 3–4 depends on them.
 - Shown in the Europe view as "not scored", because the verdict is
   calibrated on Greek data only.
 
-**5.2 ΕΣΗΔΗΣ annexes and clarifications (spike, then M)**
+**5.2 Annexes and clarifications from ΕΣΗΔΗΣ and buyers' websites (spike, then M)**
 - Check the terms and robots rules of the public ΕΣΗΔΗΣ pages.
 - If allowed, fetch annexes (including `espd-request.xml`) and
   clarifications for tracked tenders only.
 - If not allowed, let users upload files or forward them by e-mail to a
   tender's address in ProcIntel.
+- *Buyers' own websites.* Many municipalities also post the notice, the
+  templates and the clarifications on their own site. Examples are Patras
+  and Skydra, October 2026.
+  - For tracked tenders, find the buyer's page from the notice's references.
+  - Respect robots.txt, the site's terms and rate limits, and use the
+    ProcIntelBot user agent.
+  - Store the files as documents of the tender.
+- This item feeds amendment impact (1.9, step 2), the ΕΕΕΣ prefill (2.2) and
+  the submission check (2.6), so it moves earlier in the order below.
 
 **5.3 Cyprus and an English interface (later)**
 - Cyprus's eProcurement system is the natural next market: Greek language,
@@ -396,51 +657,103 @@ small, but everything in Phases 3–4 depends on them.
 S = 1–2 days, M = 3–5 days, L = 6–10 days of focused work, tests included.
 These are estimates.
 
+Order as of 30 Dec. Dependability first, then what the 20-tender test needs,
+then documents and bid preparation.
+
 | # | Item | Needs | Size |
 |---|---|---|---|
+| 0.4 | One code version everywhere | — | S |
+| 0.5 | Alerts that reach people, and backups | owner's SMTP choice | S |
 | 0.1 | Nightly update survives rate limits | — | M |
-| 1.1 | Company facts register | — | M |
-| 1.3 | Labels for companies and buyers | — | S |
-| 1.4 | Changes to tracked tenders | — | S |
-| 1.2 | Partner finder | 1.1, 1.3 | L |
-| 2.1 | Requirements matrix and checklist | 1.1 | M |
-| 3.1a | Local MCP connector | — | M |
 | 0.2 | Fast pages | — | M |
+| 1.1 | Company facts register | — | M |
+| 1.5 | Lot combinations | 1.1 | M |
+| 1.6 | Invitation status for direct awards | — | S |
+| 1.7 | Four assessments and the "closed" override | — | S |
+| 1.4 | Changes to tracked tenders | — | S |
+| 1.3 | Labels for companies and buyers | — | S |
+| 1.2 | Partner finder | 1.1, 1.3 | L |
+| 1.8 | Direct-award opportunities for sales | — | M |
+| 5.2 | ΕΣΗΔΗΣ and buyers' websites (spike first) | owner decision | M |
+| 1.9 | Amendment impact | 1.4; step 2 needs 5.2 | M, then L |
+| 2.1 | Requirements matrix and checklist | 1.1 | M |
+| 2.5 | Bid simulator | 1.5 | M |
 | 2.3 | Draft check | 2.1 | M |
 | 2.4 | Clarification questions | 2.1 | S |
+| 2.7 | Approved answers with an owner and expiry | — | S |
+| 2.6 | Submission check before upload | 2.1, 1.9 | L |
 | 2.2 | ΕΕΕΣ prefill | 1.1, spike, owner's sample files | L |
+| 3.1a | Local MCP connector | — | M |
 | 3.2 | Pipeline board | — | M |
 | 3.3 | Calendar and feed | 1.4, 2.4 | M |
 | 3.4 | Team digest | 1.3 | S |
-| 0.3 | Hosted copy | owner decision | M |
+| 0.3 | Public access to the server copy | owner decision | M |
 | 3.1b | Remote MCP connector | 0.3 | L |
 | 4.1 | Public tender pages | 0.3 | L |
 | 4.2 | Trial in five minutes | 0.3 | M |
 | 4.3 | Guides and market letter | 0.3 | M |
-| 5.1–5.3 | Beyond the Greek portals | 0.3 | later |
+| 5.1, 5.3 | EU calls, Cyprus and English | 0.3 | later |
+
+GOVADI and Diavgis already offer MCP connectors, so 3.1 no longer sets
+ProcIntel apart. It is still worth having.
 
 Checkpoints with the owner:
 
-- **A, after 1.1–1.4.** Re-run the 20-tender test with company facts and
-  partners.
-- **B, after 2.1–2.4.** Prepare one real ITML bid in ProcIntel.
-- **C, after 3.1a.** A week of use from Claude Desktop.
-- **D, after Phase 4.** The first outside company on a trial.
+- **A, after 0.4–1.7 and 1.4.** The 20-tender test, now with company facts,
+  lot combinations and invitation status.
+- **B, after 1.2, 1.8 and 1.9.** 20 amended tenders with no critical change
+  missed; the owner finds most partner candidates credible.
+- **C, after 2.1–2.6.** Prepare one real ITML bid in ProcIntel and run the
+  submission check on it.
+- **D, after 3.1a.** A week of use from Claude Desktop.
+- **E, after Phase 4.** The first outside company on a trial.
+
+## How we will know ProcIntel is the best in Greece
+
+Adapted from the 30 Dec review. Each target gets a baseline before the work
+starts.
+
+| Measure | Target | How it is measured |
+|---|---|---|
+| Relevant open tenders found | ≥ 95% | over a month, against the ΚΗΜΔΗΣ notices in the profile's CPVs and regions, plus 50 tenders found by hand elsewhere (TED, buyers' sites) |
+| Terms left as "confirm" | at least halved | ITML's 20 open IT tenders, before and after 1.1 |
+| Terms marked met without evidence | 0 | every test set |
+| Critical amendments missed | 0 | 20 amended tenders, compared by hand (1.9) |
+| Time to a first assessment | 30% less | the owner times 10 tenders before and after |
+| Verdict accuracy | published | `/help#figures`, renewed by the nightly cycle, as now |
+| Tender page / tender list, 95th percentile | < 3 s / < 2 s | `up.cjs`, cold cache |
+
+The test set starts with the owner's 20 reviewed tenders (lots counted
+separately). It then grows to at least 100 fresh lots across several
+companies and sectors.
 
 ## Decisions the owner needs to make
 
-1. Hosting: where, and the monthly budget. This blocks 3.1b and Phase 4.
-2. Pricing: per workspace or per user, and caps (4.4).
+1. Public access: the server copy runs since 30 Dec, reachable only through
+   Teleport. Decide the domain and TLS, and what may be reachable without
+   Teleport. This blocks 3.1b and Phase 4.
+2. Pricing: per workspace or per user, and caps (4.4). The competitors'
+   published prices are GOVADI €300 or €900 a year per company and TenderPro
+   €360 a year, against ProcIntel's €99 or €349 a month.
 3. Appeals (προδικαστική προσφυγή): Hermix drafts them. We leave them out
    unless a lawyer reviews a template and the deadline rules. Include or not?
 4. ΕΣΗΔΗΣ: fetch, only if its terms allow, or upload only (5.2).
 5. EU tenders and funding calls (5.1): how much they matter for ITML.
 6. Sample files: three `espd-request.xml` files from real ΕΣΗΔΗΣ tenders,
    for the 2.2 spike.
+7. The SMTP server for alerts and digests (0.5).
+8. Buyers' own websites: fetch the files of tracked tenders, within robots.txt
+   and site terms (5.2)?
+9. The "closed to newcomers" Skip: keep it with an override, as 1.7
+   proposes, or show it as Consider.
 
 ## What we deliberately do not copy
 
 - Win-rate claims that are not measured. Ours stay on /help#figures.
+- AI fit scores without a published accuracy. GOVADI shows a 0–100 score
+  and states no validation; ours stays measured.
+- Removing the measured "closed to newcomers" Skip, which the 30 Dec review
+  suggested. It stays, with an override (1.7).
 - Re-tender forecasts from contract end dates. Our measurements show they
   fail for Greece.
 - Caps such as "10 analyses a month". Readings run ahead of time and cost
