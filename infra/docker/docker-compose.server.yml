@@ -7,6 +7,12 @@
 # Use with: COMPOSE_FILE=docker-compose.yml:docker-compose.server.yml in .env
 services:
   postgres:
+    # The nightly summary-table refresh runs parallel workers that need more
+    # than 256 MB of shared memory (cycle_time_metrics failed with "could not
+    # resize shared memory segment" on 29 Dec). The server has 19 GB.
+    shm_size: 1gb
+    # A clean shutdown of the 40 GB database takes longer than Docker's 10 s.
+    stop_grace_period: 2m
     ports: !override
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
   opensearch:
