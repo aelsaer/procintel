@@ -163,12 +163,40 @@ small, but everything in Phases 3–4 depends on them.
 - *Tests.* A fake ΚΗΜΔΗΣ that returns 429 on day 4 of 7: days 1–3 are kept,
   the cursor moves to day 3, and the next run starts at day 4.
 - *Done when* three nights in a row finish before 08:00 Athens time.
+- *Status, 31 Dec 2026: built and tested.*
+  - The scheduler runs a window one day at a time and moves the cursor after
+    each day that went in, so a 429 on day 4 keeps days 1–3. A refusal from
+    the source (429, 5xx, open circuit, lost connection) leaves its other
+    jobs for the next night. Daily lookup budgets stay nightly across the
+    day calls. Runs left `RUNNING` by a stopped program are closed.
+  - The alert step read every workspace's rules again for each act (about
+    1,200 database round trips per act with 118 workspaces). It now reads
+    them once per day and enters only workspaces with a matching rule.
+  - Search indexing that fails five times in a row is left to the nightly
+    queue step. Four late steps that wait on outside services have time
+    limits and their own connection. A cycle past 6 hours alerts the owner,
+    naming the step.
+  - Found on the live database: the ΚΗΜΔΗΣ cursor has stood at 15 Dec since
+    the 16 Dec catch-up; the 16–25 Dec and 16–28 Dec windows each failed
+    whole. The first night with this code continues from 16 Dec and keeps
+    each day it gets.
 
 **0.2 Fast pages (M)**
 - *Targets.* The tender page under 3 s and the tender list under 2 s on a
   cold cache. Today they take 8.5 s and 6.3 s.
 - Measure with the read-only `up.cjs` script, and fix the slowest queries
   first.
+- *Status, 31 Dec 2026: built and tested.*
+  - Measured on the server (before the fixes), through the Teleport tunnel:
+    the tender list 2.8 s first and 1.6 s after; tender pages 2.7–3.4 s. The
+    API alone: list 0.14–0.37 s; the verdict 0.9–2.1 s, of which three
+    queries took about 1 s.
+  - Fixed: the market's awards per month (all 978,000 rows of
+    `process_rollups`) are kept until the nightly rebuild; competitors' wins
+    and first wins from a buyer use a new index on the winner lists
+    (migration 86) and only the companies needed; the tender page asks for
+    the verdict together with the tender; the list waits for the saved
+    profile instead of asking twice.
 
 **0.3 A hosted copy (owner decision, then M)**
 - *Partly done.* Since 30 Dec ProcIntel runs on the ITML server, reached only
@@ -191,6 +219,12 @@ small, but everything in Phases 3–4 depends on them.
     disagree.
 - *Tests.* A contract test that `/health` carries the commit, and a unit test
   of the mismatch check.
+- *Status, 31 Dec 2026: built and tested.* `infra/server/deploy.sh` builds the
+  five app images from one commit, recreates them, applies pending
+  migrations with `--apply-migrations`, refuses while the nightly runs, and
+  waits until every service reports the commit (`/health` for the API and
+  the web, `service_versions`, migration 84, for the others). The
+  maintenance service alerts when they differ on two checks in a row.
 
 **0.5 Alerts that reach people, and backups (S, needs the owner's SMTP choice)**
 - *Mail.* Set the SMTP server, then send one test alert and one digest. Until
@@ -310,9 +344,15 @@ small, but everything in Phases 3–4 depends on them.
 - Add "deadline moved" as its own event with the old and new date.
 - *Tests.* A fixture amendment that moves the deadline produces one alert
   with both dates. A second, identical run produces none.
+- *Status, 31 Dec 2026: built and tested.* Tenders on the watch list and in
+  bid folders are checked each night after all sources (migration 85). The
+  first check records what is there; later ones alert each new act: notice
+  change, extension, cancellation, award, and "the deadline moved from A to
+  B" as one alert. The alert rule is made by ProcIntel per user and cannot
+  be edited into a broader one.
 
 **1.5 Which combination of lots can we bid for? (M, needs 1.1)**
-- *Status, 30 Dec 2026 night: built, not deployed.*
+- *Status: deployed 30 Dec 2026 22:06 UTC (50e5fb6).*
   - The reader lists the lots with their values, kept only when the cited
     page prints them, and the most lots one bidder may offer for. For each
     turnover, guarantee and insurance term it says how the amount follows
@@ -386,7 +426,7 @@ small, but everything in Phases 3–4 depends on them.
   multi-lot tenders, checked by hand against the documents.
 
 **1.6 Invitation status where the owner sees it (S)**
-- *Status, 30 Dec 2026 night: built, not deployed.*
+- *Status: deployed 30 Dec 2026 22:06 UTC (50e5fb6).*
   - Table `tender_marks` (migration 83): the owner's answer per tender and
     workspace, insert-only, bound to the notice version like the desk's access
     review. It needs no bid workspace. The later answer wins between the desk
@@ -420,8 +460,8 @@ small, but everything in Phases 3–4 depends on them.
   - A second workspace does not see the first one's status.
 
 **1.7 Four assessments on the tender page, and an override for "closed" (S)**
-- *Status, 30 Dec 2026 night: the override and the wording are built, not
-  deployed. The four lines are not built.*
+- *Status: the override and the wording are deployed (30 Dec 2026 22:06 UTC,
+  50e5fb6). The four lines are not built.*
   - The owner chose to keep the Skip with an override (decision 9).
   - A Skip measured on the odds (`CLOSED_TO_NEWCOMERS`, `SAME_WINNER`,
     `CURRENT_SUPPLIER`) can be overridden on the tender page with a reason of

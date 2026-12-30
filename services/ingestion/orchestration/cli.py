@@ -23,7 +23,8 @@ import asyncio
 import logging
 import os
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta
+from pathlib import Path
+from datetime import datetime, time, timedelta, timezone
 from typing import Awaitable, Callable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -32,7 +33,9 @@ from sqlalchemy.ext.asyncio import create_async_engine
 import httpx
 
 from packages.observability.logs import configure_logging
+from packages.observability.versions import VersionRecorder, note_version
 from services.alerts.ops_alerts import default_alerter
+from services.alerts.tracked import notify_tracked_changes
 from services.alerts.webhook_delivery import retry_pending_deliveries
 from services.analytics.opportunity_scoring import (
     score_opportunities_for_tenant,
@@ -84,7 +87,7 @@ from packages.tenancy import all_tenant_ids, tenant_session
 
 from .jobs import DEFAULT_DAILY_GEMI_MAX_LOOKUPS, default_jobs
 from .report import CycleReport
-from .scheduler import run_due_jobs
+from .scheduler import JobRunOutcome, run_due_jobs
 
 DEFAULT_DAILY_AT = "02:30"
 DEFAULT_DAILY_TIMEZONE = "Europe/Athens"
@@ -161,6 +164,90 @@ def _to_asyncpg_url(database_url: str) -> str:
     return database_url
 
 
+# Upper bounds for the late steps that wait on outside services (the search
+# index, the embedding provider, webhooks and CRMs, mail). A step over its
+# limit is stopped and reported; what it did not reach waits for the next
+# night. Each runs on its own connection, so stopping it mid-query never
+# leaves the cycle's connection unusable for the steps after it.
+STEP_TIME_LIMITS_MINUTES: dict[str, int] = {
+    "tracked tender changes": 30,
+    "search catalog refresh": 90,
+    "document embeddings": 60,
+    "webhook delivery retries": 45,
+}
+
+# The nightly normally takes 2-3 hours; past this, the operator is told
+# which step is still running.
+CYCLE_OVERRUN_HOURS = 6.0
+
+
+class StepTimeLimitError(Exception):
+    """A nightly step ran past its limit in STEP_TIME_LIMITS_MINUTES."""
+
+
+async def _within_limit(engine, step: str, body, *, cycle_conn=None):
+    minutes = STEP_TIME_LIMITS_MINUTES[step]
+    if cycle_conn is not None and cycle_conn.in_transaction():
+        # Earlier steps commit their own work; this only ends a transaction
+        # one left open, whose locks the step's own connection would wait on.
+        await cycle_conn.commit()
+    limit = asyncio.timeout(minutes * 60)
+    try:
+        async with limit:
+            async with engine.connect() as step_conn:
+                return await body(step_conn)
+    except TimeoutError as exc:
+        if not limit.expired():
+            raise
+        raise StepTimeLimitError(
+            f"stopped after its {minutes}-minute limit; the rest waits for the next night"
+        ) from exc
+
+
+async def _watch_overrun(report: CycleReport, after_seconds: float) -> None:
+    """Sleeps, then tells the operator the cycle is still going and where."""
+    await asyncio.sleep(after_seconds)
+    running = report.running_steps()
+    where = ", ".join(running) if running else "between two steps"
+    logger.error(
+        "daily ingestion cycle: still running after %s, now in: %s",
+        _hours(after_seconds),
+        where,
+        extra={"event": "cycle_overrun", "running_steps": running},
+    )
+    await default_alerter().send_async(
+        "ProcIntel nightly update is taking too long",
+        (
+            f"The nightly update started {_hours(after_seconds)} ago and has not finished.\n"
+            f"Still running: {where}.\n\n"
+            "It is not stopped: a slow source or service is usually the cause, and the\n"
+            "steps after it still run. Pages show yesterday's data until it ends.\n"
+            "Details: docker logs docker-ingestion-scheduler-1"
+        ),
+        key="nightly-cycle-overrun",
+    )
+
+
+def _hours(seconds: float) -> str:
+    hours = seconds / 3600
+    return f"{hours:g} hour{'s' if hours != 1 else ''}"
+
+
+def _stopped_text(outcome: JobRunOutcome) -> str:
+    """One line for a window that stopped early: what was kept, where it
+    stopped, and why."""
+    kept = (
+        f"kept {outcome.date_from}..{outcome.kept_to}"
+        if outcome.kept_to is not None
+        else "nothing kept"
+    )
+    who = "the source refused" if outcome.upstream else "failed"
+    return (
+        f"{kept} of {outcome.date_from}..{outcome.date_to}; "
+        f"stopped on {outcome.stopped_on or outcome.date_from} ({who}): {outcome.error}"
+    )
+
+
 async def _run_once(
     database_url: str,
     raw_root: str,
@@ -176,8 +263,9 @@ async def _run_once(
     *,
     with_web_intel: bool = False,
     with_recalibration: bool = False,
+    report: CycleReport | None = None,
 ) -> CycleReport:
-    report = CycleReport()
+    report = report if report is not None else CycleReport()
     jobs, skip_reasons = default_jobs(raw_root=raw_root)
     for reason in skip_reasons:
         report.note(reason)
@@ -186,14 +274,16 @@ async def _run_once(
     try:
         async with engine.connect() as conn:
             if jobs:
+                report.start("source downloads")
                 outcomes = await run_due_jobs(conn, jobs, now=datetime.now(ZoneInfo(logical_timezone)))
+                report.ok("source downloads", f"{len(outcomes)} job(s)")
                 for outcome in outcomes:
                     job = outcome.job
                     label = f"{job.source_system}/{job.resource_type}/{job.partition_key}"
                     if outcome.ran:
                         report.ok(label, f"ran {outcome.date_from}..{outcome.date_to} -> {outcome.result}")
                     elif outcome.error:
-                        report.failed(label, f"on {outcome.date_from}..{outcome.date_to}: {outcome.error}")
+                        report.failed(label, _stopped_text(outcome))
                     else:
                         report.skipped(label, str(outcome.skipped_reason))
             else:
@@ -240,6 +330,9 @@ async def _run_once(
                         "GEMI",
                         "MEF",
                         *SUPPORTED_PROGRAM_PERIODS,
+                        # Search indexing left over when the index was
+                        # down during ingestion (only if it is configured).
+                        *(("OPENSEARCH",) if os.environ.get("OPENSEARCH_URL") else ()),
                     },
                     provider_budgets={
                         "KHMDHS_DOCUMENT": int(
@@ -475,6 +568,29 @@ async def _run_once(
                 await conn.rollback()
                 report.failed("European intelligence", exc)
 
+            # After every source of acts (ΚΗΜΔΗΣ, Διαύγεια, TED) and the
+            # linking, so a change stored tonight is alerted tonight (1.4).
+            try:
+                report.start("tracked tender changes")
+
+                async def _tracked(step_conn):
+                    async with httpx.AsyncClient(timeout=10.0) as client:
+                        return await notify_tracked_changes(
+                            step_conn, delivery_channel=build_delivery_channel(client)
+                        )
+
+                tracked = await _within_limit(engine, "tracked tender changes", _tracked, cycle_conn=conn)
+                detail = (f"tenders={tracked.tenders} first_checks={tracked.first_checks} "
+                          f"changes={tracked.changes} alerts={tracked.alerts} rules_made={tracked.rules_made} "
+                          f"kinds={tracked.by_kind}")
+                if tracked.failed:
+                    report.failed("tracked tender changes", f"{tracked.failed} tender(s) failed; {detail}")
+                else:
+                    report.ok("tracked tender changes", detail)
+            except Exception as exc:  # noqa: BLE001 - the rest of the cycle must still run
+                await conn.rollback()
+                report.failed("tracked tender changes", exc)
+
             if with_marts:
                 try:
                     report.start("mart refresh")
@@ -537,14 +653,18 @@ async def _run_once(
             else:
                 try:
                     report.start("search catalog refresh")
-                    async with httpx.AsyncClient(
-                        timeout=search_config.request_timeout_seconds
-                    ) as search_client:
-                        catalog_result = await reindex_catalogs(
-                            conn,
-                            search_client,
-                            search_config,
-                        )
+
+                    async def _catalogs(step_conn, search_config=search_config):
+                        async with httpx.AsyncClient(
+                            timeout=search_config.request_timeout_seconds
+                        ) as search_client:
+                            return await reindex_catalogs(
+                                step_conn,
+                                search_client,
+                                search_config,
+                            )
+
+                    catalog_result = await _within_limit(engine, "search catalog refresh", _catalogs, cycle_conn=conn)
                     report.ok("search catalog refresh", f"indexed={catalog_result.counts}")
                 except Exception as exc:  # noqa: BLE001 - delivery must still run
                     await conn.rollback()
@@ -553,26 +673,43 @@ async def _run_once(
             if with_webhook_retries:
                 try:
                     report.start("document embeddings")
-                    async with httpx.AsyncClient(timeout=30.0) as embedding_client:
-                        report.ok("document embeddings", str(await embed_pending_chunks(conn, embedding_client)))
+
+                    async def _embeddings(step_conn):
+                        async with httpx.AsyncClient(timeout=30.0) as embedding_client:
+                            return await embed_pending_chunks(step_conn, embedding_client)
+
+                    report.ok(
+                        "document embeddings",
+                        str(await _within_limit(engine, "document embeddings", _embeddings, cycle_conn=conn)),
+                    )
+                except StepTimeLimitError as exc:
+                    report.failed("document embeddings", exc)
                 except Exception as exc:  # noqa: BLE001
                     await conn.rollback()
                     report.failed("document embeddings", type(exc).__name__)
                 try:
                     report.start("webhook delivery retries")
-                    retried = 0
-                    reminder_counts: dict[str, int] = {}
-                    async with httpx.AsyncClient(timeout=10.0) as client:
-                        report.note(f"framework alerts: {await evaluate_framework_watches(conn)}")
-                        for tenant_id in await all_tenant_ids(conn):
-                            async with tenant_session(conn, tenant_id):
-                                retried += await retry_pending_deliveries(conn, client)
-                                await process_due_digests(conn, delivery_channel=build_delivery_channel(client))
-                        # This service performs its own RLS-aware tenant sweep.
-                        # Running it inside the loop above repeats all work once
-                        # for every tenant and can overcount failed deliveries.
-                        reminder_counts = await deliver_due_reminders(conn, client)
-                        report.note(f"CRM synchronization: {await sync_due_crm(conn, client)}")
+
+                    async def _deliveries(step_conn):
+                        retried = 0
+                        async with httpx.AsyncClient(timeout=10.0) as client:
+                            report.note(f"framework alerts: {await evaluate_framework_watches(step_conn)}")
+                            for tenant_id in await all_tenant_ids(step_conn):
+                                async with tenant_session(step_conn, tenant_id):
+                                    retried += await retry_pending_deliveries(step_conn, client)
+                                    await process_due_digests(
+                                        step_conn, delivery_channel=build_delivery_channel(client)
+                                    )
+                            # This service performs its own RLS-aware tenant sweep.
+                            # Running it inside the loop above repeats all work once
+                            # for every tenant and can overcount failed deliveries.
+                            reminder_counts = await deliver_due_reminders(step_conn, client)
+                            report.note(f"CRM synchronization: {await sync_due_crm(step_conn, client)}")
+                        return retried, reminder_counts
+
+                    retried, reminder_counts = await _within_limit(
+                        engine, "webhook delivery retries", _deliveries, cycle_conn=conn
+                    )
                     report.ok("webhook delivery retries", f"processed={retried}")
                     report.note(f"bid reminders: {reminder_counts}")
                 except Exception as exc:  # noqa: BLE001 - report without hiding the completed ingestion
@@ -648,11 +785,41 @@ async def _report_cycle(report: CycleReport | None) -> None:
     await default_alerter().send_async(subject, body, key="nightly-steps-failed")
 
 
+# Present while an unattended cycle runs, so a deploy can refuse to restart
+# the scheduler mid-cycle (infra/server/deploy.sh). The cycle runs inside the
+# scheduler's own process, so there is no separate process to look for.
+CYCLE_MARKER = Path(os.environ.get("PROCINTEL_CYCLE_MARKER", "/tmp/procintel-nightly-running"))
+
+
+def _mark_cycle(running: bool) -> None:
+    try:
+        if running:
+            CYCLE_MARKER.write_text(datetime.now(timezone.utc).isoformat(timespec="seconds") + "\n")
+        else:
+            CYCLE_MARKER.unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning("could not %s the cycle marker %s: %s", "write" if running else "remove",
+                       CYCLE_MARKER, exc, extra={"event": "cycle_marker_failed"})
+
+
+async def _note_scheduler_version(database_url: str, recorder: VersionRecorder) -> None:
+    if recorder.recorded:
+        return
+    engine = create_async_engine(_to_asyncpg_url(database_url))
+    try:
+        await note_version(engine, recorder)
+    finally:
+        await engine.dispose()
+
+
 async def _run_scheduled_cycle(*args, **kwargs) -> CycleReport | None:
     """One unattended cycle. A crash is logged and alerted, never raised, so
     the scheduler stays alive for the next day."""
+    _mark_cycle(True)
+    report = CycleReport()
+    overrun = asyncio.create_task(_watch_overrun(report, CYCLE_OVERRUN_HOURS * 3600))
     try:
-        report = await _run_once(*args, **kwargs)
+        report = await _run_once(*args, **kwargs, report=report)
     except Exception as exc:  # noqa: BLE001 - keep the unattended scheduler alive for the next day
         logger.exception(
             "daily ingestion cycle: FAILED -> %s: %s",
@@ -672,6 +839,9 @@ async def _run_scheduled_cycle(*args, **kwargs) -> CycleReport | None:
             key="nightly-cycle-stopped",
         )
         return None
+    finally:
+        overrun.cancel()
+        _mark_cycle(False)
     await _report_cycle(report)
     return report
 
@@ -694,6 +864,11 @@ async def _run_daily(
     *,
     with_recalibration: bool = True,
 ) -> None:
+    # A marker left by a cycle this process did not finish (killed, or the
+    # container restarted) is not a running cycle.
+    _mark_cycle(False)
+    version = VersionRecorder("ingestion-scheduler")
+    await _note_scheduler_version(database_url, version)
     if run_immediately:
         await _run_scheduled_cycle(
             database_url,
@@ -725,6 +900,7 @@ async def _run_daily(
             next_run,
             max_sleep_seconds=max_sleep_seconds,
         )
+        await _note_scheduler_version(database_url, version)
         await _run_scheduled_cycle(
             database_url,
             raw_root,

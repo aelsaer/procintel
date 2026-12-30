@@ -128,6 +128,7 @@ const LABELS: Record<string, string> = {
   WEEKLY_DIGEST: "Εβδομαδιαία σύνοψη",
   "opportunity.created": "Νέα ευκαιρία",
   "opportunity.updated": "Αλλαγή σε ευκαιρία",
+  "tender.changed": "Αλλαγή σε διαγωνισμό που παρακολουθείτε",
   "deadline.approaching": "Πλησιάζει η προθεσμία",
   // How a value was read
   TEXT_LAYER: "με κείμενο",

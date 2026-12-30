@@ -15,5 +15,12 @@ COPY services ./services
 COPY apps ./apps
 RUN pip install .
 
+# The commit this image is built from: /health shows it and the services
+# record it, so a partial deploy is noticed (infra/server/deploy.sh). Last, so
+# a new commit does not invalidate the layers above.
+ARG PROCINTEL_COMMIT=unknown
+ENV PROCINTEL_COMMIT=${PROCINTEL_COMMIT}
+LABEL org.opencontainers.image.revision=${PROCINTEL_COMMIT}
+
 EXPOSE 8000
 CMD ["uvicorn", "apps.api.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips=*"]

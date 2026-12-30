@@ -1590,6 +1590,9 @@ alert_rules = sa.Table(
     sa.Column("digest_time", sa.Time, nullable=False, server_default="08:00"),
     sa.Column("created_at", sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.func.now()),
     sa.Column("updated_at", sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.func.now()),
+    # TRACKED_TENDERS: the rule the nightly run makes for alerts on tracked
+    # tenders (migration 85, services/alerts/tracked.py).
+    sa.Column("system_kind", sa.Text),
 )
 
 opportunity_scores = sa.Table(

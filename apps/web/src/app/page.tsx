@@ -1682,7 +1682,9 @@ export default function IntelligencePage() {
       // The list changes when scoring runs, and the page refetches it itself
       // after a profile re-score; polling every 15 s only loaded the database.
       refetchInterval: 300_000,
-      enabled: activeView === "home" || activeView === "opportunities",
+      // Waits for the saved profile: asked before it, with version 1 and no
+      // filters, the API answered an empty list first and then the real one.
+      enabled: profileHydrated && (activeView === "home" || activeView === "opportunities"),
     },
   });
 

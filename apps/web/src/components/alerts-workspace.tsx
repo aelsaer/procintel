@@ -1,6 +1,7 @@
 "use client";
 
-import { FormEvent, useEffect, useRef, useState } from "react";
+import { FormEvent, Fragment, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { Bell, BellRing, Check, Mail, Pause, Pencil, Play, Plus, Save, Trash2, Webhook, X } from "lucide-react";
 import { api, type AlertDeliveryHistoryResponse, type AlertDigestHistoryResponse, type AlertEventResponse, type AlertRuleResponse } from "@/lib/api";
 import { activeCpvPrefixes, activeKeywords, type BusinessScope } from "@/lib/business-scope";
@@ -181,9 +182,9 @@ export function AlertsWorkspace({ profile }: { profile: BusinessScope }) {
           <div className="panel-heading"><div><span className="eyebrow">Αποθηκευμένοι κανόνες</span><h2 id="saved-alerts-title">Αποθηκευμένοι κανόνες</h2></div><Bell size={18} /></div>
           {rules.map((rule) => (
             <article key={rule.id} className="alert-rule-row">
-              <div><span className={`rule-state${rule.is_active ? " is-active" : ""}`} /><strong>{rule.name}</strong><small>{codeLabel(rule.schedule)} · {rule.event_count} ειδοποιήσεις · {rule.unread_count} αδιάβαστες</small></div>
+              <div><span className={`rule-state${rule.is_active ? " is-active" : ""}`} /><strong>{rule.name}</strong><small>{rule.system_kind === "TRACKED_TENDERS" ? "Από το ProcIntel, για τους διαγωνισμούς στη λίστα παρακολούθησης και στους φακέλους προσφοράς · " : ""}{codeLabel(rule.schedule)} · {rule.event_count} ειδοποιήσεις · {rule.unread_count} αδιάβαστες</small></div>
               <div className="rule-channels">{rule.delivery_channels.map((channel) => <span key={channel}>{channel === "EMAIL" ? <Mail size={13} /> : channel === "WEBHOOK" ? <Webhook size={13} /> : <Bell size={13} />}{codeLabel(channel)}</span>)}</div>
-              <div className="row-actions"><button className="icon-button" type="button" onClick={() => editRule(rule)} aria-label="Επεξεργασία κανόνα"><Pencil size={15} /></button><button className="icon-button" type="button" onClick={() => void toggleRule(rule)} aria-label={rule.is_active ? "Παύση κανόνα" : "Ενεργοποίηση κανόνα"}>{rule.is_active ? <Pause size={15} /> : <Play size={15} />}</button><button className="icon-button" type="button" onClick={() => void archiveRule(rule)} aria-label="Αρχειοθέτηση κανόνα"><Trash2 size={15} /></button></div>
+              <div className="row-actions">{rule.system_kind ? null : <button className="icon-button" type="button" onClick={() => editRule(rule)} aria-label="Επεξεργασία κανόνα"><Pencil size={15} /></button>}<button className="icon-button" type="button" onClick={() => void toggleRule(rule)} aria-label={rule.is_active ? "Παύση κανόνα" : "Ενεργοποίηση κανόνα"}>{rule.is_active ? <Pause size={15} /> : <Play size={15} />}</button><button className="icon-button" type="button" onClick={() => void archiveRule(rule)} aria-label="Αρχειοθέτηση κανόνα"><Trash2 size={15} /></button></div>
             </article>
           ))}
           {!rules.length && !loading ? <EmptyState title="Δεν υπάρχουν κανόνες" detail="Δημιούργησε τον πρώτο κανόνα από το ενεργό business profile." /> : null}
@@ -195,12 +196,22 @@ export function AlertsWorkspace({ profile }: { profile: BusinessScope }) {
       <section className="alert-inbox" aria-labelledby="alert-inbox-title">
         <div className="panel-heading"><div><span className="eyebrow">Ιστορικό συνόψεων</span><h2 id="alert-inbox-title">Εισερχόμενες ειδοποιήσεις</h2></div><Badge>{events.filter((event) => !event.read_at).length} νέα</Badge></div>
         <div className="alert-event-list">
-          {events.slice(0, 12).map((event) => (
-            <button key={event.id} type="button" className={event.read_at ? "is-read" : ""} onClick={() => void markRead(event)}>
-              <span className="event-status">{event.read_at ? <Check size={15} /> : <BellRing size={15} />}</span>
-              <span><strong>{event.rule_name}</strong><small>{codeLabel(event.event_type)} · {new Intl.DateTimeFormat("el-GR", { dateStyle: "medium", timeStyle: "short" }).format(new Date(event.triggered_at))}</small></span>
-            </button>
-          ))}
+          {events.slice(0, 12).map((event) => {
+            const change = trackedChange(event);
+            return (
+              <Fragment key={event.id}>
+                <button type="button" className={event.read_at ? "is-read" : ""} onClick={() => void markRead(event)}>
+                  <span className="event-status">{event.read_at ? <Check size={15} /> : <BellRing size={15} />}</span>
+                  <span>
+                    <strong>{change?.title ?? event.rule_name}</strong>
+                    {change ? <span className="alert-change">{change.text}</span> : null}
+                    <small>{codeLabel(event.event_type)} · {new Intl.DateTimeFormat("el-GR", { dateStyle: "medium", timeStyle: "short" }).format(new Date(event.triggered_at))}</small>
+                  </span>
+                </button>
+                {change ? <Link className="alert-event-link" href={`/processes/${change.processId}`}>Άνοιγμα διαγωνισμού</Link> : null}
+              </Fragment>
+            );
+          })}
           {!events.length ? <EmptyState title="Καμία ειδοποίηση ακόμη" detail="Τα νέα material changes θα εμφανίζονται εδώ χωρίς διπλότυπα." /> : null}
         </div>
       </section>
@@ -214,4 +225,12 @@ export function AlertsWorkspace({ profile }: { profile: BusinessScope }) {
       </section>
     </div>
   );
+}
+
+/** A change to a tracked tender (services/alerts/tracked.py): its title and what happened. */
+function trackedChange(event: AlertEventResponse): { title: string; text: string; processId: string } | null {
+  if (event.event_type !== "tender.changed") return null;
+  const { title, text, process_id: processId } = event.payload;
+  if (typeof text !== "string" || typeof processId !== "string") return null;
+  return { title: typeof title === "string" && title.trim() ? title : "Διαγωνισμός που παρακολουθείτε", text, processId };
 }

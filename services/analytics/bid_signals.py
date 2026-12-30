@@ -863,6 +863,26 @@ _MONTHLY_AWARDS_SQL = sa.text(
     FROM process_rollups WHERE supplier_count > 0 GROUP BY 1
     """
 )
+# process_rollups is rebuilt with a plain REFRESH (services/analytics/refresh.py),
+# which always writes a new file: its file number says whether it changed.
+_ROLLUPS_VERSION_SQL = sa.text("SELECT pg_relation_filenode('process_rollups')")
+_monthly_awards_cache: tuple[int, dict[date, int]] | None = None
+
+
+async def monthly_awards(conn: AsyncConnection) -> dict[date, int]:
+    """Awards per month in the whole market, for the coverage checks.
+
+    It reads every row of process_rollups (half a second on the server) and
+    only changes when the view is rebuilt at night, so it is kept here until
+    the next rebuild instead of being counted again for every tender page."""
+    global _monthly_awards_cache
+    version = (await conn.execute(_ROLLUPS_VERSION_SQL)).scalar_one()
+    if _monthly_awards_cache is not None and _monthly_awards_cache[0] == version:
+        return dict(_monthly_awards_cache[1])
+    counts = {row.month: row.awards for row in (await conn.execute(_MONTHLY_AWARDS_SQL)).all()}
+    if version is not None:
+        _monthly_awards_cache = (version, counts)
+    return dict(counts)
 
 
 def _row_to_awarded(row: Any) -> AwardedProcess:
@@ -899,7 +919,10 @@ _COMPETITOR_AWARDS_SQL = sa.text(
     SELECT supplier_id, count(*) AS awards,
            count(*) FILTER (WHERE CAST(:nuts2 AS text) IS NOT NULL AND left(nuts_code, 4) = :nuts2) AS in_region
     FROM process_rollups, unnest(supplier_entity_ids) AS supplier_id
-    WHERE supplier_id = ANY(:ids)
+    -- "&&" lets the planner use ix_process_rollups_suppliers (GIN) instead of
+    -- unpacking every winner list of the period.
+    WHERE supplier_entity_ids && CAST(:ids AS uuid[])
+      AND supplier_id = ANY(:ids)
       AND COALESCE(first_award_on, first_contract_on) >= :period_from
       AND COALESCE(first_award_on, first_contract_on) < :as_of
     GROUP BY 1
@@ -1002,8 +1025,7 @@ async def compute_bid_signals(
     target = dict(target_row)
     as_of = as_of or target["reference_date"] or date.today()
     own_kind = procedure_group(target["procedure_type"] or procedure_hint)
-    monthly = (await conn.execute(_MONTHLY_AWARDS_SQL)).all()
-    history_months = covered_months_before(as_of, {row.month: row.awards for row in monthly})
+    history_months = covered_months_before(as_of, await monthly_awards(conn))
     if not all_history:
         history_months = usable_months(procedures=own_kind, history_months=history_months)
     new_since = months_back(as_of, history_months) if history_months >= min_history_months else None
@@ -1066,16 +1088,22 @@ async def compute_bid_signals(
         {item.buyer_entity_id for item in group if item.buyer_entity_id} | ({buyer} if buyer else set()), key=str
     )
     first_award_by_pair: dict[tuple[uuid.UUID, uuid.UUID], date] = {}
-    if buyers:
+    # Only the winners of these awards are ever looked up (newcomer_wins):
+    # without this, one large buyer means reading tens of thousands of rows.
+    winners = sorted({s for item in group + buyer_history for s in item.supplier_ids}, key=str)
+    if buyers and winners:
         rows = (await conn.execute(sa.text(
             """
             SELECT buyer_entity_id, supplier_id, min(COALESCE(first_award_on, first_contract_on)) AS first_on
             FROM process_rollups, unnest(supplier_entity_ids) AS supplier_id
-            WHERE buyer_entity_id = ANY(:buyers) AND COALESCE(first_award_on, first_contract_on) < :as_of
+            WHERE buyer_entity_id = ANY(:buyers)
+              AND supplier_entity_ids && CAST(:winners AS uuid[])
+              AND supplier_id = ANY(:winners)
+              AND COALESCE(first_award_on, first_contract_on) < :as_of
               AND COALESCE(first_award_on, first_contract_on) >= :new_since
             GROUP BY 1, 2
             """
-        ), {"buyers": buyers, "as_of": as_of, "new_since": new_since or date.min})).all()
+        ), {"buyers": buyers, "winners": winners, "as_of": as_of, "new_since": new_since or date.min})).all()
         first_award_by_pair = {(row.buyer_entity_id, row.supplier_id): row.first_on for row in rows}
 
     supplier_ids = {s for item in group + buyer_history for s in item.supplier_ids}

@@ -10,6 +10,7 @@ import httpx
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from packages.observability.logs import RepeatedFailure
+from packages.observability.versions import VersionRecorder, note_version
 from packages.tenancy import all_tenant_ids, tenant_session
 from services.alerts.digests import process_due_digests
 from services.alerts.factory import build_delivery_channel
@@ -94,8 +95,10 @@ async def run_durable_worker(
     # workspace re-score, so they run in their own loop.
     readings = asyncio.create_task(run_reading_worker(engine, poll_interval_seconds=poll_interval_seconds))
     failures = RepeatedFailure(logger, "durable worker cycle")
+    version = VersionRecorder("job-worker")
     try:
         while True:
+            await note_version(engine, version)
             try:
                 result = await run_durable_jobs_once(engine, raw_root=raw_root)
             except Exception as exc:  # noqa: BLE001 - unattended worker must recover next poll

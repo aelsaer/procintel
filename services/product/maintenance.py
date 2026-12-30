@@ -21,11 +21,12 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from packages.domain.tables import document_chunks, document_pages, procurement_acts, support_tickets
 from packages.observability.logs import RepeatedFailure, configure_logging
+from packages.observability.versions import VersionRecorder, clean_commit, current_commit, recorded_versions
 from packages.tenancy import all_tenant_ids, tenant_session
 from services.alerts.frameworks import evaluate_framework_watches
 from services.alerts.digests import process_due_digests
 from services.alerts.factory import build_delivery_channel
-from services.alerts.ops_alerts import DatabaseWatch
+from services.alerts.ops_alerts import DatabaseWatch, VersionWatch
 from services.bids.crm import sync_due_crm
 from services.documents.retrieval import chunk_text, embed_pending_chunks
 from services.documents.tables import delimited_tables, table_passages
@@ -102,7 +103,40 @@ async def escalate_overdue(conn) -> int:
     return count
 
 
-async def run(database_url: str, command: str, limit: int):
+@dataclasses.dataclass
+class VersionCheck:
+    """This service's version note and the check that every service runs the
+    same code (plan item 0.4). Kept across cycles."""
+    recorder: VersionRecorder = dataclasses.field(default_factory=lambda: VersionRecorder('platform-maintenance'))
+    watch: VersionWatch = dataclasses.field(default_factory=VersionWatch)
+    api_url: str = dataclasses.field(
+        default_factory=lambda: os.environ.get('PROCINTEL_API_HEALTH_URL', 'http://api:8000/health'))
+    web_url: str = dataclasses.field(
+        default_factory=lambda: os.environ.get('PROCINTEL_WEB_HEALTH_URL', 'http://web:3000/health'))
+
+
+async def _live_commit(client: httpx.AsyncClient, url: str) -> str | None:
+    try:
+        response = await client.get(url, timeout=5)
+        return clean_commit(response.json().get('commit')) if response.status_code == 200 else None
+    except Exception:  # noqa: BLE001 - a service that does not answer reports nothing
+        return None
+
+
+async def check_versions(conn, client: httpx.AsyncClient, check: VersionCheck) -> None:
+    """Who runs which commit: the worker and the scheduler from their rows,
+    the API and the web from their /health, this service from itself."""
+    await check.recorder.ensure(conn)
+    versions: dict[str, str | None] = dict(await recorded_versions(conn))
+    await conn.commit()
+    versions['platform-maintenance'] = current_commit()
+    for service, url in (('api', check.api_url), ('web', check.web_url)):
+        live = await _live_commit(client, url)
+        versions[service] = live if live is not None else versions.get(service)
+    await check.watch.check(versions)
+
+
+async def run(database_url: str, command: str, limit: int, *, versions: VersionCheck | None = None):
     engine = create_async_engine(database_url.replace('postgresql://', 'postgresql+asyncpg://', 1))
     try:
         async with engine.connect() as conn, httpx.AsyncClient(timeout=30) as client:
@@ -111,6 +145,7 @@ async def run(database_url: str, command: str, limit: int):
                 return
             # Each service is isolated so one unavailable provider doesn't block support or alerts.
             for name, operation in [
+                *([('versions', lambda: check_versions(conn, client, versions))] if versions else []),
                 ('frameworks', lambda: evaluate_framework_watches(conn)),
                 ('crm', lambda: sync_due_crm(conn, client, limit=limit)),
                 ('embeddings', lambda: embed_pending_chunks(conn, client, limit=limit)),
@@ -142,12 +177,13 @@ async def run(database_url: str, command: str, limit: int):
 
 
 async def run_watched_cycle(database_url: str, command: str, limit: int, *,
-                            watch: DatabaseWatch, failures: RepeatedFailure) -> bool:
+                            watch: DatabaseWatch, failures: RepeatedFailure,
+                            versions: VersionCheck | None = None) -> bool:
     """One unattended cycle. A cycle that can't run at all (in practice: the
     database is unreachable) is logged and counted; after a few in a row the
     operator gets one alert, and the all-clear when it works again."""
     try:
-        await run(database_url, command, limit)
+        await run(database_url, command, limit, versions=versions)
     except Exception as exc:  # noqa: BLE001 - the service must outlive a database outage
         failures.failed(exc)
         await watch.failed(exc)
@@ -174,9 +210,10 @@ def main():
         watch = DatabaseWatch(service='platform-maintenance',
                               threshold=int(os.environ.get('PROCINTEL_DB_DOWN_ALERT_AFTER_CYCLES', '3')))
         failures = RepeatedFailure(logger, 'maintenance cycle')
+        versions = VersionCheck()
         while True:
             await run_watched_cycle(os.environ['DATABASE_URL'], args.command, args.limit,
-                                    watch=watch, failures=failures)
+                                    watch=watch, failures=failures, versions=versions)
             await asyncio.sleep(max(30, args.interval))
     asyncio.run(execute())
 

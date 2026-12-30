@@ -28,6 +28,23 @@ late publications and source corrections; raw-content hashes and canonical
 upserts make the overlap idempotent. Use `scripts/backfill_month.py` for
 historical loading rather than expanding the unattended daily window.
 
+A window is run one day at a time (`ScheduledJob.chunk_days`, 1 by
+default), with one `connector_runs` row per day. The cursor moves after each
+day whose records all went in, so a source that stops answering on day 4 of
+a 16-day catch-up keeps days 1-3 and the next run starts at day 4. When the
+failure is the source's (429, 5xx, open circuit, lost connection), the other
+jobs of that source wait for the next run too. Daily lookup budgets are
+shared by the day calls of one night (`lookups_used`), so they stay nightly.
+Runs left `RUNNING` for 12 hours by a stopped program are closed as `FAILED`
+at the start of the next run.
+
+Alerts for ingested acts read every workspace's rules once per day call
+(`AlertRuleCache`) and enter only the workspaces with a matching rule. Search
+indexing that fails five times in a row during a run is deferred to the
+nightly queue step. The late steps that wait on outside services have time
+limits (`cli.py::STEP_TIME_LIMITS_MINUTES`) and run on their own connection;
+a cycle still running after 6 hours sends an operator alert naming the step.
+
 After ingestion, the same cycle refreshes due CKAN datasets, reconciles
 winner/competition facts, drains the geospatial queue, refreshes analytics
 marts, recomputes opportunity scores for every tenant, rebuilds all six

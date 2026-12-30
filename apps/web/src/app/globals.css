@@ -535,6 +535,12 @@
 .alert-event-list > button.is-read { background: #ffffff; color: #646f69; }
 .alert-event-list strong, .alert-event-list small { display: block; }
 .alert-event-list small { margin-top: 0.12rem; font-size: var(--fs-label); }
+.alert-event-list .alert-change { display: block; margin-top: 0.12rem; }
+.alert-event-list > .alert-event-link {
+  display: block;
+  padding: 0 0.45rem 0.45rem 2.65rem;
+  font-size: var(--fs-label);
+}
 
 .market-method-strip {
   display: grid;

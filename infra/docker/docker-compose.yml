@@ -158,6 +158,8 @@ services:
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile.api
+      args:
+        PROCINTEL_COMMIT: ${PROCINTEL_COMMIT:-unknown}
     init: true
     restart: unless-stopped
     depends_on:
@@ -219,6 +221,8 @@ services:
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile.scheduler
+      args:
+        PROCINTEL_COMMIT: ${PROCINTEL_COMMIT:-unknown}
     init: true
     restart: unless-stopped
     depends_on:
@@ -238,6 +242,8 @@ services:
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile.scheduler
+      args:
+        PROCINTEL_COMMIT: ${PROCINTEL_COMMIT:-unknown}
     init: true
     restart: unless-stopped
     depends_on:
@@ -274,6 +280,7 @@ services:
       context: ../..
       dockerfile: infra/docker/Dockerfile.web
       args:
+        PROCINTEL_COMMIT: ${PROCINTEL_COMMIT:-unknown}
         API_BASE_URL: http://api:8000
     init: true
     restart: unless-stopped
@@ -296,6 +303,8 @@ services:
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile.scheduler
+      args:
+        PROCINTEL_COMMIT: ${PROCINTEL_COMMIT:-unknown}
     init: true
     restart: unless-stopped
     depends_on:

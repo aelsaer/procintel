@@ -206,6 +206,43 @@ the scheduler in the middle of a cycle.
    provider and no Keycloak or OpenSearch. Until then, access is through
    Teleport only.
 
+## Deploying a new version (since 31 Dec 2026)
+
+One command builds every app image from one commit, recreates every app
+service and confirms that each one runs that commit (plan item 0.4). On the
+server:
+
+1. Send the code as a git bundle and fast-forward the checkout:
+   `git fetch ~/procintel-move/<name>.bundle bid-intelligence-dec-2026:refs/remotes/bundle/bid-intelligence-dec-2026`,
+   then `git merge --ff-only refs/remotes/bundle/bid-intelligence-dec-2026`.
+2. Run `infra/server/deploy.sh`. It stops, before changing anything, when:
+   - the checkout has local changes;
+   - the nightly cycle runs (the scheduler keeps
+     `/tmp/procintel-nightly-running` inside its container while it does);
+   - a migration in `db/migrations` is not applied yet. Applying migrations
+     to the live database needs the owner's approval; then run
+     `infra/server/deploy.sh --apply-migrations`, which applies each one in
+     its own transaction (waiting at most 30 s for a lock) before building.
+3. The command tags the running images `<image>:before-<commit>`, builds
+   `api`, `web`, `job-worker`, `ingestion-scheduler` and
+   `platform-maintenance` with `PROCINTEL_COMMIT`, recreates them, and waits
+   (up to 4 minutes) until the API's and the web's `/health` and the
+   `service_versions` rows of the other three show the commit. It exits 1 and
+   names the service that is behind otherwise. The build log is in
+   `~/procintel-deploys/`. It prints the rollback commands at the end
+   (code only; a migration stays).
+
+`infra/server/deploy.sh --check` only confirms, changing nothing.
+
+Afterwards the maintenance service compares the versions every 5 minutes and
+sends an operator alert when they still disagree on two checks in a row (a
+service rebuilt by hand shows up as `unknown`). A row belongs to the service's
+last start; a service removed for good leaves its row behind, to delete by
+hand.
+
+The first deploy with this command came from images without the marker, so
+that one time the scheduler's idle state was checked by hand.
+
 ## Rollback
 
 Until Phase 2 step 4, the PC's containers, volumes and drain containers are

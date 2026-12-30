@@ -80,6 +80,10 @@ class CycleReport:
             extra={"event": "step_failed", "step": step, "error": text, "duration_s": duration},
         )
 
+    def running_steps(self) -> list[str]:
+        """Steps started and not yet finished, oldest first."""
+        return sorted(self._step_started, key=self._step_started.__getitem__)
+
     @property
     def elapsed_seconds(self) -> float:
         return self.clock() - self._started_at

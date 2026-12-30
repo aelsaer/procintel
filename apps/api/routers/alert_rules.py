@@ -22,6 +22,9 @@ from packages.domain.tables import (
 )
 from packages.network_safety import validate_public_http_url
 from services.alerts.email_delivery import is_valid_email_address
+from services.alerts.tracked import EVENT_TYPE as TRACKED_EVENT_TYPE
+from services.alerts.tracked import RULE_NAME as TRACKED_RULE_NAME
+from services.alerts.tracked import SYSTEM_KIND as TRACKED_SYSTEM_KIND
 
 from ..auth import get_current_user, require_role
 from ..db import get_tenant_scoped_conn
@@ -66,6 +69,9 @@ class AlertRuleResponse(BaseModel):
     unread_count: int = 0
     created_at: datetime
     updated_at: datetime
+    # Set on the rule ProcIntel makes for tracked tenders: it can be paused,
+    # given e-mail targets or archived, but not turned into another rule.
+    system_kind: str | None = None
 
 
 class AlertRuleCreateRequest(BaseModel):
@@ -129,8 +135,11 @@ def _as_uuid(value: str) -> uuid.UUID:
         raise HTTPException(status_code=422, detail="Invalid UUID") from exc
 
 
-async def _validate(body: AlertRuleCreateRequest) -> None:
-    unknown_events = set(body.event_types) - _EVENT_TYPES
+async def _validate(body: AlertRuleCreateRequest, *, tracked: bool = False) -> None:
+    # Changes to tracked tenders are not matched by rule filters; only the
+    # rule ProcIntel makes for them carries that event type.
+    allowed = {TRACKED_EVENT_TYPE} if tracked else _EVENT_TYPES
+    unknown_events = set(body.event_types) - allowed
     unknown_channels = set(body.delivery_channels) - _CHANNELS
     if not body.event_types or unknown_events:
         raise HTTPException(status_code=422, detail=f"Invalid event types: {sorted(unknown_events)}")
@@ -175,6 +184,7 @@ async def _serialize_rule(conn: AsyncConnection, tenant_id: uuid.UUID, rule_id: 
         schedule=row.schedule, delivery_channels=row.delivery_channels, timezone=row.timezone,
         digest_time=row.digest_time, is_active=row.is_active, event_count=row.event_count,
         unread_count=row.unread_count, created_at=row.created_at, updated_at=row.updated_at,
+        system_kind=row.system_kind,
         targets=[AlertTargetResponse(id=str(target.id), channel_type=target.channel_type, target=target.target, is_active=target.is_active) for target in target_rows],
     )
 
@@ -320,9 +330,14 @@ async def update_alert_rule(
     conn: AsyncConnection = Depends(get_tenant_scoped_conn),
     user: AuthenticatedUser = Depends(require_role(*_NON_VIEWER_ROLES)),
 ) -> AlertRuleResponse:
-    await _validate(body)
     target_id = _as_uuid(rule_id)
     tenant_id = tenant_uuid(user)
+    system_kind = (await conn.execute(sa.select(alert_rules.c.system_kind).where(
+        alert_rules.c.id == target_id, alert_rules.c.tenant_id == tenant_id))).scalar()
+    if system_kind == TRACKED_SYSTEM_KIND:
+        # What it watches and its name stay; pausing, schedule and targets are the owner's.
+        body = body.model_copy(update={"event_types": [TRACKED_EVENT_TYPE], "filters": {}, "name": TRACKED_RULE_NAME})
+    await _validate(body, tracked=system_kind == TRACKED_SYSTEM_KIND)
     user_id = await ensure_workspace_user(conn, user)
     result = await conn.execute(alert_rules.update().where(
         alert_rules.c.id == target_id, alert_rules.c.tenant_id == tenant_id,

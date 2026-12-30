@@ -112,6 +112,14 @@ class Event:
     adam: str | None = None
     url: str | None = None
     process_id: str | None = None
+    # For the alerts on tracked tenders (services/alerts/tracked.py), not shown:
+    # the act the event comes from, and what an amendment changed.
+    act_id: uuid.UUID | None = None
+    act_type: str | None = None
+    changed: tuple[str, ...] = ()
+
+
+_INTERNAL = ("act_id", "act_type", "changed")
 
 
 @dataclass
@@ -124,7 +132,8 @@ class Changes:
     def to_dict(self) -> dict[str, Any]:
         return {
             "process_id": self.process_id, "changes": self.changes, "note": self.note,
-            "events": [{**asdict(event), "on": event.on.isoformat()} for event in self.events],
+            "events": [{**{key: value for key, value in asdict(event).items() if key not in _INTERNAL},
+                        "on": event.on.isoformat()} for event in self.events],
         }
 
 
@@ -242,11 +251,12 @@ def _url(adam: str | None) -> str | None:
     return links_for_display_identifier("ADAM", adam)[0] if adam else None
 
 
-def _event(act: Act, kind: str, text: str, on: date | None = None) -> Event | None:
+def _event(act: Act, kind: str, text: str, on: date | None = None, changed: tuple[str, ...] = ()) -> Event | None:
     when = on or act.on
     if when is None:
         return None
-    return Event(when, TENDER, kind, text, act.adam, _url(act.adam))
+    return Event(when, TENDER, kind, text, act.adam, _url(act.adam),
+                 act_id=act.id, act_type=act.act_type, changed=changed)
 
 
 def _first_text(act: Act) -> tuple[str, str]:
@@ -346,8 +356,10 @@ def build_changes(
             events.append(event)
         moved = budget_changed = False
         for old, new in zip(chain, chain[1:]):
+            changed: tuple[str, ...] = ()
             if first.act_type == "NOTICE":
                 parts, deadline, budget = _notice_differences(old, new)
+                changed = tuple(name for name, flag in (("deadline", deadline), ("budget", budget)) if flag)
                 moved, budget_changed = moved or deadline, budget_changed or budget
                 text = ("Τροποποίηση της προκήρυξης: " + ", ".join(parts) + "." if parts else
                         "Τροποποίηση της προκήρυξης, χωρίς αλλαγή σε προθεσμία ή προϋπολογισμό "
@@ -361,7 +373,7 @@ def build_changes(
                 price = (f": από {euros(old.amount)} σε {euros(new.amount)}"
                          if old.amount is not None and new.amount is not None and old.amount != new.amount else "")
                 text = f"Τροποποίηση: {label}{price}."
-            event = _event(new, "AMENDED", text)
+            event = _event(new, "AMENDED", text, changed=changed)
             if event:
                 events.append(event)
         count = len(chain) - 1
@@ -534,11 +546,16 @@ def _date(value: Any) -> date | None:
         return None
 
 
-async def tender_changes(conn: AsyncConnection, process_id: uuid.UUID, *, today: date | None = None) -> Changes | None:
-    today = today or date.today()
-    process = (await conn.execute(_PROCESS, {"process_id": process_id})).first()
-    if process is None:
-        return None
+@dataclass(frozen=True)
+class TenderActs:
+    acts: list[Act]
+    amends: list[tuple[uuid.UUID, uuid.UUID]]
+    cancels: list[tuple[uuid.UUID, uuid.UUID]]
+    winners: list[uuid.UUID]
+
+
+async def tender_acts(conn: AsyncConnection, process_id: uuid.UUID) -> TenderActs:
+    """The tender's own acts (no payments) and the links between them."""
     rows = (await conn.execute(_ACTS, {"process_id": process_id})).all()
     acts = [Act(
         id=row.id, act_type=row.act_type, on=row.on_date, title=row.title, amount=_stated(row.amount_net),
@@ -547,9 +564,23 @@ async def tender_changes(conn: AsyncConnection, process_id: uuid.UUID, *, today:
         cancellation=source_words(row.cancellation_type, row.cancellation_reason) if row.cancelled else None,
         bids=_int(row.bids), suppliers=tuple(row.suppliers or ()),
     ) for row in rows]
-    winners = list(dict.fromkeys(sid for row in rows for sid in (row.supplier_ids or ())))
     ids = [act.id for act in acts]
     links = (await conn.execute(_LINKS, {"ids": ids})).all() if ids else []
+    return TenderActs(
+        acts=acts,
+        amends=[(row.from_act_id, row.to_act_id) for row in links if row.link_type == "AMENDS"],
+        cancels=[(row.from_act_id, row.to_act_id) for row in links if row.link_type == "CANCELS"],
+        winners=list(dict.fromkeys(sid for row in rows for sid in (row.supplier_ids or ()))),
+    )
+
+
+async def tender_changes(conn: AsyncConnection, process_id: uuid.UUID, *, today: date | None = None) -> Changes | None:
+    today = today or date.today()
+    process = (await conn.execute(_PROCESS, {"process_id": process_id})).first()
+    if process is None:
+        return None
+    own = await tender_acts(conn, process_id)
+    acts, winners = own.acts, own.winners
     paid = (await conn.execute(_PAYMENTS, {"process_id": process_id})).first()
     payments = Payments(paid.n, paid.total, paid.first_on, paid.last_on) if paid and paid.n else None
 
@@ -573,8 +604,6 @@ async def tender_changes(conn: AsyncConnection, process_id: uuid.UUID, *, today:
     statuses = [StatusChange(row.last_status_change, row.canonical_name, row.company_status)
                 for row in (await conn.execute(_STATUSES, {"ids": winners, **window})).all()] if winners else []
     return build_changes(
-        process_id, acts,
-        amends=[(row.from_act_id, row.to_act_id) for row in links if row.link_type == "AMENDS"],
-        cancels=[(row.from_act_id, row.to_act_id) for row in links if row.link_type == "CANCELS"],
+        process_id, acts, amends=own.amends, cancels=own.cancels,
         payments=payments, similar=similar, mentions=mentions, statuses=statuses,
     )

@@ -166,9 +166,22 @@ def test_openapi_schema_builds_without_a_database():
     assert MARKET_READINESS_PATHS <= paths
 
 
-async def test_health_endpoint_works_without_a_database():
+async def test_health_endpoint_works_without_a_database(monkeypatch):
+    monkeypatch.delenv("PROCINTEL_COMMIT", raising=False)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
         response = await client.get("/health")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok"}
+    assert response.json() == {"status": "ok", "commit": "unknown"}
+
+
+async def test_health_shows_the_commit_the_image_was_built_from(monkeypatch):
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        monkeypatch.setenv("PROCINTEL_COMMIT", "50E5FB6")
+        built = (await client.get("/health")).json()
+        # Anything that is not a commit is not repeated back.
+        monkeypatch.setenv("PROCINTEL_COMMIT", "<script>")
+        odd = (await client.get("/health")).json()
+    assert built == {"status": "ok", "commit": "50e5fb6"}
+    assert odd["commit"] == "unknown"

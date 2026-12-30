@@ -21,7 +21,7 @@ import {
   PageHeader,
   Section,
 } from "@/components/procurement-ui";
-import type { OpportunityIntelligenceResponse, ProcessCompetitionResponse, ProcessDetailResponse, ProcessParticipant, ProcessTimelineResponse, SimilarContractResponse } from "@/lib/api";
+import type { OpportunityIntelligenceResponse, ProcessCompetitionResponse, ProcessDetailResponse, ProcessParticipant, ProcessTimelineResponse, SimilarContractResponse, TenderVerdict } from "@/lib/api";
 import { formatAmount, formatDate } from "@/lib/format";
 import { nutsName } from "@/lib/regions";
 import { EvidenceDrawer } from "@/components/evidence-drawer";
@@ -244,6 +244,14 @@ export default function ProcessPage({ params }: { params: Promise<{ id: string }
   const scoreQuery = useCustom<OpportunityIntelligenceResponse[]>({
     url: "/v1/intelligence/opportunities", method: "get",
     config: { query: { process_id: id, limit: 1 } }, queryOptions: { retry: 1 },
+  });
+
+  // Asks for the verdict together with the tender, not after it: the verdict
+  // section below makes the same query and is served from the same request.
+  useCustom<TenderVerdict>({
+    url: `/v1/bid-reports/${id}/verdict`,
+    method: "get",
+    queryOptions: { retry: 1 },
   });
 
   if (processQuery.query.isLoading) return <LoadingState label="Φόρτωση διαδικασίας" />;

@@ -75,6 +75,8 @@ services:
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile.api
+      args:
+        PROCINTEL_COMMIT: ${PROCINTEL_COMMIT:-unknown}
     restart: unless-stopped
     depends_on:
       migrate:
@@ -124,6 +126,8 @@ services:
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile.web
+      args:
+        PROCINTEL_COMMIT: ${PROCINTEL_COMMIT:-unknown}
     restart: unless-stopped
     depends_on:
       api:
@@ -143,6 +147,8 @@ services:
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile.scheduler
+      args:
+        PROCINTEL_COMMIT: ${PROCINTEL_COMMIT:-unknown}
     restart: unless-stopped
     depends_on:
       migrate:
@@ -174,6 +180,8 @@ services:
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile.scheduler
+      args:
+        PROCINTEL_COMMIT: ${PROCINTEL_COMMIT:-unknown}
     restart: unless-stopped
     depends_on:
       migrate:
@@ -209,6 +217,8 @@ services:
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile.scheduler
+      args:
+        PROCINTEL_COMMIT: ${PROCINTEL_COMMIT:-unknown}
     init: true
     restart: unless-stopped
     depends_on:

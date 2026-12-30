@@ -30,7 +30,6 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from services.analytics.bid_signals import (
-    _MONTHLY_AWARDS_SQL,
     DEFAULT_MIN_SAMPLE,
     NON_COMPETITIVE,
     AwardedProcess,
@@ -38,6 +37,7 @@ from services.analytics.bid_signals import (
     covered_months_before,
     display_name,
     euros,
+    monthly_awards,
     newcomer_wins,
     percent,
     price_discount,
@@ -279,19 +279,22 @@ async def compute_cpv_market(
     leaders = leaderboard(rows)
     succession = successions(rows)
 
-    monthly = (await conn.execute(_MONTHLY_AWARDS_SQL)).all()
-    history_months = covered_months_before(as_of, {r.month: r.awards for r in monthly})
+    history_months = covered_months_before(as_of, await monthly_awards(conn))
     newcomer_rate = None
     buyers = sorted({a.buyer_entity_id for a in awards if a.buyer_entity_id}, key=str)
-    if history_months >= min_history_months and len(awards) >= min_sample and buyers:
+    winners = sorted({s for a in awards for s in a.supplier_ids}, key=str)
+    if history_months >= min_history_months and len(awards) >= min_sample and buyers and winners:
         pairs = (await conn.execute(sa.text(
             """
             SELECT buyer_entity_id, supplier_id, min(COALESCE(first_award_on, first_contract_on)) AS first_on
             FROM process_rollups, unnest(supplier_entity_ids) AS supplier_id
-            WHERE buyer_entity_id = ANY(:buyers) AND COALESCE(first_award_on, first_contract_on) < :as_of
+            WHERE buyer_entity_id = ANY(:buyers)
+              AND supplier_entity_ids && CAST(:winners AS uuid[])
+              AND supplier_id = ANY(:winners)
+              AND COALESCE(first_award_on, first_contract_on) < :as_of
             GROUP BY 1, 2
             """
-        ), {"buyers": buyers, "as_of": as_of})).all()
+        ), {"buyers": buyers, "winners": winners, "as_of": as_of})).all()
         first = {(p.buyer_entity_id, p.supplier_id): p.first_on for p in pairs}
         newcomer_rate = percent(newcomer_wins(awards, first), len(awards))
 

@@ -20,9 +20,10 @@ import logging
 import os
 import time
 from dataclasses import dataclass
-from typing import Callable
+from typing import Callable, Mapping
 
 from packages.observability.logs import redact
+from packages.observability.versions import mismatch
 
 from .email_delivery import SmtpConfig, _send_sync, is_valid_email_address
 
@@ -215,3 +216,56 @@ class DatabaseWatch:
         self.alerted = False
         self._first_failure_at = None
         return result
+
+
+class VersionWatch:
+    """Alerts when the services run different code (plan item 0.4).
+
+    A deploy restarts the services one after another, so for a minute they
+    disagree. The alert goes out only when the same disagreement is seen
+    ``threshold`` checks in a row (the maintenance service checks every five
+    minutes), again if it changes, and an all-clear once they agree."""
+
+    def __init__(self, *, threshold: int = 2, alerter: OpsAlerter | None = None) -> None:
+        self.threshold = max(1, threshold)
+        self._alerter = alerter
+        self.seen: str | None = None
+        self.times_seen = 0
+        self.alerted: str | None = None
+
+    @property
+    def alerter(self) -> OpsAlerter:
+        return self._alerter or default_alerter()
+
+    async def check(self, versions: Mapping[str, str | None]) -> OpsAlertResult | None:
+        problem = mismatch(versions)
+        if problem is None:
+            self.seen, self.times_seen = None, 0
+            if self.alerted is None:
+                return None
+            self.alerted = None
+            self.alerter.forget("versions-differ")
+            return await self.alerter.send_async(
+                "ProcIntel: every service runs the same code again",
+                "All services that report a version now run the same commit.",
+                key="versions-agree",
+                level=logging.INFO,
+            )
+        self.times_seen = self.times_seen + 1 if problem == self.seen else 1
+        self.seen = problem
+        if self.times_seen < self.threshold or problem == self.alerted:
+            return None
+        if self.alerted is not None:
+            self.alerter.forget("versions-differ")
+        self.alerted = problem
+        self.alerter.forget("versions-agree")
+        return await self.alerter.send_async(
+            "ProcIntel: the services run different code",
+            (
+                f"Who runs what: {problem}.\n\n"
+                "The tender list and the tender pages may then use different rules or odds.\n"
+                "Deploy every service from one commit: infra/server/deploy.sh\n"
+                "Check: curl -s http://127.0.0.1:8000/health; docker ps"
+            ),
+            key="versions-differ",
+        )

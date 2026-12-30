@@ -53,7 +53,7 @@ import unicodedata
 import uuid
 from datetime import date, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, Sequence
 
 import sqlalchemy as sa
 from sqlalchemy import select
@@ -139,6 +139,7 @@ async def _fire_event(
     canonical_object_id: uuid.UUID,
     context: dict[str, Any],
     change_payload: dict[str, Any],
+    rules: Sequence[Any] | None = None,
 ) -> int:
     """Shared rule-matching + dedup-insert + deliver core used by every
     `evaluate_*_and_fire()` function below — the only thing that differs
@@ -146,13 +147,17 @@ async def _fire_event(
     object the event is about and what context `rule_matches()` sees, not
     the matching/dedup/delivery mechanics themselves."""
     rule_rows = (
-        await conn.execute(
-            select(alert_rules).where(
-                alert_rules.c.is_active.is_(True),
-                alert_rules.c.event_types.any(event_type),
+        rules
+        if rules is not None
+        else (
+            await conn.execute(
+                select(alert_rules).where(
+                    alert_rules.c.is_active.is_(True),
+                    alert_rules.c.event_types.any(event_type),
+                )
             )
-        )
-    ).all()
+        ).all()
+    )
 
     change_hash = material_change_hash(change_payload)
     fired_count = 0
@@ -365,19 +370,10 @@ async def evaluate_and_fire(
     """Returns how many alert_events rows were actually inserted (newly
     fired, not deduplicated). Event type depends on the act's own
     `act_type` — see `_EVENT_TYPES_BY_ACT_TYPE` and the module docstring."""
-    event_types = _EVENT_TYPES_BY_ACT_TYPE.get(act_upsert.act_type)
-    if event_types is None:
-        return 0  # this act_type has no §30.5 event mapping (e.g. AWARD)
-    created_event, modified_event = event_types
-
-    if act_upsert.is_new:
-        event_type = created_event
-        change_payload: dict[str, Any] = {"created": True}
-    elif act_upsert.changed_fields:
-        event_type = modified_event
-        change_payload = {k: [str(old), str(new)] for k, (old, new) in act_upsert.changed_fields.items()}
-    else:
-        return 0  # no material change — not an event
+    event = _act_event(act_upsert)
+    if event is None:
+        return 0
+    event_type, change_payload = event
 
     context = await _load_act_context(conn, act_upsert.act_id)
     change_payload["title"] = context["title"]
@@ -395,21 +391,101 @@ async def evaluate_and_fire(
     return fired_count
 
 
+class AlertRuleCache:
+    """The active alert rules of every workspace, read once and reused for
+    each act of an ingestion run.
+
+    Before, every act switched into each workspace in turn, loaded the act
+    again and re-read that workspace's rules: about ten round trips per
+    workspace per act, for thousands of acts a night. Now the rules are read
+    once per run, the act is loaded once, matching happens here, and only
+    the workspaces with a matching rule are entered to record and deliver.
+    A rule made or changed during a run counts from the next run (the
+    scheduler starts one per day of its window)."""
+
+    def __init__(self) -> None:
+        self._rules: list[Any] | None = None
+
+    async def rules_for(self, conn: AsyncConnection, event_type: str) -> list[Any]:
+        if self._rules is None:
+            rules: list[Any] = []
+            for tenant_id in await all_tenant_ids(conn):
+                async with tenant_session(conn, tenant_id):
+                    rules.extend(
+                        (
+                            await conn.execute(
+                                select(alert_rules).where(
+                                    # Explicit: the owner role bypasses RLS.
+                                    alert_rules.c.tenant_id == tenant_id,
+                                    alert_rules.c.is_active.is_(True),
+                                )
+                            )
+                        ).all()
+                    )
+            if conn.in_transaction():
+                await conn.commit()
+            self._rules = rules
+        return [rule for rule in self._rules if event_type in (rule.event_types or ())]
+
+
+def _act_event(act_upsert: ActUpsertResult) -> tuple[str, dict[str, Any]] | None:
+    """(event type, change payload) for an upserted act, or None when it is
+    not an event: an act type without a §30.5 mapping (AWARD) or an update
+    without a material change."""
+    event_types = _EVENT_TYPES_BY_ACT_TYPE.get(act_upsert.act_type)
+    if event_types is None:
+        return None
+    created_event, modified_event = event_types
+    if act_upsert.is_new:
+        return created_event, {"created": True}
+    if act_upsert.changed_fields:
+        return modified_event, {
+            k: [str(old), str(new)] for k, (old, new) in act_upsert.changed_fields.items()
+        }
+    return None
+
+
 async def evaluate_and_fire_all_tenants(
     conn: AsyncConnection,
     *,
     act_upsert: ActUpsertResult,
     delivery_channel: DeliveryChannel,
+    rule_cache: AlertRuleCache | None = None,
 ) -> int:
-    """Evaluate one shared procurement act against every isolated workspace."""
+    """Evaluate one shared procurement act against every isolated workspace.
+    Pass one `rule_cache` for a whole run; without it the rules are read for
+    this act alone."""
+    event = _act_event(act_upsert)
+    if event is None:
+        return 0
+    event_type, change_payload = event
+    candidates = await (rule_cache or AlertRuleCache()).rules_for(conn, event_type)
+    if not candidates:
+        return 0
+
+    context = await _load_act_context(conn, act_upsert.act_id)
+    if conn.in_transaction():
+        await conn.commit()
+    change_payload = {**change_payload, "title": context["title"]}
+    matching: dict[uuid.UUID, list[Any]] = {}
+    for rule in candidates:
+        if rule_matches(rule.filters or {}, context):
+            matching.setdefault(rule.tenant_id, []).append(rule)
+
     fired = 0
-    for tenant_id in await all_tenant_ids(conn):
+    for tenant_id, rules in matching.items():
         async with tenant_session(conn, tenant_id):
-            fired += await evaluate_and_fire(
+            fired += await _fire_event(
                 conn,
-                act_upsert=act_upsert,
                 delivery_channel=delivery_channel,
+                event_type=event_type,
+                canonical_object_type="procurement_acts",
+                canonical_object_id=act_upsert.act_id,
+                context=context,
+                change_payload=change_payload,
+                rules=rules,
             )
+            await conn.commit()
     return fired
 
 

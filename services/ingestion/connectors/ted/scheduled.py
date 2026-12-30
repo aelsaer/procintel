@@ -40,6 +40,7 @@ async def run_scheduled_window(
     vies_config: ViesConnectorConfig | None = None,
     vies_lookup_budget: int | None = None,
     opensearch_config: OpenSearchConfig | None = None,
+    lookups_used: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     client = TedClient(TedConnectorConfig.from_env())
     vies_client = ViesClient(vies_config) if vies_config is not None else None
@@ -55,8 +56,13 @@ async def run_scheduled_window(
     enrichment_deferred = 0
     attempted_vies_vats: set[tuple[str, str]] = set()
 
+    # Shared by the scheduler's per-day calls, so the VIES budget is nightly.
+    spent = lookups_used if lookups_used is not None else enrichment_attempts
+
     async def _attempt(provider: str, notice_id: str, operation):
         enrichment_attempts[provider] = enrichment_attempts.get(provider, 0) + 1
+        if lookups_used is not None:
+            lookups_used[provider] = lookups_used.get(provider, 0) + 1
         try:
             value = await operation()
         except Exception as exc:  # noqa: BLE001 - process matching and VIES are independent
@@ -108,7 +114,7 @@ async def run_scheduled_window(
             and notice.supplier_vat
             and (notice.supplier_country_code, notice.supplier_vat) not in attempted_vies_vats
         ):
-            if vies_lookup_budget is not None and enrichment_attempts.get("VIES", 0) >= vies_lookup_budget:
+            if vies_lookup_budget is not None and spent.get("VIES", 0) >= vies_lookup_budget:
                 enrichment_deferred += 1
                 return
             attempted_vies_vats.add((notice.supplier_country_code, notice.supplier_vat))

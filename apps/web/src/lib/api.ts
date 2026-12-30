@@ -1704,6 +1704,8 @@ export interface AlertRuleResponse {
   unread_count: number;
   created_at: string;
   updated_at: string;
+  /** "TRACKED_TENDERS": made by ProcIntel for tracked tenders; pause or archive only. */
+  system_kind?: string | null;
 }
 
 export interface AlertEventResponse {

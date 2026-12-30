@@ -662,4 +662,6 @@ WHERE p.record_status IS DISTINCT FROM 'MERGED';
 CREATE UNIQUE INDEX ux_process_rollups_process ON process_rollups (process_id);
 CREATE INDEX ix_process_rollups_market ON process_rollups (cpv_prefix_4, nuts_code);
 CREATE INDEX ix_process_rollups_buyer ON process_rollups (buyer_entity_id, cpv_prefix_4);
+-- Lookups of a few companies' awards (bid_signals.py); see migration 86.
+CREATE INDEX ix_process_rollups_suppliers ON process_rollups USING gin (supplier_entity_ids);
 GRANT SELECT ON process_rollups TO procintel_app;

@@ -167,3 +167,113 @@ async def test_daily_document_downloads_respect_their_own_budget(monkeypatch):
     assert len(processed) == 2
     assert result["enrichment_attempts"]["KHMDHS_DOCUMENT"] == 2
     assert result["enrichment_deferred"]["KHMDHS_DOCUMENT"] == 3
+
+
+async def test_a_daily_budget_is_shared_by_the_per_day_calls_of_one_night(monkeypatch):
+    """The scheduler calls the runner once per day of its window; the
+    budget must hold for the night, not for each day."""
+    processed = []
+
+    async def _missing(*args, **kwargs):
+        return False
+
+    async def _process(*args, **kwargs):
+        processed.append(kwargs["adam"])
+        return object()
+
+    async def _fake_ingest_khmdhs_partition(
+        *, client, raw_store, conn, resource, date_from, date_to, on_ingest_result, enrich_deduplicated
+    ):
+        await on_ingest_result(conn, resource, _make_ingest_result())
+        return _FakePartitionResult()
+
+    monkeypatch.setattr(scheduled_module, "has_khmdhs_attachment", _missing)
+    monkeypatch.setattr(scheduled_module, "process_khmdhs_attachment", _process)
+    monkeypatch.setattr(scheduled_module, "ingest_khmdhs_partition", _fake_ingest_khmdhs_partition)
+
+    from datetime import date
+
+    tonight: dict[str, int] = {}
+    first = await scheduled_module.run_scheduled_window(
+        conn=object(),
+        date_from=date(2025, 1, 1),
+        date_to=date(2025, 1, 1),
+        process_documents=True,
+        provider_lookup_budgets={"KHMDHS_DOCUMENT": 3},
+        lookups_used=tonight,
+    )
+    second = await scheduled_module.run_scheduled_window(
+        conn=object(),
+        date_from=date(2025, 1, 2),
+        date_to=date(2025, 1, 2),
+        process_documents=True,
+        provider_lookup_budgets={"KHMDHS_DOCUMENT": 3},
+        lookups_used=tonight,
+    )
+
+    assert len(processed) == 3
+    assert first["enrichment_attempts"]["KHMDHS_DOCUMENT"] == 3
+    assert "KHMDHS_DOCUMENT" not in second["enrichment_attempts"]
+    assert second["enrichment_deferred"]["KHMDHS_DOCUMENT"] == 5
+    assert tonight["KHMDHS_DOCUMENT"] == 3
+
+
+async def test_a_search_index_that_keeps_failing_is_left_to_the_queue(monkeypatch):
+    """After five failures in a row the rest of the indexing is deferred to
+    the nightly queue step instead of each act waiting for a timeout."""
+    from types import SimpleNamespace
+
+    index_calls = []
+    deferred = []
+
+    async def _failing_index_single_act(conn, http_client, config, act_id):
+        index_calls.append(act_id)
+        raise RuntimeError("opensearch is down")
+
+    async def _enqueue(conn, *, provider, **kwargs):
+        return SimpleNamespace(id=uuid.uuid4(), status="QUEUED", provider=provider)
+
+    async def _start(conn, job_id):
+        return True
+
+    async def _defer(conn, job_id):
+        deferred.append(job_id)
+
+    async def _noop(*args, **kwargs):
+        return None
+
+    async def _fake_ingest_khmdhs_partition(
+        *, client, raw_store, conn, resource, date_from, date_to, on_ingest_result, enrich_deduplicated
+    ):
+        for _ in range(4):
+            await on_ingest_result(conn, resource, _make_ingest_result())
+        return _FakePartitionResult(records_seen=4, records_ingested=4)
+
+    monkeypatch.setattr(scheduled_module, "index_single_act", _failing_index_single_act)
+    monkeypatch.setattr(scheduled_module, "enqueue_enrichment", _enqueue)
+    monkeypatch.setattr(scheduled_module, "start_enrichment", _start)
+    monkeypatch.setattr(scheduled_module, "defer_enrichment", _defer)
+    monkeypatch.setattr(scheduled_module, "fail_enrichment", _noop)
+    monkeypatch.setattr(scheduled_module, "complete_enrichment", _noop)
+    monkeypatch.setattr(scheduled_module, "ingest_khmdhs_partition", _fake_ingest_khmdhs_partition)
+
+    async def _no_link(*args, **kwargs):
+        return True
+
+    monkeypatch.setattr(scheduled_module, "_has_diavgeia_link", _no_link)
+
+    from datetime import date
+
+    result = await scheduled_module.run_scheduled_window(
+        conn=SimpleNamespace(execute=None),
+        date_from=date(2025, 1, 1),
+        date_to=date(2025, 1, 1),
+        opensearch_config=OpenSearchConfig(base_url="https://opensearch.example.test"),
+        inline_enrichment_providers={"ALERTS", "OPENSEARCH"},
+        provider_lookup_budgets={"KHMDHS_ADAMCHAIN": 0},
+    )
+
+    # 5 resources x 4 acts = 20 acts: 5 tries, then the other 15 wait in the queue
+    assert len(index_calls) == 5
+    assert result["enrichment_deferred"]["OPENSEARCH"] == 15
+    assert result["records_upserted"] == 20

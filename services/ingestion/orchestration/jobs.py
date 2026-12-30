@@ -151,6 +151,8 @@ def default_jobs(*, raw_root: str = "./raw") -> tuple[list[ScheduledJob], list[s
     except RuntimeError as exc:
         skip_reasons.append(f"KHMDHS job skipped: {exc}")
     else:
+        # One night's lookups, shared by the per-day calls of the window.
+        khmdhs_lookups: dict[str, int] = {}
         jobs.append(
             ScheduledJob(
                 source_system="KHMDHS",
@@ -171,6 +173,7 @@ def default_jobs(*, raw_root: str = "./raw") -> tuple[list[ScheduledJob], list[s
                     gemi_config=gemi_config,
                     anaptyxi_configs=tuple(anaptyxi_configs),
                     mef_config=mef_config,
+                    lookups_used=khmdhs_lookups,
                     process_documents=True,
                     inline_enrichment_providers={
                         "ALERTS",
@@ -220,6 +223,8 @@ def default_jobs(*, raw_root: str = "./raw") -> tuple[list[ScheduledJob], list[s
             "TED_DAILY_LOOKBACK_DAYS",
             max(lookback_days, rotation_days + 2),
         )
+        # One night's VIES lookups per country, shared by its per-day calls.
+        ted_lookups: dict[str, dict[str, int]] = {}
         for country in scheduled_countries:
             jobs.append(
                 ScheduledJob(
@@ -230,7 +235,7 @@ def default_jobs(*, raw_root: str = "./raw") -> tuple[list[ScheduledJob], list[s
                     backfill_start_date=DEFAULT_BACKFILL_START_DATE,
                     min_interval=min_interval,
                     rolling_lookback_days=ted_lookback_days,
-                    run_window=lambda conn, date_from, date_to, country=country: run_ted_scheduled_window(
+                    run_window=lambda conn, date_from, date_to, country=country, used=ted_lookups.setdefault(country, {}): run_ted_scheduled_window(
                         conn,
                         date_from,
                         date_to,
@@ -239,6 +244,7 @@ def default_jobs(*, raw_root: str = "./raw") -> tuple[list[ScheduledJob], list[s
                         vies_config=vies_config,
                         vies_lookup_budget=vies_budget,
                         opensearch_config=opensearch_config,
+                        lookups_used=used,
                     ),
                 )
             )

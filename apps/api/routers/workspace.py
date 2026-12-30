@@ -29,6 +29,7 @@ from packages.domain.tables import (
     tenants,
     workspace_watch_items,
 )
+from services.alerts.tracked import start_tracking
 
 from ..auth import get_current_user, require_role
 from ..db import get_tenant_scoped_conn
@@ -345,6 +346,8 @@ async def create_pipeline_item(
         to_stage=body.stage, changed_by=user_id,
     ))
     await _audit(conn, tenant_id=tenant_id, user_id=user_id, action="pipeline.saved", object_type="pipeline_item", object_id=actual_id)
+    # From now on its changes reach the owner the night they are stored (1.4).
+    await start_tracking(conn, tenant_id=tenant_id, process_id=process_id)
     return _pipeline((await _pipeline_query(conn, tenant_id, actual_id))[0])
 
 

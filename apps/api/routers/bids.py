@@ -34,6 +34,7 @@ from packages.domain.tables import (
     users,
 )
 
+from services.alerts.tracked import start_tracking
 from services.product.notices import scope_info
 from ..auth import get_current_user, require_role
 from ..db import get_tenant_scoped_conn
@@ -625,6 +626,8 @@ async def ensure_bid_workspace(
         object_id=actual_id,
         details={"process_id": str(process_id)},
     )
+    # From now on its changes reach the owner the night they are stored (1.4).
+    await start_tracking(conn, tenant_id=tenant_id, process_id=process_id)
     response = await _serialize_workspace(
         conn, workspace_id=actual_id, tenant_id=tenant_id
     )

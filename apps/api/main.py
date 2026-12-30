@@ -29,6 +29,7 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from .db import get_engine
 from packages.domain.tables import audit_log, users
 from packages.observability.logs import configure_logging, request_id_var
+from packages.observability.versions import VersionRecorder, current_commit, note_version
 from packages.request_rate_limit import consume_request_quota, prune_request_quota
 
 from .routers import (
@@ -84,14 +85,24 @@ async def lifespan(_: FastAPI):
     instead of starting its own. Waiting here took up to four minutes during
     the history load, longer than the health check allows."""
     configure_logging("api")
-    warming: asyncio.Task[None] | None = None
+    background: list[asyncio.Task[None]] = []
     if os.environ.get("DATABASE_URL"):
-        warming = asyncio.create_task(_warm_data_coverage())
+        background.append(asyncio.create_task(_warm_data_coverage()))
+        background.append(asyncio.create_task(_record_version()))
     try:
         yield
     finally:
-        if warming is not None and not warming.done():
-            warming.cancel()
+        for task in background:
+            if not task.done():
+                task.cancel()
+
+
+async def _record_version(retry_seconds: float = 30) -> None:
+    """Note this API's commit for the version check (0.4), retrying while
+    the database is away. The API answers meanwhile."""
+    recorder = VersionRecorder("api")
+    while not await note_version(get_engine(), recorder):
+        await asyncio.sleep(retry_seconds)
 
 
 async def _warm_data_coverage() -> None:
@@ -454,7 +465,8 @@ app.include_router(europe.router)
 
 @app.get("/health", tags=["health"])
 async def health() -> dict[str, str]:
-    return {"status": "ok"}
+    """Alive, and which commit this API runs (see infra/server/deploy.sh)."""
+    return {"status": "ok", "commit": current_commit()}
 
 
 _database_ready: bool | None = None

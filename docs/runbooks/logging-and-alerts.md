@@ -55,8 +55,12 @@ docker logs docker-ingestion-scheduler-1 2>&1 | grep '^{' | jq -r 'select(.event
 | `step_started`, `step_finished`, `step_failed`, `step_skipped` | scheduler | each step of the cycle and each source download, with `duration_s` |
 | `step_progress` | scheduler | a long step still running (every `PROCINTEL_PROGRESS_LOG_SECONDS`, 300) |
 | `cycle_crashed` | scheduler | the cycle could not run at all (often: database down) |
+| `window_stopped` | scheduler | a source download stopped early: `stopped_on` (the day that failed), `kept_to` (the last day kept), `upstream` (true: the source refused, its other jobs wait for the next night) |
+| `interrupted_runs_closed` | scheduler | scheduled runs left `RUNNING` by a stopped program were closed as `FAILED` |
+| `cycle_overrun` | scheduler | the nightly cycle is still running after 6 hours; `running_steps` names where |
 | `loop_failed` / `loop_recovered` | worker, maintenance | a polling loop failing; first failure with traceback, then one line per 10 minutes |
 | `ops_alert` | scheduler, maintenance | an operator alert (below) |
+| `version_recorded` / `version_not_recorded` | API, worker, scheduler, maintenance | the commit the service started with, stored in `service_versions` (or why it could not be, retried each cycle) |
 
 Every API response carries an `X-Request-ID` header. Quote it when reporting
 a problem: it finds the request line and any error for that request.
@@ -69,9 +73,17 @@ alert when:
 - a nightly step or source download failed (one message per night, listing
   each failure);
 - the nightly update could not run at all;
+- the nightly update is still running after 6 hours (once, naming the step;
+  it is not stopped). Late steps that wait on outside services stop at their
+  own time limit and are listed as failed steps;
 - the maintenance service could not reach the database for
   `PROCINTEL_DB_DOWN_ALERT_AFTER_CYCLES` cycles in a row (3 × 5 minutes);
   the all-clear follows when it can.
+- the services run different code on two maintenance checks in a row
+  (10 minutes): the API and the web answer with their commit on `/health`,
+  the worker, the scheduler and the maintenance service from
+  `service_versions`. The all-clear follows when they agree. Deploy with
+  `infra/server/deploy.sh` ([move-to-server.md](move-to-server.md)).
 
 Alerts are always written to the log (`event=ops_alert`). To also receive
 them by e-mail, set these in `infra/docker/.env` and recreate the scheduler,

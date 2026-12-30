@@ -24,6 +24,7 @@ EVENT_LABELS = {
     "payment.detected": "Payment detected",
     "company.status_changed": "Company status changed",
     "buyer.new_procurement": "New procurement by a watched buyer",
+    "tender.changed": "Αλλαγή σε διαγωνισμό που παρακολουθείτε",
     "alert.digest": "Alert digest",
 }
 
@@ -104,9 +105,39 @@ def _app_link() -> str | None:
     return f"{origin}/" if origin.startswith(("https://", "http://")) else None
 
 
+def _tender_link(process_id: Any) -> str | None:
+    origin = _app_link()
+    return f"{origin}processes/{process_id}" if origin and process_id else None
+
+
+def _format_tracked(payload: dict[str, Any]) -> AlertMessage:
+    """A change to a tender the owner tracks (services/alerts/tracked.py), in Greek like the app."""
+    label = EVENT_LABELS["tender.changed"]
+    title = str(payload.get("title") or "").strip()
+    facts = []
+    if payload.get("on"):
+        try:
+            facts.append(("Ημερομηνία", datetime.fromisoformat(str(payload["on"])).strftime("%d/%m/%Y")))
+        except ValueError:
+            pass
+    if payload.get("adam"):
+        facts.append(("ΑΔΑΜ", _format_value(payload["adam"])))
+    if payload.get("url"):
+        facts.append(("Επίσημη εγγραφή", _format_value(payload["url"])))
+    return AlertMessage(
+        subject=f"[ProcIntel] {label}: {title}" if title else f"[ProcIntel] {label}",
+        heading=title or label,
+        summary=_format_value(payload.get("text") or label),
+        facts=facts,
+        link=_tender_link(payload.get("process_id")) or _app_link(),
+    )
+
+
 def format_alert(*, event_type: str, payload: dict[str, Any]) -> AlertMessage:
     if event_type == "alert.digest":
         return _format_digest(payload)
+    if event_type == "tender.changed":
+        return _format_tracked(payload)
     label = event_label(event_type)
     title = str(payload.get("title") or "").strip()
     facts = [

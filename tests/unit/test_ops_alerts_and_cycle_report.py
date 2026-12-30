@@ -194,3 +194,71 @@ def test_maintenance_treats_all_zero_results_as_idle():
     assert _did_something({"sent": 0, "failed": 2}) is True
     assert _did_something(None) is False
     assert _did_something([]) is False
+
+
+def test_cycle_report_names_the_steps_still_running():
+    clock = _Clock()
+    report = CycleReport(clock=clock)
+    report.start("source downloads")
+    clock.now = 5
+    report.start("tracked tender changes")
+    assert report.running_steps() == ["source downloads", "tracked tender changes"]
+    report.ok("source downloads")
+    assert report.running_steps() == ["tracked tender changes"]
+
+
+async def test_a_step_over_its_time_limit_is_stopped_and_reported(monkeypatch):
+    import asyncio
+
+    from services.ingestion.orchestration import cli
+
+    class _Conn:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    class _Engine:
+        def connect(self):
+            return _Conn()
+
+    class _CycleConn:
+        committed = 0
+
+        def in_transaction(self):
+            return True
+
+        async def commit(self):
+            self.committed += 1
+
+    async def slow(step_conn):
+        await asyncio.sleep(5)
+
+    async def quick(step_conn):
+        return "done"
+
+    async def own_timeout(step_conn):
+        raise TimeoutError("the body's own timeout")
+
+    monkeypatch.setitem(cli.STEP_TIME_LIMITS_MINUTES, "search catalog refresh", 0.001)
+    cycle_conn = _CycleConn()
+    with pytest.raises(cli.StepTimeLimitError, match="limit; the rest waits for the next night"):
+        await cli._within_limit(_Engine(), "search catalog refresh", slow, cycle_conn=cycle_conn)
+    assert cycle_conn.committed == 1
+    assert await cli._within_limit(_Engine(), "search catalog refresh", quick) == "done"
+    # A TimeoutError of the step itself is not mistaken for the limit.
+    with pytest.raises(TimeoutError, match="own timeout"):
+        await cli._within_limit(_Engine(), "search catalog refresh", own_timeout)
+
+
+async def test_a_cycle_past_six_hours_tells_the_operator_where_it_is(sent, monkeypatch):
+    from services.ingestion.orchestration import cli
+
+    alerter = OpsAlerter(recipients=["ops@example.test"], smtp_config=SMTP)
+    monkeypatch.setattr(cli, "default_alerter", lambda: alerter)
+    report = CycleReport(clock=_Clock())
+    report.start("source downloads")
+    await cli._watch_overrun(report, 0)
+    assert [message["subject"] for message in sent] == ["ProcIntel nightly update is taking too long"]
+    assert "Still running: source downloads." in sent[0]["body"]

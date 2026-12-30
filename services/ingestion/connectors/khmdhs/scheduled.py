@@ -40,6 +40,7 @@ from packages.domain.tables import (
 from packages.source_clients.raw_store import configured_raw_store
 from services.alerts.delivery import DeliveryChannel
 from services.alerts.evaluate import (
+    AlertRuleCache,
     evaluate_and_fire_all_tenants,
     evaluate_company_status_change_for_all_tenants,
 )
@@ -163,6 +164,12 @@ async def _has_diavgeia_link(conn: AsyncConnection, act_id: Any) -> bool:
     ).first() is not None
 
 
+# After this many failures in a row, a queued provider run inline (search
+# indexing) is taken as down for the rest of the run; its remaining jobs are
+# deferred to the nightly queue step instead of each waiting for a timeout.
+_INLINE_FAILURE_LIMIT = 5
+
+
 async def run_scheduled_window(
     conn: AsyncConnection,
     date_from: date,
@@ -177,6 +184,7 @@ async def run_scheduled_window(
     anaptyxi_configs: tuple[AnaptyxiConnectorConfig, ...] = (),
     mef_config: MefConnectorConfig | None = None,
     provider_lookup_budgets: dict[str, int] | None = None,
+    lookups_used: dict[str, int] | None = None,
     process_documents: bool = False,
     inline_enrichment_providers: set[str] | None = None,
     queue_unconfigured_providers: bool = False,
@@ -197,6 +205,10 @@ async def run_scheduled_window(
     attempted_diavgeia_adas: set[str] = set()
     attempted_gemi_afms: set[str] = set()
     attempted_mef_afms: set[str] = set()
+    # Every workspace's alert rules, read once for this run's acts.
+    alert_rule_cache = AlertRuleCache()
+    # Consecutive inline failures per provider; see _INLINE_FAILURE_LIMIT.
+    inline_failures: dict[str, int] = {}
 
     totals: dict[str, Any] = {
         "pages_fetched": 0,
@@ -250,11 +262,22 @@ async def run_scheduled_window(
                 await defer_enrichment(conn, job.id)
                 return None, False
         budget = (provider_lookup_budgets or {}).get(provider)
-        attempted = totals["enrichment_attempts"].get(provider, 0)
+        # The scheduler calls this once per day of a window; `lookups_used`
+        # is shared by those calls so a daily budget stays a nightly one.
+        spent = lookups_used if lookups_used is not None else totals["enrichment_attempts"]
+        attempted = spent.get(provider, 0)
         if budget is not None and attempted >= budget:
             totals["enrichment_deferred"][provider] = totals["enrichment_deferred"].get(provider, 0) + 1
             if job is not None:
                 await defer_enrichment(conn, job.id)
+            return None, False
+        if job is not None and inline_failures.get(provider, 0) >= _INLINE_FAILURE_LIMIT:
+            # The provider is down for now: keep the rest queued for the
+            # queue step rather than waiting out a timeout per act.
+            totals["enrichment_deferred"][provider] = (
+                totals["enrichment_deferred"].get(provider, 0) + 1
+            )
+            await defer_enrichment(conn, job.id)
             return None, False
         if job is not None and not await start_enrichment(conn, job.id):
             totals["enrichment_deferred"][provider] = (
@@ -262,6 +285,8 @@ async def run_scheduled_window(
             )
             return None, False
         totals["enrichment_attempts"][provider] = totals["enrichment_attempts"].get(provider, 0) + 1
+        if lookups_used is not None:
+            lookups_used[provider] = lookups_used.get(provider, 0) + 1
         try:
             value = await operation()
         except Exception as exc:  # noqa: BLE001 - each provider is an independent failure boundary
@@ -272,6 +297,7 @@ async def run_scheduled_window(
             }
             if job is not None:
                 await fail_enrichment(conn, job.id, error=error)
+            inline_failures[provider] = inline_failures.get(provider, 0) + 1
             totals["enrichment_failed"] += 1
             if len(totals["enrichment_failures"]) < _MAX_RECORDED_ENRICHMENT_FAILURES:
                 totals["enrichment_failures"].append(
@@ -285,6 +311,7 @@ async def run_scheduled_window(
             return None, False
         if job is not None:
             await complete_enrichment(conn, job.id)
+        inline_failures[provider] = 0
         totals["enrichment_succeeded"][provider] = totals["enrichment_succeeded"].get(provider, 0) + 1
         return value, True
 
@@ -344,6 +371,7 @@ async def run_scheduled_window(
                     inner_conn,
                     act_upsert=result.act_upsert,
                     delivery_channel=delivery_channel,
+                    rule_cache=alert_rule_cache,
                 ),
                 durable=False,
             )
